@@ -16,18 +16,29 @@
 static long dbgputs(char *s, long n)
 {
     /* dbgputs takes a NUL-terminated string; hand it one line at a time.
-     * The NULs are written into our own buffer, so s must be mutable. */
+     * The NULs are written into our own buffer, so s must be mutable.  A
+     * stray NUL (e.g. from /proc/<pid>/cmdline, which is NUL-separated) is
+     * rewritten to a space rather than stopping, so the rest of the buffer
+     * -- often the most interesting part -- still ships.  Each line is
+     * terminated with a newline so the captured log is readable. */
     long off = 0;
     while (off < n) {
         long end = off;
-        while (end < n && s[end] != '\n' && s[end] != 0)
+        while (end < n && s[end] != '\n') {
+            if (s[end] == 0)
+                s[end] = ' '; /* NUL -> space, keep going */
             end++;
-        if (end < n && s[end] == 0)
-            break;  /* stray NUL: stop, not worth chasing */
-        s[end] = 0; /* in our buffer: safe */
+        }
+        if (end < n)
+            s[end] = 0; /* terminate the line (drop the '\n') */
         long r = sys_dbgputs(&s[off]);
         if (r < 0)
             return r;
+        if (end < n) {
+            r = sys_dbgputs("\n"); /* dbg_puts turns this into CRLF */
+            if (r < 0)
+                return r;
+        }
         off = end + 1;
     }
     return 0;

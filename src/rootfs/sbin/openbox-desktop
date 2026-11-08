@@ -1,0 +1,38 @@
+#!/bin/sh
+# openbox-desktop -- bring up the openbox desktop on Xorg :0 via xinit. (GPLv2)
+#
+# Spawned by /sbin/desktop.  Modeled on /sbin/xfce-desktop: it only owns the
+# X server lifecycle and hands that to xinit(1).  xinit starts Xorg, waits
+# until it accepts a connection, runs /sbin/openbox-session with DISPLAY and
+# XAUTHORITY set, and tears the server down when the session exits.  A crashed
+# session restarts because /etc/inittab respawns /sbin/desktop.
+
+export HOME=/root
+export PATH=/usr/bin:/bin:/sbin:/usr/sbin
+export DISPLAY=:0
+
+# xinit writes its cookie to $HOME/.Xauthority, so HOME must be exported and
+# writable before xinit runs; the client inherits the XAUTHORITY it exports.
+mkdir -p /var/log /tmp/run
+
+# Argument order is xinit's: the client and its options, then `--`, then the
+# server, the display, and the server's options.  Both program names start
+# with a slash, which tells xinit they are programs rather than extra arguments
+# for the default startup lines.
+#
+# Xorg takes over vt1 (the visible console), so boot lands directly on the
+# desktop; the agetty that respawns on tty1 redraws the login prompt if the
+# server ever exits -- the no-display-manager rescue path.
+/usr/bin/xinit /sbin/openbox-session -- \
+    /usr/libexec/Xorg :0 vt1 -config /etc/X11/xorg.conf -noreset \
+    -logfile /var/log/Xorg.0.log >/tmp/xinit.out 2>&1
+
+# --- post-mortem ---------------------------------------------------------
+# xinit returns once the client has exited.  The log on disk is final by then,
+# so push it to the debugcon where the host can grep it.
+/bin/dbgcat.elf /var/log/Xorg.0.log
+/bin/dbgcat.elf /tmp/xinit.out
+/bin/dbgcat.elf /tmp/openbox.out
+/bin/dbgcat.elf /tmp/xsetroot.out 2>/dev/null
+
+exit 0

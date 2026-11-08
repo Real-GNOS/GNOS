@@ -75,6 +75,9 @@ struct tcp_pcb {
     /* Receive side: [rcv_read, rcv_nxt) waits in the rx ring for the
      * application.  In-order only, so this interval is the whole story. */
     uint32_t rcv_nxt, rcv_read;
+    uint32_t rcv_wnd_adv; /* receive window last advertised in an emitted
+                           * segment; tcp_read() uses it to send a window
+                           * update once the application frees enough space */
     int      fin_seen;    /* the peer's FIN consumed a sequence number */
     int      rx_shutdown; /* shutdown(SHUT_RD): ACK, but keep nothing */
 
@@ -159,6 +162,14 @@ static tcp_pcb_t *pcb_alloc(void)
         p->state   = TCPS_CLOSED;
         p->snd_wnd = TCP_BUF_SIZE; /* until the peer says otherwise */
         p->snd_mss = TCP_MSS;
+        /* A pcb must start with a real RTO.  cwnd_init() sets rto_ticks too,
+         * but that only runs once the handshake completes; tcp_connect() and
+         * syn_arrived() arm the retransmit timer before then, and a zero RTO
+         * made rto_at == now, so tcp_tick() retransmitted every tick and
+         * killed the pcb after six retries (~60 ms) -- before the peer's
+         * SYN-ACK could arrive.  Every outbound connection timed out with
+         * the pcb already CLOSED. */
+        p->rto_ticks = TCP_RTO_TICKS;
         return p;
     }
     return NULL;
@@ -264,6 +275,7 @@ static void tcp_emit(tcp_pcb_t *p, uint32_t seq, uint8_t flags, const void *data
     uint8_t  seg[20 + 4 + TCP_MSS];
     uint32_t src = p->lip ? p->lip : net_route_src(p->rip);
     uint32_t wnd = TCP_BUF_SIZE - (p->rcv_nxt - p->rcv_read);
+    p->rcv_wnd_adv = wnd;
 
     memset(hdr, 0, sizeof(hdr));
     net_put16(hdr + 0, p->lport);
@@ -483,6 +495,10 @@ static void syn_arrived(tcp_pcb_t *listener, uint32_t src, uint32_t dst, const u
 
     tcp_emit(c, c->snd_una, TCP_SYN | TCP_ACK, NULL, 0);
     c->snd_nxt++; /* the SYN owns a sequence number */
+    c->snd_end++; /* ... keep [snd_una, snd_end) honest: tcp_write() stores
+                   * data at snd_end while tcp_output() reads from snd_nxt.
+                   * Leaving snd_end behind drops the first byte of every
+                   * reply. */
     rto_arm(c);
 }
 
@@ -763,6 +779,11 @@ int tcp_connect(tcp_pcb_t *p, uint32_t ip, uint16_t port)
     p->state                             = TCPS_SYN_SENT;
     tcp_emit(p, p->snd_una, TCP_SYN, NULL, 0);
     p->snd_nxt++; /* the SYN owns a sequence number */
+    p->snd_end++; /* ... and so does snd_end, for the same reason as in
+                   * syn_arrived(): otherwise the first byte of the first
+                   * write() after connect() is silently skipped, which
+                   * corrupts the HTTP request ("ET /..." instead of
+                   * "GET /...") and the TLS ClientHello. */
     rto_arm(p);
     p->conn_at = timer_ticks() + TCP_CONN_TICKS;
     return 0;
@@ -789,8 +810,27 @@ int tcp_read(tcp_pcb_t *p, void *buf, uint32_t len, int peek)
         uint8_t       *dst = buf;
         for (uint32_t i = 0; i < n; i++)
             dst[i] = rx[(p->rcv_read + i) & (TCP_BUF_SIZE - 1)];
-        if (!peek)
+        if (!peek) {
             p->rcv_read += n;
+            /*
+             * Reopen the receive window.  The ACK for the data was emitted
+             * by tcp_input() before the application drained the ring, so it
+             * advertised the then-current (often zero) window.  With a 4 KiB
+             * ring a peer that sees zero stops sending until a window update
+             * arrives -- otherwise only with the next zero-window probe,
+             * seconds later, which throttles bulk transfers to a few KB/s.
+             * Compare against the window we last advertised rather than the
+             * window at the start of this read: TLS clients drain the ring
+             * in small pieces (a record header at a time), and a per-read
+             * threshold would never fire for them.
+             */
+            uint32_t wnd_now = TCP_BUF_SIZE - (p->rcv_nxt - p->rcv_read);
+            uint32_t mss     = p->snd_mss ? p->snd_mss : TCP_MSS;
+            if ((wnd_now > p->rcv_wnd_adv + mss ||
+                 (p->rcv_wnd_adv == 0 && wnd_now > 0)) &&
+                (p->state == TCPS_ESTABLISHED || p->state == TCPS_CLOSE_WAIT))
+                tcp_send_ack(p);
+        }
     }
     return (int)n;
 }

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=st (simple terminal)
+Comment=Autostart the suckless simple terminal on the Xfce session
+Exec=st
+Terminal=false
+X-XFCE-Source=autostart

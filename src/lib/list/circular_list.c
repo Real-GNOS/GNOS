@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * circular_list.c — doubly circular linked list. (GPLv2)
- *
- * Ported from the Uinxed driver-model base (libs/list/circular_list.c);
  * the only change is the allocator (kmalloc/kfree from the kernel heap).
  */
 #include <stddef.h>

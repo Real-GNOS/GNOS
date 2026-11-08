@@ -1,0 +1,32 @@
+#!/bin/sh
+# desktop -- select the desktop session from /etc/desktop.conf. (GPLv2)
+#
+# Spawned by /etc/inittab as ::respawn:, so whichever session we pick comes
+# back after a crash, the way a display manager would.  The choice is written
+# into the initrd at build time ($(GNOS_DESKTOP) -> /etc/desktop.conf) so the
+# same image can boot into openbox (default), xfce or the labwc/Wayland
+# compositor without any kernel command line parsing.
+#
+#   make GNOS_DESKTOP=openbox   (default) floating WM + st + xeyes
+#   make GNOS_DESKTOP=xfce      Xfce on Xorg
+#   make GNOS_DESKTOP=wayland   labwc on drm/libinput (Weston-style)
+
+DESKTOP=openbox
+if [ -r /etc/desktop.conf ]; then
+    DESKTOP=$(cat /etc/desktop.conf)
+fi
+
+case "$DESKTOP" in
+    xfce)
+        echo "desktop: starting xfce"
+        exec /sbin/xfce-desktop
+        ;;
+    wayland)
+        echo "desktop: starting labwc (wayland)"
+        exec /usr/startxfce
+        ;;
+    openbox|*)
+        echo "desktop: starting openbox"
+        exec /sbin/openbox-desktop
+        ;;
+esac

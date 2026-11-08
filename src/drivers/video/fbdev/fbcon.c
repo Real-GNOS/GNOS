@@ -360,10 +360,17 @@ static void con_touch(void *ctx, uint32_t x, uint32_t y)
         draw_cell(c, x, y);
 }
 
+/* Erasing a cell must also drop its colours.  eff_colors() derives the
+ * background of a blank cell from cell->fg/bg, so leaving them stale made a
+ * "clear screen" repaint the erased area in the old (possibly reverse-video)
+ * background instead of the console default -- the terminal never looked
+ * cleared.  scroll_region() already reset fg/bg; make every erase path agree. */
 static void blank_cell(cell_t *cell)
 {
     cell->cp    = 0;
     cell->flags = 0;
+    cell->fg    = 0;
+    cell->bg    = 0;
 }
 
 static void con_erase_display(void *ctx, uint32_t mode, uint32_t x, uint32_t y)

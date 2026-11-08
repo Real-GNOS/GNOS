@@ -4,7 +4,20 @@
 # Usage: (from a shell with DISPLAY set, Xorg already running)
 #   /sbin/start-xfce
 #
-# XFCE needs a session D-Bus before xfce4-session will talk to anyone.
+# This script only sets up the environment the XFCE session assumes and then
+# hands the desktop over to xfce4-session.  xfce4-session is the session
+# leader: it sets SESSION_MANAGER and launches every desktop component
+# (xfwm4, xfsettingsd, xfce4-panel, Thunar, xfdesktop, plus the XDG
+# autostart entries such as xfce4-terminal) as its OWN children through its
+# Failsafe session.  Those children inherit SESSION_MANAGER, so they can
+# register with the session, and xfce4-session sequences them in the right
+# order (xfwm4 before xfdesktop), which is what makes xfdesktop's "is a
+# window manager running?" check pass.
+#
+# Launching the components directly from this script -- the old
+# workaround -- orphaned them from the session: they never received
+# SESSION_MANAGER, xfdesktop bailed on "No window manager registered on
+# screen 0", and the screen stayed an empty root window.  Do not do that.
 X11RUN=/tmp/run
 DBUS_DAEMON=/usr/bin/dbus-daemon
 
@@ -49,18 +62,38 @@ export GIO_USE_VFS=local
 # --- the environment the rest of the session assumes ---------------------
 # startxfce (the post-login launcher) sets all of these.  xfconfd, the panel
 # and xfce4-session write under XDG_CONFIG_HOME/XDG_CACHE_HOME on first run,
-# and a missing parent turns those writes into silent failures.  fontconfig
-# and libxkbcommon also need their data paths pinned to what the initrd
-# carries.  Without this the inittab path behaves differently from startxfce.
+# and a missing parent turns those writes into silent failures.
+#
+# The initrd root (ext2, /dev/root) is mounted READ-ONLY, so /root/.config,
+# /root/.cache and /root/.local can never be created there: pointing the XDG
+# dirs at /root made every mkdir fail silently, xfconfd could not register
+# the Failsafe session and every GTK/Xfce client stalled inside gtk_init()
+# without ever mapping a window -- the blank gray screen.  /tmp is a writable
+# tmpfs, so keep all per-session state there instead.
 export HOME=/root
 export XDG_RUNTIME_DIR=/tmp/run
-export XDG_CONFIG_HOME=/root/.config
-export XDG_DATA_HOME=/root/.local/share
-export XDG_CACHE_HOME=/root/.cache
+export XDG_CONFIG_HOME=/tmp/xdg/config
+export XDG_CONFIG_DIRS=/etc/xdg
+export XDG_DATA_HOME=/tmp/xdg/data
+export XDG_CACHE_HOME=/tmp/xdg/cache
 export FONTCONFIG_FILE=/etc/fonts/fonts.conf
 export XKB_CONFIG_ROOT=/usr/share/X11/xkb
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+
+# DIAGNOSTIC trace: record every step of start-xfce with a wall-clock stamp so
+# the host can see exactly how far the launch got (and where it died) even when
+# the session exits faster than any polling dumper.  xfce-desktop's background
+# dumper ships this file to the debugcon.  The trace is *appended* (not
+# truncated) so every respawn cycle of start-xfce appends its own section
+# instead of wiping the previous one -- without that, a crash-loop hides the
+# only evidence of the first failure.  NB: the dumper reads /tmp/xfce-trace.out,
+# so the file MUST end in .out.
+TRACE=/tmp/xfce-trace.out
+echo "===== start-xfce begin pid=$$ ppid=$PPID at $(date -u 2>/dev/null || echo ?) =====" >> "$TRACE"
+trace() { echo "$(date -u 2>/dev/null || echo ?) $$ $*" >> "$TRACE"; }
+trap 'trace "EXIT rc=$?"' EXIT
+trace "entered DISPLAY=$DISPLAY"
 
 # dbus-uuidgen segfaults on this kernel; a fixed 32-hex-char id is exactly
 # as good for a session bus.
@@ -77,8 +110,10 @@ mkdir -p $X11RUN
 # under it.  Bounded: Xlib spins forever without re-issuing a syscall when
 # the connection-setup reply is late (EAGAIN), so an unbounded xsetroot
 # dead-locks the launch.  5 s is plenty for a root-window paint.
+trace "pre-xsetroot"
 /usr/bin/timeout 5 /usr/bin/xsetroot -solid gray40 -cursor_name left_ptr \
     >/tmp/xsetroot.out 2>&1
+trace "post-xsetroot rc=$?"
 
 # Session bus: the address lands in a file and in the environment of
 # everything we start afterwards.
@@ -88,71 +123,40 @@ if [ ! -f $X11RUN/session-bus ]; then
 fi
 DBUS_SESSION_BUS_ADDRESS=$(cat $X11RUN/session-bus)
 export DBUS_SESSION_BUS_ADDRESS
+trace "dbus addr=${DBUS_SESSION_BUS_ADDRESS:-<none>}"
 
-# xfconfd pre-launch: xfce4-session blocks on Xfconf the moment it starts,
-# which normally goes through dbus-daemon's automatic service activation.
-# That spawn path (fork + config-over-pipe + exec) stalls in our kernel,
-# so start the daemon directly -- it registers org.xfce.Xfconf on the bus
-# and xfce4-session talks to it without ever asking dbus to spawn.  A
-# second instance would simply fail to own the name and exit.
-/usr/lib/xfce4/xfconf/xfconfd >/dev/null 2>&1 &
+# xfconfd pre-launch: xfce4-session and the Xfce clients block on Xfconf the
+# moment they start.  Normally that goes through dbus-daemon's automatic
+# service activation, which forks+execs the setuid dbus-daemon-launch-helper;
+# that helper does not work on this kernel, so activation would stall and the
+# clients would time out.  Start the daemon directly -- it registers
+# org.xfce.Xfconf on the bus and every client talks to it without dbus ever
+# needing to spawn.  A second instance simply fails to own the bus name and
+# exits, so launching unconditionally across respawn cycles is harmless; the
+# surviving instance keeps serving.
+/usr/lib/xfce4/xfconf/xfconfd >/tmp/xfconfd.out 2>&1 &
 sleep 1
+trace "xfconfd launched"
 
-# XFCE itself.  startxfce4 re-runs Xinit looking for an X server; with the
-# server already up we run the session manager directly.  xfce4-session
-# brings up xfwm4/panel/xfdesktop from xfconf AND processes the XDG
-# autostart directories (/etc/xdg/autostart, ~/.config/autostart) -- the
-# manual component launch this script used to do bypassed that machinery,
-# so nothing in autostart ever ran.
-# Probe the fork+pipe handshake every spawn path relies on, before the
-# session manager exercises it for real.  The dumper runs in the background
-# so the markers reach the debugcon even if the probe wedges.
-( sleep 20; /bin/dbgcat.elf /tmp/spawn.out ) &
-/usr/bin/spawntest >/tmp/spawn.out 2>&1 &
-sleep 1
-# Diagnostics first: a session manager that dies at startup must say why
-# on the debugcon, or every respawn cycle fails silently.  The session
-# manager may also HANG without ever exiting (each respawn cycle then
-# fails silently forever), so dump its output once, 25 seconds in, even
-# while it is still running.
+# XFCE session leader.  xfce4-session brings up xfwm4 / xfsettingsd /
+# xfce4-panel / Thunar / xfdesktop from its Failsafe session (in the correct
+# order) and processes the XDG autostart directories
+# (/etc/xdg/autostart, ~/.config/autostart) -- including xfce4-terminal.
+# Its children inherit SESSION_MANAGER, which is what the components need to
+# register and to see the window manager.  We do NOT launch those components
+# ourselves: doing so orphans them from the session and reproduces the blank
+# screen.  We simply wait on the session leader and report its exit.
+trace "pre-xfce4-session"
 /usr/bin/xfce4-session >/tmp/xfce.out 2>&1 &
 SESS_PID=$!
-( sleep 25; /bin/dbgcat.elf /tmp/xfce.out ) &
+trace "xfce4-session launched pid=$SESS_PID"
 
-# The session manager spawns its components through g_spawn, whose
-# fork+error-pipe handshake stalls in our kernel the same way dbus's
-# spawn path does -- xfwm4/xfdesktop/panel never appear and the screen
-# stays an empty root window.  Launch the desktop pieces directly; the
-# session manager keeps running for session/dbus housekeeping.
-sleep 3
-/usr/bin/xfsettingsd >/tmp/xfsettingsd.out 2>&1 &
-# The compositor uses the working indirect GLX (DRISWRAST) path above; it is
-# left enabled so window buffering/compositing is available.
-/usr/bin/xfwm4 >/tmp/xfwm4.out 2>&1 &
-/usr/bin/xfdesktop >/tmp/xfdesktop.out 2>&1 &
-/usr/bin/xfce4-panel >/tmp/xfce4-panel.out 2>&1 &
-
-# XDG autostart entry (xfce4-terminal) until xfce4-session's autostart
-# machinery runs on its own.
-sleep 3
-/usr/bin/xfce4-terminal >/tmp/xfce4-terminal.out 2>&1 &
-
-# DIAGNOSTIC: capture what each component actually said, so a missing
-# window has a reason in the log instead of silence.  Also snapshot the
-# live process table and the Xorg log, so we can tell a crashed component
-# (gone from /proc) from a hung one (present but silent).
-( sleep 30;
-  for f in xfsettingsd xfwm4 xfdesktop xfce4-panel xfce4-terminal; do
-      /bin/dbgcat.elf /tmp/$f.out
-  done
-  /bin/dbgcat.elf /var/log/Xorg.0.log
-  echo "=== live processes ===" > /tmp/ps.out
-  for p in /proc/[0-9]*; do
-      cmd=$(tr '\0' ' ' < $p/cmdline 2>/dev/null)
-      [ -n "$cmd" ] && echo "$(basename $p) $cmd" >> /tmp/ps.out
-  done
-  /bin/dbgcat.elf /tmp/ps.out
-) &
+# Hand the session manager's lifetime to the scheduler; when it exits we
+# record that and let xinit tear the server down.
+trace "waiting on xfce4-session pid=$SESS_PID"
 
 wait $SESS_PID
+trace "xfce4-session exited rc=$?"
 /bin/dbgcat.elf /tmp/xfce.out
+/bin/dbgcat.elf /tmp/xfconfd.out
+/bin/dbgcat.elf /tmp/xfce-trace.out

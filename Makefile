@@ -710,15 +710,21 @@ ALPINE_ROOT := $(BUILD)/alpine-root
 #   curl/nano/python3/fastfetch/openrc/ncurses-terminfo
 #                 what the *src trees used to ship; openrc is what /etc/rc
 #                 brings up at boot, terminfo is what xterm/TERM=xterm asks for
-#   X set         xorg-server, its evdev input driver, twm, xterm, xeyes,
+#   X set         xorg-server, its evdev input driver, openbox, st, xeyes,
 #                 xsetroot and mkfontscale (fonts.dir), the session /usr/rc runs
-#   xinit         /sbin/xfce-desktop hands the X server lifecycle to it
+#   xinit         /sbin/openbox-desktop hands the X server lifecycle to it
 #                 (start the server, wait until it accepts a connection,
 #                 run the client, tear the server down when it exits)
+# The desktop that boots by default.  Written to /etc/desktop.conf in the
+# initrd and read by /sbin/desktop; one image can boot openbox (default),
+# xfce or the labwc/Wayland compositor (Weston-style) without a cmdline.
+GNOS_DESKTOP ?= openbox
+export GNOS_DESKTOP
 ALPINE_PKGS ?= musl musl-dev busybox busybox-binsh bash coreutils binutils \
                curl nano python3 fastfetch openrc ncurses-terminfo \
                xorg-server xf86-input-evdev xkbcomp xkeyboard-config xinit \
-               twm xterm xeyes xsetroot mkfontscale
+               openbox st xeyes xsetroot mkfontscale \
+               font-liberation font-dejavu font-terminus
 
 # The X clients and fastfetch live in community rather than main.  Override on
 # the command line (`make ALPINE_REPOS=main ...`) to pin it back to main only.
@@ -772,8 +778,10 @@ alpine-base:
 	tools/build-alpine-rootfs.sh
 
 # Same producer skill as alpine-base, but as a real file target so the
-# initrd rule can order itself after the tree exists.
-$(ALPINE_ROOTFS):
+# initrd rule can order itself after the tree exists.  Depend on the script
+# so an edit to PKGS (e.g. adding openbox/labwc/fonts) re-folds the refreshed
+# tree into the next image instead of silently keeping the stale one.
+$(ALPINE_ROOTFS): tools/build-alpine-rootfs.sh | $(BUILD)
 	tools/build-alpine-rootfs.sh
 
 # ---- hand-built third-party trees: USERLAND=src only -----------------------
@@ -1509,6 +1517,16 @@ endif
 	if [ -d $(BUILD)/alpine-rootfs ]; then \
 	    cp -af $(BUILD)/alpine-rootfs/. $(BUILD)/initrd-root/; \
 	fi
+	# ---- desktop selection ----------------------------------------------
+	# /sbin/desktop reads this at boot and dispatches to openbox-desktop,
+	# xfce-desktop or /usr/startxfce (labwc/Wayland).  GNOS_DESKTOP is the
+	# make variable; fall back to openbox if it is ever empty.  Note: make
+	# eats ${...} as its own syntax, so expand the value at make time here.
+	mkdir -p $(BUILD)/initrd-root/etc
+	printf '%s\n' "$(if $(GNOS_DESKTOP),$(GNOS_DESKTOP),openbox)" \
+	    > $(BUILD)/initrd-root/etc/desktop.conf
+	printf 'desktop.conf -> %s\n' \
+	    "$(if $(GNOS_DESKTOP),$(GNOS_DESKTOP),openbox)" >&2
 	# ---- prune the desktop/media dead weight ---------------------------
 	# WebKit, the media codecs, GTK and the Xfce session cannot run on this
 	# kernel and serve nothing here.  Limine loads the whole initrd through

@@ -70,6 +70,12 @@ extern unsigned int AcpiInitializeTables(void *Table, unsigned int n, unsigned c
 extern unsigned int AcpiLoadTables(void);
 extern unsigned int AcpiEnableSubsystem(unsigned int Flags);
 extern unsigned int AcpiInitializeObjects(unsigned int Flags);
+
+/* TEMPORARY: a debugcon heartbeat thread (see kernel_heartbeat) used only to
+ * tell a live kernel from a frozen one during the Xfce window-mapping
+ * investigation.  Delete the declaration, the kthread_create() call and the
+ * function once that bug is understood. */
+static void kernel_heartbeat(void *arg);
 #define ACPI_SUCCESS(st)         ((st) == 0)
 #define ACPI_FULL_INITIALIZATION 0u
 typedef unsigned int ACPI_STATUS_K;
@@ -245,6 +251,24 @@ uint64_t g_kernel_virt;
  * instruction stream, or the randomization would be cosmetic.
  */
 void kernel_main(void);
+
+/* TEMPORARY heartbeat thread for the Xfce window-mapping investigation: a
+ * 2-second tick on the debugcon port.  It is independent of user space, so it
+ * keeps ticking while the scheduler runs; if it stops, the kernel has
+ * deadlocked (a frozen gray screen with no panel rather than a killed
+ * helper).  Delete this and its kthread_create() call once the bug is clear. */
+static void kernel_heartbeat(void *arg)
+{
+    (void)arg;
+    uint64_t n = 0;
+    for (;;) {
+        sched_block_timeout((uint32_t)WAIT_SLEEP, 200); /* ~2 s at 100 Hz */
+        n++;
+        dbg_puts("HB ");
+        dbg_puts_dec((uint32_t)n);
+        dbg_puts("\n");
+    }
+}
 
 void kernel_entry(void)
 {
@@ -695,6 +719,12 @@ void kernel_main(void)
     int kd = proc_spawn_kthreadd();
     if (kd < 0)
         panic("cannot start kthreadd");
+
+    /* TEMPORARY heartbeat to debugcon: lets the boot harness tell a live
+     * kernel from a frozen one during the Xfce window-mapping investigation.
+     * It runs independently of user space, so it keeps ticking unless the
+     * kernel itself has deadlocked. */
+    kthread_create("hb", kernel_heartbeat, NULL);
 
     /* PID 0: the idle task, Linux's [swapper/0]. */
     if (proc_spawn_swapper() < 0)

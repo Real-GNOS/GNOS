@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * kobject.c — kernel object model implementation. (GPLv2)
- *
- * Ported from the Uinxed driver-model base (libs/kobject/kobject.c).
  * Changes against the original: the allocator is the kernel heap
  * (kmalloc/kcalloc/kfree, kstrdup), errnos are the GNOS names, and the
  * final uevent broadcast is a local hook -- GNOS has no

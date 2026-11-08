@@ -34,6 +34,14 @@ mkdir -p /var/log /tmp/run
 # the server ever exits -- the no-display-manager rescue path.  xinit's stdout
 # carries Xorg's, which is the only place a server that dies before it has
 # opened its log says anything at all.
+#
+# The XDIAG dumper that used to run here is disabled: its `tail` process was
+# observed spinning in the kernel holding the BKL (syscall history all
+# mprotect), which froze the scheduler and rebooted the machine.  The kernel
+# heartbeat on the debugcon is the remaining liveness check.  Re-enable the
+# dumper only once that bug is understood.
+: # diagnostic dumper disabled
+
 /usr/bin/xinit /sbin/start-xfce -- \
     /usr/libexec/Xorg :0 vt1 -config /etc/X11/xorg.conf -noreset \
     -logfile /var/log/Xorg.0.log >/tmp/xinit.out 2>&1

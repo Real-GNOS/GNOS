@@ -56,8 +56,9 @@ PKGS=${ALPINE_PKGS:-"musl-dev openrc bash coreutils curl nano python3 \
                      xorg-server xf86-input-evdev xkbcomp xkeyboard-config \
                      xinit \
                      mesa mesa-dri-gallium \
-                     twm xterm xeyes xsetroot mkfontscale \
-                     agetty dbus xfce4 xfce4-terminal"}
+                     openbox st xeyes xsetroot mkfontscale \
+                     font-liberation font-dejavu font-terminus \
+                     agetty dbus xfce4 xfce4-terminal labwc"}
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

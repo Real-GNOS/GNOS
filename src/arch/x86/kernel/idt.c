@@ -379,15 +379,6 @@ static int fault_back_lazy(addrspace_t *as, uint64_t cr2, int errcode)
         int ok = vmm_map(as, cr2 & ~0xFFFULL, frame, vf);
         if (ok) {
             as->pages++; /* lazy fault backed a resident page */
-            /* TEMPORARY Xorg debugging: lazy mappings are silent -- expose
-             * them, they are exactly how a text page becomes zeros. */
-            dbg_puts("LAZY: backed va=");
-            dbg_puts_hex(cr2 & ~0xFFFULL);
-            dbg_puts(" frame=");
-            dbg_puts_hex(frame);
-            dbg_puts(" vf=");
-            dbg_puts_hex(vf);
-            dbg_puts("\r\n");
             /* Charge the page to the cgroup hierarchy; if the cgroup has
              * exceeded memory.max the allocation is rejected and the page
              * is immediately freed.  The BKL is already held by isr_dispatch

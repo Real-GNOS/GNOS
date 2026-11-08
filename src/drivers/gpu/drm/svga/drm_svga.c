@@ -108,6 +108,14 @@ extern uint64_t g_hhdm;
 /* The one GMR we ever bind: the guest buffer being scanned out. */
 #define SVGA_GMR_ID 1
 
+/* Capability bits reported on SVGA_REG_CAPABILITIES.  The accelerated GMR
+ * copy needs both a guest memory region (GMR2) and the GMRFB blit, and both
+ * must be advertised -- otherwise the device (QEMU's partial SVGA emulation
+ * in particular) will see commands it does not implement and desync its FIFO
+ * consumer, which cascades into garbage command IDs and a wedged display. */
+#define SVGA_CAP_GMR2  (1u << 20)
+#define SVGA_CAP_GMRFB (1u << 21)
+
 /* Alpha cursor images are at most 64x64 in this kernel (see
  * drm_mode_config.c), so a definition always fits in the FIFO. */
 #define SVGA_CURSOR_MAX 64
@@ -139,6 +147,8 @@ static const pci_dev_t   *g_dev;
 static volatile uint32_t *g_mmio; /* BAR0, memory form */
 static uint16_t           g_io;   /* BAR0, I/O index/value form */
 static volatile uint32_t *g_fifo; /* BAR2, command FIFO */
+static uint32_t           g_fifo_wpos; /* our producer (write) cursor, mirrors
+                                        * SVGA_FIFO_STOP across wraps */
 static volatile uint32_t *g_vram; /* BAR1 + FB_OFFSET: the visible surface */
 static uint32_t           g_w, g_h, g_pitch;
 static int                g_present;
@@ -156,6 +166,7 @@ static uint64_t g_gmr_phys; /* the run currently bound, so it is rebound
 static uint64_t g_gmr_pages;
 static int      g_gmr_ppn;   /* 1 = page descriptors are page numbers */
 static int      g_gmr_bound; /* the above describes what is bound now */
+static uint32_t g_caps;      /* SVGA_REG_CAPABILITIES, latched at probe */
 
 /* Hardware cursor is showing, so drm_dummy_draw_cursor() must stop painting
  * one by hand. */
@@ -219,6 +230,7 @@ static void svga_fifo_setup(void)
     g_fifo[SVGA_FIFO_MAX]      = mem_size;
     g_fifo[SVGA_FIFO_NEXT_CMD] = min;
     g_fifo[SVGA_FIFO_STOP]     = min;
+    g_fifo_wpos                = min;
 
     dbg_puts("drm: svga: fifo min=");
     dbg_puts_dec(min);
@@ -230,14 +242,27 @@ static void svga_fifo_setup(void)
 /*
  * Claim @nwords of FIFO, or fail.
  *
- * The FIFO is a ring: commands live between MIN and MAX and the write
- * cursor wraps.  A command that will not fit before MAX goes at MIN
- * instead, which is only safe because the device wraps its own read cursor
- * at MAX too.  A command too big for the whole ring can never be issued.
+ * The FIFO is a ring whose bounds are MIN..MAX.  Two cursors live in its
+ * header and QEMU's vmware_vga.c assigns them opposite roles from the
+ * intuitive ones: SVGA_FIFO_NEXT_CMD is OUR producer (write) cursor and
+ * SVGA_FIFO_STOP is the DEVICE'S consumer (read) cursor -- QEMU reads
+ * commands from STOP and advances it as it drains them, so the driver must
+ * never write STOP (doing so is exactly what used to feed QEMU garbage
+ * command IDs).  We shadow the producer in g_fifo_wpos so consecutive
+ * reserve/commit pairs line up after a wrap.
+ *
+ * The free region always runs forward from NEXT_CMD (where we will write) to
+ * STOP (the oldest command the device has not yet read).  When STOP is
+ * numerically greater than NEXT_CMD the free region is a single run; otherwise
+ * it wraps around the end of the ring, so a command that will not fit at the
+ * tail is written at MIN instead.  The producer must never lap the consumer --
+ * that would overwrite commands the device has not read -- so a command that
+ * would do so (or that is too big for the whole ring) is refused and the
+ * caller drops it rather than corrupting the queue.
  */
 static volatile uint32_t *svga_fifo_reserve(uint32_t nwords)
 {
-    uint32_t max, min, next, bytes;
+    uint32_t max, min, next, stop, bytes, wptr;
 
     if (g_fifo == NULL || nwords == 0) {
         return NULL;
@@ -251,31 +276,55 @@ static volatile uint32_t *svga_fifo_reserve(uint32_t nwords)
         return NULL;
     }
 
-    next = g_fifo[SVGA_FIFO_NEXT_CMD];
+    next = g_fifo[SVGA_FIFO_NEXT_CMD]; /* our producer (write) cursor */
+    stop = g_fifo[SVGA_FIFO_STOP];     /* device's consumer (read) cursor */
     if (next < min || next > max) {
         next = min;
     }
-    if (next + bytes > max) {
-        next = min;
+    if (stop < min || stop > max) {
+        stop = min;
     }
 
-    g_fifo[SVGA_FIFO_NEXT_CMD] = next;
-    return g_fifo + (next / 4);
+    if (stop > next) {
+        /* Free space is the single run [next, stop): it must fit outright. */
+        if (next + bytes > stop) {
+            return NULL;
+        }
+        wptr = next;
+    } else {
+        /* Free space wraps: [next, max) then [min, stop). */
+        if (next + bytes <= max) {
+            wptr = next; /* fits in the tail */
+        } else if (bytes <= stop - min) {
+            wptr = min;  /* wrap to the head */
+        } else {
+            return NULL; /* full */
+        }
+    }
+
+    g_fifo_wpos = wptr;
+    g_fifo[SVGA_FIFO_NEXT_CMD] = wptr;
+    return g_fifo + (wptr / 4);
 }
 
-/* Make what svga_fifo_reserve() handed out visible to the device. */
+/* Make what svga_fifo_reserve() handed out visible to the device: advance
+ * our producer cursor (NEXT_CMD).  STOP is left for the device to move. */
 static void svga_fifo_commit(uint32_t nwords)
 {
-    uint32_t max, min, next;
+    uint32_t max, min;
+
+    if (g_fifo == NULL) {
+        return;
+    }
 
     min  = g_fifo[SVGA_FIFO_MIN];
     max  = g_fifo[SVGA_FIFO_MAX];
-    next = g_fifo[SVGA_FIFO_NEXT_CMD] + nwords * 4;
 
-    if (next >= max) {
-        next = min;
+    g_fifo_wpos += nwords * 4;
+    if (g_fifo_wpos >= max) {
+        g_fifo_wpos = min;
     }
-    g_fifo[SVGA_FIFO_NEXT_CMD] = next;
+    g_fifo[SVGA_FIFO_NEXT_CMD] = g_fifo_wpos;
 }
 
 /*
@@ -361,7 +410,12 @@ int svga_cursor_define(uint32_t id, uint32_t w, uint32_t h, int32_t hot_x, int32
     volatile uint32_t *cmd;
     uint32_t           npix = w * h;
 
-    if (!g_present || argb == NULL) {
+    /* The hardware cursor overlay is opt-in (SVGA_HW_CURSOR).  When it is
+     * off we must not emit DEFINE_ALPHA_CURSOR here: the device may not
+     * implement it (QEMU does not) and a single unparsable command desyncs
+     * its FIFO consumer.  Returning an error lets the caller keep painting
+     * the software cursor. */
+    if (!g_present || argb == NULL || !SVGA_HW_CURSOR) {
         return -EINVAL;
     }
     if (w == 0 || h == 0 || w > SVGA_CURSOR_MAX || h > SVGA_CURSOR_MAX) {
@@ -392,7 +446,10 @@ void svga_cursor_move(int32_t x, int32_t y)
 {
     volatile uint32_t *cmd;
 
-    if (!g_present) {
+    /* Hardware cursor is opt-in (SVGA_HW_CURSOR); when off, emitting
+     * MOVE_CURSOR would hand the device a command it may not implement and
+     * desync its FIFO consumer.  The software cursor is painted instead. */
+    if (!g_present || !SVGA_HW_CURSOR) {
         return;
     }
 
@@ -511,6 +568,13 @@ int svga_init(void)
     dbg_puts_hex(fb_sz);
     dbg_puts(" hostbpp=");
     dbg_puts_dec(svga_read(SVGA_REG_HOST_BITS_PER_PIXEL));
+    dbg_puts("\r\n");
+
+    /* Latch the capability set so the self-test and the cursor path can tell
+     * which optional FIFO commands the device actually implements. */
+    g_caps = svga_read(SVGA_REG_CAPABILITIES);
+    dbg_puts("drm: svga: caps=");
+    dbg_puts_hex(g_caps);
     dbg_puts("\r\n");
 
     /* BAR1: the framebuffer.  A device with more VRAM than vmm_map_mmio()
@@ -789,6 +853,18 @@ void svga_selftest(void)
     int                   ok = 0;
 
     if (!g_present || g_vram == NULL) {
+        return;
+    }
+
+    /* The accelerated copy relies on DEFINE_GMR2 / REMAP_GMR2 and
+     * DEFINE_GMRFB / BLIT_GMRFB_TO_SCREEN.  If the device does not advertise
+     * both, emitting those commands would hand QEMU (and any device without
+     * them) instructions it cannot parse, desyncing its FIFO consumer and
+     * wedging every later UPDATE.  Skip the probe and stay on the CPU copy. */
+    if ((g_caps & (SVGA_CAP_GMR2 | SVGA_CAP_GMRFB)) !=
+        (SVGA_CAP_GMR2 | SVGA_CAP_GMRFB)) {
+        dbg_puts("SVGA: GMR/GMRFB caps absent, blit stays on the CPU\r\n");
+        g_gmr_ok = 0;
         return;
     }
 

@@ -548,111 +548,51 @@ static const struct drm_crtc_helper_funcs pipeline_crtc_helper = {
     .cursor_move = drm_dummy_cursor_move,
 };
 
-static const struct dummy_mode_cfg dummy_modes[] = {
-    {
-        .name        = "1920x1080",
-        .clock       = 148500,
-        .hdisplay    = 1920,
-        .hsync_start = 2008,
-        .hsync_end   = 2052,
-        .htotal      = 2200,
-        .vdisplay    = 1080,
-        .vsync_start = 1084,
-        .vsync_end   = 1089,
-        .vtotal      = 1125,
-        .vrefresh    = 60,
-        .flags       = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
-        .type        = DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER,
-    },
-    {
-        .name        = "1280x720",
-        .clock       = 74250,
-        .hdisplay    = 1280,
-        .hsync_start = 1390,
-        .hsync_end   = 1430,
-        .htotal      = 1650,
-        .vdisplay    = 720,
-        .vsync_start = 725,
-        .vsync_end   = 730,
-        .vtotal      = 750,
-        .vrefresh    = 60,
-        .flags       = DRM_MODE_FLAG_PHSYNC | DRM_MODE_FLAG_PVSYNC,
-        .type        = DRM_MODE_TYPE_DRIVER,
-    },
-};
-
+/* The scanout target (the SVGA device, or the fbcon fallback) presents
+ * exactly g_scanout's resolution.  The refresh copy clips anything larger to
+ * its top-left corner, so a mode bigger than the scanout leaves the
+ * desktop's lower/right portions (the panel, most client windows) invisible
+ * while the kernel still reports success.  Advertise only the resolution the
+ * scanout actually uses, so X and the kernel agree and the whole screen is
+ * shown 1:1. */
 static int drm_dummy_kms_add_modes(struct drm_device *dev, struct drm_connector *connector)
 {
+    uint32_t sw = 0, sh = 0, spitch = 0;
     (void)dev;
 
-    for (unsigned int i = 0; i < sizeof(dummy_modes) / sizeof(dummy_modes[0]); i++) {
-        const struct dummy_mode_cfg *cfg  = &dummy_modes[i];
-        struct drm_display_mode     *mode = drm_mode_create(dev);
-
-        if (mode == NULL) {
-            return -ENOMEM;
-        }
-
-        strncpy(mode->name, cfg->name, DRM_DISPLAY_MODE_LEN - 1);
-        mode->name[DRM_DISPLAY_MODE_LEN - 1] = '\0';
-        mode->clock                          = cfg->clock;
-        mode->hdisplay                       = cfg->hdisplay;
-        mode->hsync_start                    = cfg->hsync_start;
-        mode->hsync_end                      = cfg->hsync_end;
-        mode->htotal                         = cfg->htotal;
-        mode->vdisplay                       = cfg->vdisplay;
-        mode->vsync_start                    = cfg->vsync_start;
-        mode->vsync_end                      = cfg->vsync_end;
-        mode->vtotal                         = cfg->vtotal;
-        mode->vrefresh                       = cfg->vrefresh;
-        mode->flags                          = cfg->flags;
-        mode->type                           = cfg->type;
-        mode->status                         = MODE_OK;
-
-        drm_mode_probed_add(connector, mode);
+    /* Effective scanout size: the hardware target once a driver has claimed
+     * it, otherwise the fbcon geometry.  Either way it is the size the
+     * refresh thread's pixels are really displayed at. */
+    {
+        volatile uint32_t *sv;
+        drm_scanout_get(&sv, &sw, &sh, &spitch);
     }
 
-    /* Offer the resolution the bootloader actually programmed, so a client
-     * always finds a mode matching the real display however the table above
-     * is set up. */
+    if (sw == 0 || sh == 0) {
+        sw = 1024;
+        sh = 768;
+    }
+
     {
-        uint32_t fb_w = 0, fb_h = 0, fb_pitch = 0;
+        struct drm_display_mode *mode = drm_mode_create(dev);
 
-        fbcon_geometry(&fb_w, &fb_h, &fb_pitch);
+        if (mode != NULL) {
+            char namebuf[DRM_DISPLAY_MODE_LEN];
 
-        if (fb_w > 0 && fb_h > 0) {
-            int duplicate = 0;
+            snprintf(namebuf, sizeof(namebuf), "%ux%u", sw, sh);
+            strncpy(mode->name, namebuf, DRM_DISPLAY_MODE_LEN - 1);
+            mode->name[DRM_DISPLAY_MODE_LEN - 1] = '\0';
+            mode->hdisplay                       = sw;
+            mode->vdisplay                       = sh;
+            mode->htotal                         = sw;
+            mode->vtotal                         = sh;
+            mode->clock                          = (int)((uint64_t)sw * sh * 60 / 1000);
+            mode->vrefresh                       = 60;
+            mode->flags                          = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC;
+            mode->type                           = DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER;
+            mode->status                         = MODE_OK;
 
-            for (unsigned int i = 0; i < sizeof(dummy_modes) / sizeof(dummy_modes[0]); i++) {
-                if ((uint32_t)dummy_modes[i].hdisplay == fb_w &&
-                    (uint32_t)dummy_modes[i].vdisplay == fb_h) {
-                    duplicate = 1;
-                    break;
-                }
-            }
-
-            if (!duplicate) {
-                struct drm_display_mode *mode = drm_mode_create(dev);
-
-                if (mode != NULL) {
-                    char namebuf[DRM_DISPLAY_MODE_LEN];
-
-                    snprintf(namebuf, sizeof(namebuf), "%ux%u", fb_w, fb_h);
-                    strncpy(mode->name, namebuf, DRM_DISPLAY_MODE_LEN - 1);
-                    mode->name[DRM_DISPLAY_MODE_LEN - 1] = '\0';
-                    mode->hdisplay                       = fb_w;
-                    mode->vdisplay                       = fb_h;
-                    mode->htotal                         = fb_w;
-                    mode->vtotal                         = fb_h;
-                    mode->clock                          = (int)((uint64_t)fb_w * fb_h * 60 / 1000);
-                    mode->vrefresh                       = 60;
-                    mode->flags  = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC;
-                    mode->type   = DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER;
-                    mode->status = MODE_OK;
-
-                    drm_mode_probed_add(connector, mode);
-                }
-            }
+            drm_mode_probed_add(connector, mode);
         }
     }
 
@@ -795,9 +735,9 @@ static int drm_dummy_kms_setup(struct drm_device *dev)
 
     drm_connector_register(&pipeline_connector);
 
-    DRM_INFO("KMS pipeline: CRTC-%u + primary plane-%u + encoder-%u + connector-%u (%u modes)\n",
+    DRM_INFO("KMS pipeline: CRTC-%u + primary plane-%u + encoder-%u + connector-%u (1 mode)\n",
              pipeline_crtc.base.id, pipeline_primary_plane.base.id, pipeline_encoder.base.id,
-             pipeline_connector.base.id, sizeof(dummy_modes) / sizeof(dummy_modes[0]));
+             pipeline_connector.base.id);
 
     return 0;
 }

@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * gzip.c — gzip/DEFLATE decompression. (GPLv2)
- *
- * Ported from the Uinxed reference (libs/util/gzip.c): RFC 1951 inflate
- * (fixed and dynamic Huffman blocks, stored blocks) inside the RFC 1952
+ * RFC 1951 inflate (fixed and dynamic Huffman blocks, stored blocks) inside the RFC 1952
  * gzip container, with the trailer's CRC-32 and ISIZE verified before the
  * result is accepted.
  *

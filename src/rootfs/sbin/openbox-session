@@ -1,0 +1,180 @@
+#!/bin/sh
+# openbox-session -- openbox floating-WM session on the running X server. (GPLv2)
+#
+# Launched by /sbin/openbox-desktop via xinit, so DISPLAY (and XAUTHORITY) are
+# already set.  Sets up the environment openbox and its clients assume, paints
+# the root window, starts a session bus, then runs openbox (the window manager)
+# plus a terminal (st) and a toy (xeyes) as clients.  openbox is the session
+# leader we wait on; when it exits we tear the clients down.
+#
+# No GTK is involved, so the a11y/gsettings acrobatics from start-xfce are not
+# needed here -- openbox is plain C against Xlib/glib.
+
+: "${HOME:=/root}"
+export HOME
+export PATH=/usr/bin:/bin:/sbin:/usr/sbin
+export DISPLAY=:0
+export TERM=xterm
+
+# --- environment ---------------------------------------------------------
+# The initrd root (ext2, /dev/root) is read-only, so the XDG dirs cannot live
+# under /root: every mkdir would fail silently.  Point all per-session state at
+# the writable /tmp tmpfs instead, exactly as start-xfce does.
+export XDG_RUNTIME_DIR=/tmp/run
+export XDG_CONFIG_HOME=/tmp/xdg/config
+export XDG_CONFIG_DIRS=/etc/xdg
+export XDG_DATA_HOME=/tmp/xdg/data
+export XDG_CACHE_HOME=/tmp/xdg/cache
+export FONTCONFIG_FILE=/etc/fonts/fonts.conf
+export XKB_CONFIG_ROOT=/usr/share/X11/xkb
+mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+
+# st (and any terminal emulator) needs a unix98 PTY.  GNOS's pty driver
+# (src/drivers/tty/pty.c) creates /dev/ptmx and /dev/pts/N itself via the
+# chrdev registry -- there is no Linux devpts filesystem to mount.  The
+# published slave node is a *flat* dev-table entry literally named "pts/N",
+# so there is no "pts" directory to mkdir; st opens /dev/pts/N by path and the
+# VFS flat lookup finds it.  We still create /dev/pts in case any tool wants
+# the directory to exist, but its absence is not what breaks st.
+mkdir -p /dev/pts 2>/dev/null
+
+# openbox reads its config from $XDG_CONFIG_HOME/openbox; without a menu.xml
+# the right-click menu is empty.  Drop a minimal one so the desktop is usable.
+OB_DIR="$XDG_CONFIG_HOME/openbox"
+mkdir -p "$OB_DIR"
+cat > "$OB_DIR/menu.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<openbox_menu>
+  <menu id="root-menu" label="GNOS">
+    <item label="Terminal">
+      <action name="Execute"><execute>/usr/bin/st</execute></action>
+    </item>
+    <item label="Xeyes">
+      <action name="Execute"><execute>/usr/bin/xeyes</execute></action>
+    </item>
+    <separator/>
+    <item label="Exit Openbox">
+      <action name="Exit"/>
+    </item>
+  </menu>
+</openbox_menu>
+XML
+
+# dbus-uuidgen segfaults on this kernel; a fixed 32-hex-char id is exactly as
+# good for a session bus.
+mkdir -p /var/lib/dbus
+if [ ! -f /var/lib/dbus/machine-id ]; then
+    echo 00000000000000000000000000000000 > /var/lib/dbus/machine-id
+fi
+
+# Root window paint, before any client: a client-free X screen is just the
+# black root window (-br), indistinguishable from a dead pipeline, and the
+# left_ptr sprite makes pointer motion visible before any client window is
+# under it.  Bounded: Xlib spins forever without re-issuing a syscall when the
+# connection-setup reply is late (EAGAIN), so an unbounded xsetroot dead-locks
+# the launch.  5 s is plenty for a root-window paint.
+/usr/bin/timeout 5 /usr/bin/xsetroot -solid "#2b2b3a" -cursor_name left_ptr \
+    >/tmp/xsetroot.out 2>&1
+
+# Session bus: the address lands in a file and in the environment of everything
+# we start afterwards.
+if [ ! -f /tmp/run/session-bus ]; then
+    /usr/bin/dbus-daemon --session --fork \
+        --print-address > /tmp/run/session-bus 2>/dev/null
+fi
+DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/run/session-bus)
+export DBUS_SESSION_BUS_ADDRESS
+
+# --- the session ---------------------------------------------------------
+# Window manager first; clients connect to the already-running server.
+/usr/bin/openbox >/tmp/openbox.out 2>&1 &
+OB_PID=$!
+
+# Give the WM a tick to map and grab the root before spawning clients.
+sleep 1
+
+# xinit placed the server cookie in $HOME/.Xauthority and exported XAUTHORITY
+# to us; carry it explicitly so every client we fork authenticates the same way
+# openbox and xsetroot do.  A client whose connection the server rejects exits
+# immediately with a fatal IO error, which is exactly the "window flashes then
+# vanishes" symptom -- so be explicit here.
+export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+
+# Explicit font so st never falls back to a name fontconfig cannot resolve on
+# this minimal image; place it top-left.  xeyes is nudged to the right so the
+# two windows do not stack on the same spot.
+#
+# The terminal runs a long-lived shell loop (not an idle interactive shell) so
+# the window stays mapped long enough for a host screendump to catch it, and so
+# a shell that would otherwise exit on a pty setup failure keeps the window up
+# for inspection.  The wrapper records st's exit code (128+signal on a crash)
+# to /tmp/st.exit so a silent death is diagnosable on the debugcon.
+( /usr/bin/st -f "Liberation Mono:size=12" -e /bin/sh -c \
+    'while true; do echo "GNOS st ok $$(date +%s)"; sleep 1; done' \
+    >/tmp/st.out 2>&1; printf 'st-exit=%d\n' "$?" >/tmp/st.exit ) &
+ST_PID=$!
+/usr/bin/xeyes -geometry +680+40 >/tmp/xeyes.out 2>&1 &
+XY_PID=$!
+
+# --- static diagnostics (once) ----------------------------------------
+# /proc is not mounted by default, so busybox `ps` shows nothing; mount it so
+# the process list below is real.  Then probe the pty directly: st is the only
+# client that needs a unix98 pty, so if /dev/ptmx will not open, st can never
+# map a window even though xeyes (no pty) is fine.
+mount -t proc proc /proc 2>/dev/null
+{
+    echo "=== ps (real) ==="
+    ps w 2>/dev/null || ps 2>/dev/null
+    echo "=== ptmx open test ==="
+    if ( exec 3<>/dev/ptmx ) 2>/tmp/ptmx.err; then
+        echo "ptmx OPEN OK (fd 3)"
+        echo "slaves present: $(ls /dev/pts 2>/dev/null | tr '\n' ' ')"
+        exec 3>&- 2>/dev/null
+    else
+        echo "ptmx OPEN FAIL"; cat /tmp/ptmx.err
+    fi
+    echo "=== Xorg.0.log ==="; tail -n 30 /var/log/Xorg.0.log 2>/dev/null
+    echo "=== openbox.out ==="; cat /tmp/openbox.out 2>/dev/null
+    echo "=== xinit.out ==="; cat /tmp/xinit.out 2>/dev/null
+    echo "=== st.out ==="; cat /tmp/st.out 2>/dev/null
+    echo "=== xeyes.out ==="; cat /tmp/xeyes.out 2>/dev/null
+    echo "=== WM check (obxprop _NET_SUPPORTING_WM_CHECK) ==="
+    obxprop --root _NET_SUPPORTING_WM_CHECK 2>&1 | head
+    echo "=== client list (obxprop _NET_CLIENT_LIST) ==="
+    obxprop --root _NET_CLIENT_LIST 2>&1 | head
+    echo "=== openbox in client list? ==="
+    obxprop --root _NET_CLIENT_LIST 2>&1 | grep -i openbox || echo "(openbox not a managed client)"
+} >/tmp/static.out 2>&1
+/bin/dbgcat.elf /tmp/static.out 2>/dev/null || true
+
+# Timeline probe: report every 2 s for 30 s using the real ps output so liveness
+# is reliable (kill -0 gave false negatives earlier).  A client that disappears
+# from ps while openbox stays up means its X connection was dropped by the
+# server -- not a pty bug.
+for n in $(seq 1 15); do
+    ps w >/tmp/ps.now 2>/dev/null
+{
+    echo "=== t=$((n*2))s ==="
+    echo "openbox: $(grep -c '[o]penbox' /tmp/ps.now)  st: $(grep -c '[s]t -f' /tmp/ps.now)  xeyes: $(grep -c '[x]eyes' /tmp/ps.now)"
+    echo "st.exit: $(cat /tmp/st.exit 2>/dev/null || echo none)"
+    echo "pts/0:   $(test -e /dev/pts/0 && echo yes || echo no)"
+    echo "--- st.out ---"; cat /tmp/st.out 2>/dev/null
+} >/tmp/probe.out 2>&1
+    /bin/dbgcat.elf /tmp/probe.out 2>/dev/null || true
+    sleep 2
+done
+
+# Wait on the window manager; when it exits, the session is over and xinit will
+# tear the server down.  The background st/xeyes die with it (they are children
+# of this script, reparented to init only if it exits first).
+wait $OB_PID
+OB_EXIT=$?
+{
+    echo "=== openbox-session end ==="
+    echo "openbox-exit=$OB_EXIT"
+    echo "st.exit=$(cat /tmp/st.exit 2>/dev/null || echo none)"
+    echo "--- st.out ---"; cat /tmp/st.out 2>/dev/null
+} >/tmp/obend.out 2>&1
+/bin/dbgcat.elf /tmp/obend.out 2>/dev/null || true
+exit 0

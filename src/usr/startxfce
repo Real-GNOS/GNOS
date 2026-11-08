@@ -18,17 +18,20 @@ mkdir -p /tmp/run
 chmod 700 /tmp/run 2>/dev/null
 
 # ---- XDG base directories ----------------------------------------------
-# Spec defaults: config/data/cache under $HOME.  xfconfd, the panel and
-# xfce4-session all write here on first run, and a missing parent directory
-# turns those writes into silent failures.  Create them before anything in
-# the session can want them, and pin the variables so nothing guesses.
+# The initrd root (ext2 /dev/root) is read-only, so the spec defaults under
+# $HOME (/root/.config, /root/.cache) can never be created there: every mkdir
+# fails silently and the session daemons stall.  Point all per-session state at
+# the writable /tmp tmpfs instead, exactly as /sbin/start-xfce does.
 : "${HOME:=/root}"
-for d in "$HOME/.config" "$HOME/.local/share" "$HOME/.cache"; do
+export XDG_RUNTIME_DIR=/tmp/run
+export XDG_CONFIG_HOME=/tmp/xdg/config
+export XDG_CONFIG_DIRS=/etc/xdg
+export XDG_DATA_HOME=/tmp/xdg/data
+export XDG_CACHE_HOME=/tmp/xdg/cache
+for d in "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"; do
     mkdir -p "$d"
 done
-export XDG_CONFIG_HOME="$HOME/.config"
-export XDG_DATA_HOME="$HOME/.local/share"
-export XDG_CACHE_HOME="$HOME/.cache"
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
 echo "STARTXFCE: XDG dirs $XDG_CONFIG_HOME $XDG_DATA_HOME $XDG_CACHE_HOME runtime=$XDG_RUNTIME_DIR"
 
 # ---- data paths baked into the initrd ----------------------------------

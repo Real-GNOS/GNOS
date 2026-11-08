@@ -372,15 +372,6 @@ static proc_t *proc_alloc(void)
         p->nsproxy    = &init_nsproxy;
         p->start_tick = timer_ticks();
         p->kstack_top = (uint64_t)(uintptr_t)g_kstacks[i] + KSTACK_SIZE;
-        /* TEMPORARY Xorg debugging: record every stack-slot assignment so
-         * shared slots can be ruled out from the log. */
-        dbg_puts("NEW pid=");
-        dbg_puts_dec((uint32_t)p->pid);
-        dbg_puts(" slot=");
-        dbg_puts_dec((uint32_t)i);
-        dbg_puts(" ks=");
-        dbg_puts_hex(p->kstack_top);
-        dbg_puts("\r\n");
         /* EEVDF: the slice is fixed; vruntime/deadline are set when the
          * process joins the run queue.  Fresh processes own no BKL and
          * run nowhere yet. */
@@ -667,18 +658,8 @@ static uint64_t push_args(addrspace_t *as, uint64_t stack_top, char *const argv[
     if (ldso_base) {
         if (!push_aux(as, &sp, AT_BASE, ldso_base))
             return 0;
-        dbg_puts("EXEC: pushed AT_BASE=");
-        dbg_puts_hex(ldso_base);
-        dbg_puts(" at sp=");
-        dbg_puts_hex(sp);
-        dbg_puts("\r\n");
     }
     if (phnum) {
-        dbg_puts("EXEC: auxv phnum=");
-        dbg_puts_dec((uint32_t)phnum);
-        dbg_puts(" phdr=");
-        dbg_puts_hex(phdr);
-        dbg_puts("\r\n");
         if (!push_aux(as, &sp, AT_PHNUM, phnum))
             return 0;
         if (!push_aux(as, &sp, AT_PHENT, ELF64_PHDR_SIZE))
@@ -801,17 +782,6 @@ static int build_image(const char *path, char *const argv[], int argc, char *con
         }
         ldso_base = LDSO_BASE;
         entry     = ientry; /* the process starts in the linker */
-        dbg_puts("EXEC: dyn interp=");
-        dbg_puts(interp);
-        dbg_puts(" ientry=");
-        dbg_puts_hex(ientry);
-        dbg_puts(" ldso_base=");
-        dbg_puts_hex(ldso_base);
-        dbg_puts(" main_entry=");
-        dbg_puts_hex(app_entry);
-        dbg_puts(" main_phdr=");
-        dbg_puts_hex(phdr);
-        dbg_puts("\r\n");
     }
 
     if (!vmm_alloc_range(as, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_SIZE,
@@ -825,32 +795,6 @@ static int build_image(const char *path, char *const argv[], int argc, char *con
     if (!sp) {
         vmm_destroy(as);
         return -E_NOMEM;
-    }
-
-    /* DEBUG: dump the user stack words from sp upward so the auxv layout can
-     * be verified against what musl's _dlstart_c expects. */
-    dbg_puts("EXEC: stack dump argc=");
-    dbg_puts_dec((uint32_t)argc);
-    dbg_puts(" envc=");
-    dbg_puts_dec((uint32_t)envc);
-    dbg_puts(" sp=");
-    dbg_puts_hex(sp);
-    dbg_puts("\r\n");
-    {
-        uint64_t addr = sp;
-        for (int w = 0; w < 24; w++) {
-            uint64_t pa  = vmm_resolve(as, addr);
-            uint32_t val = 0;
-            if (pa) {
-                const uint8_t *k = (const uint8_t *)pmm_virt(pa);
-                val              = *(const uint32_t *)(k + (addr & 0xFFF));
-            }
-            dbg_puts_hex((uint64_t)addr);
-            dbg_puts(": ");
-            dbg_puts_hex((uint64_t)val);
-            dbg_puts("\r\n");
-            addr += 8;
-        }
     }
 
     *out_as    = as;
@@ -2840,20 +2784,23 @@ static int schedule_locked(void)
             }
         }
     }
-#ifdef SYSTRACE
     /* Guard: a task whose saved return slot is 0 would make switch_context
      * ret into the null page (RING0 #PF at rip=0).  Catch it here and park
-     * the task instead of crashing the kernel.
+     * the task instead of crashing the kernel.  This is a functional safety
+     * check, NOT a debug print, so it is compiled unconditionally -- gating
+     * it behind SYSTRACE let the kernel crash/hang whenever a routine zero
+     * return slot appeared (openrc's frame gets clobbered in place by its own
+     * deep syscalls, so this trips on a real switch, next != prev, where the
+     * saved frame is actually read).
      *
-     * Only a REAL switch (next != prev) actually resumes next's frame, so the
-     * guard is skipped on a self-repick (next == prev): there the saved frame
-     * is never read, and openrc's frame is routinely clobbered in place by its
-     * own deep syscalls -- blocking it there would hang init and stop the
-     * desktop from ever coming up. */
+     * Only a REAL switch (next != prev) resumes next's frame, so the guard is
+     * skipped on a self-repick (next == prev): there the saved frame is never
+     * read. */
     if (next && next != prev) {
         uint64_t *sp     = (uint64_t *)(uintptr_t)next->saved_rsp;
         uint64_t  retrip = sp[6]; /* 6 callee-saved regs above saved_rsp */
         if (retrip == 0) {
+#ifdef SYSTRACE
             dbg_puts("BADSW next='");
             dbg_puts(next->name);
             dbg_puts("' pid=");
@@ -2861,11 +2808,13 @@ static int schedule_locked(void)
             dbg_puts(" saved_rsp=");
             dbg_puts_hex(next->saved_rsp);
             dbg_puts("\r\n");
+#endif
             next->state = PROC_BLOCKED; /* don't re-pick a dead frame */
             spin_unlock_irq(&g_proc_lock);
             return 0;
         }
     }
+#ifdef SYSTRACE
     if (next && next->name[0] == 'd' && next->name[1] == 'r' && next->name[2] == 'm') {
         extern void dbg_puts(const char *);
         dbg_puts("PICK drm-refresh\n");

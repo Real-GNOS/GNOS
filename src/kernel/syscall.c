@@ -3721,13 +3721,10 @@ static int64_t sys_mprotect(uint64_t addr, uint64_t len, uint64_t prot)
     uint64_t size = (len + 0xFFF) & ~0xFFFULL;
     if (!size || addr + size > USER_LIMIT)
         return -E_INVAL;
-    /* musl's dynlink applies RELRO protection with mprotect(..., PROT_READ)
-     * after relocating a dso; it tolerates ENOSYS (falls back to no RELRO).
-     * Returning ENOSYS for pure read-only protection lets a dynamically
-     * linked program boot even if the RELRO bookkeeping is imperfect. */
-    if (prot == PROT_READ)
-        return -E_NOSYS;
-
+    /* Honour PROT_READ for real.  musl's dynamic linker applies RELRO with
+     * mprotect(..., PROT_READ) after relocating each DSO; returning ENOSYS
+     * here left those pages writable and made every dynamically-linked
+     * program start on a broken footing. */
     unsigned vflags = VM_USER;
     if (prot & PROT_WRITE)
         vflags |= VM_WRITE;

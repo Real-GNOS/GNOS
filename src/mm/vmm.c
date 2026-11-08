@@ -507,14 +507,6 @@ int vmm_protect(addrspace_t *as, uint64_t vaddr, uint64_t size, unsigned prot)
         flags |= VM_READ;
     uint64_t bits = pte_flags(flags);
 
-    dbg_puts("VMM: protect [");
-    dbg_puts_hex(vaddr);
-    dbg_puts(",");
-    dbg_puts_hex(vaddr + size);
-    dbg_puts(") prot=");
-    dbg_puts_dec(prot);
-    dbg_puts("\r\n");
-
     int changed = 0;
     int failed  = 0;
     for (uint64_t va = vaddr; va < vaddr + size; va += PAGE_SIZE) {

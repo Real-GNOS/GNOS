@@ -870,13 +870,21 @@ static int procfs_fd_resolve(const char *path, vfs_node_t *out)
 }
 
 /* ---- read -------------------------------------------------------------- */
-/* /proc/<pid>/cgroup nodes carry the pid in priv with the low bit set
- * (pid << 1 | 1); every real table entry points at static data, whose
- * kernel addresses never have the low bit set, so the two cannot collide. */
-#define PIDPRIV(pid) ((void *)(uintptr_t)(((uint64_t)(pid) << 1) | 1))
+/* Per-process files carry the pid in priv with the low bit set (marker) and
+ * the next bit selecting which file: 0 = cgroup, 1 = cmdline.  Every real
+ * table entry points at static data, whose kernel addresses never have the
+ * low bit set, so this cannot collide with them. */
+#define PIDPRIV_CGROUP  0
+#define PIDPRIV_CMDLINE 1
+#define PIDPRIV(pid, sel) \
+    ((void *)(uintptr_t)((((uint64_t)(pid) << 2) | 1) | ((uint64_t)(sel) << 1)))
 static int priv_pid(const void *priv)
 {
-    return (int)((uintptr_t)priv >> 1);
+    return (int)((uintptr_t)priv >> 2);
+}
+static int priv_sel(const void *priv)
+{
+    return (int)(((uintptr_t)priv >> 1) & 1);
 }
 
 static int32_t procfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
@@ -886,8 +894,17 @@ static int32_t procfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 
     if ((uintptr_t)n->priv & 1) {
         proc_t *p = proc_by_pid(priv_pid(n->priv));
-        if (p)
+        if (priv_sel(n->priv) == PIDPRIV_CMDLINE) {
+            /* /proc/<pid>/cmdline: the NUL-separated, NUL-terminated
+             * argument vector, exactly as Linux renders it.  A reader that
+             * splits on NUL (ps, top, libproc) gets the argv; one that
+             * prints raw bytes sees the program name followed by its args. */
+            if (p && p->cmdline_len)
+                for (uint32_t i = 0; i < p->cmdline_len && s.pos < PROC_BUF; i++)
+                    sb_char(&s, p->cmdline[i]);
+        } else if (p) {
             self_cgroup_line(&s, p);
+        }
     } else {
         const procfile_t *f = (const procfile_t *)n->priv;
         if (!f)
@@ -1004,7 +1021,15 @@ int procfs_resolve(const char *path, vfs_node_t *out)
                 strncpy(out->name, "cgroup", VFS_NAME_MAX - 1);
                 out->kind = VFS_FILE;
                 out->ops  = &g_proc_ops;
-                out->priv = PIDPRIV(pid);
+                out->priv = PIDPRIV(pid, PIDPRIV_CGROUP);
+                out->size = 0;
+                return 0;
+            }
+            if (strcmp(rest, "/cmdline") == 0) {
+                strncpy(out->name, "cmdline", VFS_NAME_MAX - 1);
+                out->kind = VFS_FILE;
+                out->ops  = &g_proc_ops;
+                out->priv = PIDPRIV(pid, PIDPRIV_CMDLINE);
                 out->size = 0;
                 return 0;
             }
@@ -1174,11 +1199,16 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
         }
     }
 
-    /* A numeric pid dir lists the one per-process cgroup file. */
+    /* A numeric pid dir lists its per-process files. */
     {
         int         pid;
         const char *rest;
         if (pid_path_parse(dirpath, &pid, &rest) == 0 && rest[0] == 0) {
+            if (index == n++) {
+                strncpy(name, "cmdline", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
             if (index == n++) {
                 strncpy(name, "cgroup", VFS_NAME_MAX - 1);
                 *type = DT_REG;
