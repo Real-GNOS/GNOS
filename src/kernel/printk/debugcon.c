@@ -1,15 +1,24 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * debugcon.c — QEMU debug console output (port 0xE9). (GPLv2)
+ * debugcon.c — QEMU debug console (port 0xE9) and the legacy dbg_* API.
+ * (GPLv2)
  *
- * When the kernel command line selects console=ttyS0, every character this
- * file emits to the QEMU debug port is also mirrored to the real 16550 UART
- * at COM1, so panics and other diagnostics land on the serial console too.
+ * dbg_puts()/dbg_puts_dec()/dbg_puts_hex() are compatibility wrappers over
+ * printk_compat_emit(): they now feed the record ring (dmesg, /dev/kmsg) as
+ * well as the debug port, so a headless boot is fully reconstructable from
+ * inside the guest.  The debug port still receives byte-transparent text at
+ * emit time (see printk.c), which is what `make test` greps.
+ *
+ * dbg_putc() is deliberately kept as a RAW port write: vt_out_char() uses it
+ * to tee terminal output to the debug port, and terminal characters are not
+ * kernel log records (routing them through printk would echo them back onto
+ * the framebuffer console).
  */
 #include <stdint.h>
 #include "debugcon.h"
-#include "klog.h"
+#include "printk.h"
 #include "console.h"
+#include "kstring.h"
 #include "serial8250.h"
 
 static void outb(uint16_t port, uint8_t v)
@@ -17,8 +26,8 @@ static void outb(uint16_t port, uint8_t v)
     asm volatile("outb %0, %1" : : "a"(v), "Nd"(port));
 }
 
-/* One character to the QEMU debug port, mirrored to the serial console when it
- * is the selected kernel console. */
+/* One character to the QEMU debug port, mirrored to the serial console when
+ * it is the selected kernel console.  Used by the raw dbg_putc() tee only. */
 static void debug_port_putc(char c)
 {
     outb(0xE9, (uint8_t)c);
@@ -35,23 +44,30 @@ void dbg_putc(char c)
 
 void dbg_puts(const char *s)
 {
-    klog_dbg_line(s);
-    for (; *s; s++)
-        dbg_putc(*s);
+    if (s)
+        printk_compat_emit(s, (uint32_t)strlen(s));
 }
 
 void dbg_puts_dec(uint32_t v)
 {
-    char buf[12];
-    int  i = 0;
+    char        buf[12];
+    const char *p;
+    int         i = 0;
     if (v == 0)
         buf[i++] = '0';
     while (v) {
         buf[i++] = (char)('0' + (v % 10));
         v /= 10;
     }
-    while (i--)
-        debug_port_putc((char)buf[i]);
+    /* Digits were built backwards; reverse into the same buffer. */
+    for (int j = 0; j < i / 2; j++) {
+        char t        = buf[j];
+        buf[j]        = buf[i - 1 - j];
+        buf[i - 1 - j] = t;
+    }
+    buf[i] = 0;
+    p      = buf;
+    printk_compat_emit(p, (uint32_t)i);
 }
 
 void dbg_puts_hex(uint64_t v)
@@ -73,5 +89,5 @@ void dbg_puts_hexn(uint64_t v, int digits)
     for (int i = 0; i < digits; i++)
         buf[i] = hx[(v >> ((digits - 1 - i) * 4)) & 0xF];
     buf[digits] = 0;
-    dbg_puts(buf);
+    printk_compat_emit(buf, (uint32_t)digits);
 }

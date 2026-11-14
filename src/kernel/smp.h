@@ -119,6 +119,28 @@ static inline void spin_lock_init(spinlock_t *l)
     l->saved_flags = 0;
 }
 
+/* ---- nest-safe IRQ-save locking -----------------------------------------
+ * spin_lock_irq() above stashes the saved RFLAGS inside the spinlock itself,
+ * so a nested acquire on the same CPU clobbers it.  printk needs caller-local
+ * flags: it is entered from process, IRQ and NMI context and must be able to
+ * nest safely.  These are additive; existing users are untouched. */
+#define local_irq_save(f) \
+    asm volatile("pushfq; pop %0; cli" : "=r"(f) : : "memory")
+#define local_irq_restore(f) \
+    asm volatile("push %0; popfq" : : "r"(f) : "memory")
+
+static inline void spin_lock_irqsave(spinlock_t *l, unsigned long *f)
+{
+    local_irq_save(*f);
+    spin_lock(l);
+}
+
+static inline void spin_unlock_irqrestore(spinlock_t *l, unsigned long f)
+{
+    __atomic_store_n(&l->v, 0u, __ATOMIC_RELEASE);
+    local_irq_restore(f);
+}
+
 /* The big kernel lock.  Taken on every trap/syscall entry from ring 3 and
  * released on the way back; a process that blocks drops it before parking
  * so it never rides a parked context switch (see sched_block in proc.c). */

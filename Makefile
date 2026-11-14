@@ -155,7 +155,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/netlink.o \
          $(BUILD)/ipv6.o \
          $(BUILD)/gzip.o \
-         $(BUILD)/debugcon.o $(BUILD)/printk_console.o $(BUILD)/ext2.o $(BUILD)/panic.o \
+         $(BUILD)/debugcon.o $(BUILD)/printk_console.o $(BUILD)/printk.o $(BUILD)/ext2.o $(BUILD)/panic.o \
          $(BUILD)/gdt.o $(BUILD)/idt.o $(BUILD)/isr.o \
          $(BUILD)/kstring.o $(BUILD)/vfs.o $(BUILD)/procfs.o $(BUILD)/debugfs.o $(BUILD)/tmpfs.o $(BUILD)/tty_core.o $(BUILD)/tty_io.o $(BUILD)/console.o $(BUILD)/tty_kbd.o $(BUILD)/vt.o $(BUILD)/vt_ansi.o $(BUILD)/heap.o \
          $(BUILD)/pmm.o $(BUILD)/buddy.o $(BUILD)/dcache.o $(BUILD)/swap.o $(BUILD)/vmm.o $(BUILD)/slab.o $(BUILD)/proc.o $(BUILD)/cgroup.o $(BUILD)/cgroup_cpu.o $(BUILD)/cgroup_mem.o $(BUILD)/cgroup_fs.o $(BUILD)/ptrace.o \
