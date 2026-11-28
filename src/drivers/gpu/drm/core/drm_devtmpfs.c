@@ -6,16 +6,19 @@
  * Uinxed's DRM core describes its nodes with a tmpfs_device_ops_t table of
  * per-open callbacks.  GNOS's chrdev registry accepts those entries through
  * cdev_add(); this file is the adapter that publishes them.  GNOS's VFS has
- * no devtmpfs and no per-open private-data callbacks, so it publishes /dev
- * nodes with vfs_register_devnum() and dispatches through a flat vfs_ops_t
- * keyed on the node.  This file converts one into the other:
+ * no devtmpfs, so /dev nodes are published with vfs_register_devnum() and
+ * dispatched through a flat vfs_ops_t keyed on the node.
  *
- *   - the ioctl/mmap/read/poll trio is adapted to the GNOS vfs_ops_t
- *     signatures, forwarding to the Uinxed table with its ctx;
- *   - open/release (per-open state) are not representable in the GNOS
- *     model: the singleton device keeps one file state in the node's priv,
- *     and drm_init.c's open/release callbacks are invoked from the GNOS
- *     DRM entry points instead of from a VFS callback.
+ * Every open of a /dev/dri node gets its own struct drm_file.  The VFS copies
+ * the resolved vfs_node_t into each open-file description and invokes the new
+ * ops->open() hook on that copy, so per-open state lives in the copy's priv:
+ *
+ *   struct drm_bridge_file { tmpfs_device_ops_t *ops; struct drm_file *file; }
+ *
+ * `ops` is the device-level table shared by every open of the node; `file` is
+ * private to the open-file description.  The last close runs ops->close(),
+ * which calls drm_release() and frees the wrapper.  ioctl/mmap/read/poll
+ * unwrap the two and forward to the Uinxed table with the per-open file.
  *
  * The path argument is "/dev/dri/card0"-style; vfs_register_devnum wants
  * the name relative to /dev ("dri/card0").
@@ -23,47 +26,81 @@
 #include "drm_devtmpfs.h"
 #include "chrdev.h"
 #include "kstring.h"
-#include "drm_device.h" /* drm_open */
+#include "drm_device.h" /* drm_open, drm_release */
 #include "drm_init.h"   /* drm_get_singleton */
 
 extern uint64_t g_hhdm; /* HHDM offset, defined in kernel.c */
 
-/* GNOS's VFS has no per-open callbacks, so the ported per-open drm_file
- * cannot be created on open().  Keep one lazily-initialised file for the
- * whole system instead: the kernel is single-user with one DRM device and
- * one compositor, which is exactly the shape drm_open() serves. */
-static struct drm_file *g_drm_file;
+/* Per-open-file state: the device-level ops table plus this descriptor's
+ * DRM file.  Stored in the vfs_node_t copy owned by each open-file slot. */
+struct drm_bridge_file {
+    tmpfs_device_ops_t *ops;
+    struct drm_file    *file;
+};
 
-static struct drm_file *drm_get_file(void)
+static struct drm_bridge_file *bridge_of(vfs_node_t *n)
 {
-    struct drm_device *dev;
+    return (struct drm_bridge_file *)n->priv;
+}
 
-    if (g_drm_file)
-        return g_drm_file;
+/* vfs_ops_t::open -- one struct drm_file per open of a /dev/dri node. */
+static int drm_bridge_open(vfs_node_t *n)
+{
+    tmpfs_device_ops_t     *ops = (tmpfs_device_ops_t *)n->priv;
+    struct drm_device      *dev;
+    struct drm_bridge_file *bf;
+    struct drm_file        *fp;
+    int                     ret;
 
+    if (!ops)
+        return -E_INVAL;
     dev = drm_get_singleton();
     if (!dev)
-        return NULL;
-    g_drm_file = malloc(sizeof(*g_drm_file));
-    if (!g_drm_file)
-        return NULL;
-    memset(g_drm_file, 0, sizeof(*g_drm_file));
-    if (drm_open(dev, g_drm_file)) {
-        free(g_drm_file);
-        g_drm_file = NULL;
-        return NULL;
+        return -E_NODEV;
+
+    bf = kmalloc(sizeof(*bf));
+    if (!bf)
+        return -E_NOMEM;
+    fp = malloc(sizeof(*fp));
+    if (!fp) {
+        kfree(bf);
+        return -E_NOMEM;
     }
-    /* Root compositor on the primary node is already trusted for DRM_AUTH
-     * ioctls (drm_dev_open does the same for devtmpfs). */
-    g_drm_file->authenticated = true;
-    return g_drm_file;
+    memset(fp, 0, sizeof(*fp));
+    ret = drm_open(dev, fp);
+    if (ret != 0) {
+        free(fp);
+        kfree(bf);
+        return ret;
+    }
+    /* GNOS runs one root compositor; DRM_AUTH is not a security boundary
+     * here and libdrm expects the primary fd to be authenticated already. */
+    fp->authenticated = true;
+
+    bf->ops  = ops;
+    bf->file = fp;
+    n->priv  = bf;
+    return 0;
+}
+
+/* vfs_ops_t::close -- undo open() when the last descriptor goes away. */
+static void drm_bridge_close(vfs_node_t *n)
+{
+    struct drm_bridge_file *bf = bridge_of(n);
+
+    if (!bf)
+        return;
+    if (bf->file)
+        drm_release(bf->file);
+    kfree(bf);
 }
 
 /* GNOS vfs_ops_t callbacks forwarding into the Uinxed table. */
 static int32_t drm_bridge_ioctl(vfs_node_t *n, uint64_t cmd, uint64_t arg)
 {
-    tmpfs_device_ops_t *ops = (tmpfs_device_ops_t *)n->priv;
-    struct drm_file    *fp  = drm_get_file();
+    struct drm_bridge_file *bf  = bridge_of(n);
+    tmpfs_device_ops_t     *ops = bf ? bf->ops : NULL;
+    struct drm_file        *fp  = bf ? bf->file : NULL;
 
     if (!ops || !ops->file_ioctl)
         return -E_NOTTY;
@@ -74,10 +111,11 @@ static int32_t drm_bridge_ioctl(vfs_node_t *n, uint64_t cmd, uint64_t arg)
 
 static int drm_bridge_mmap(vfs_node_t *n, uint64_t offset, uint64_t *phys, uint64_t *size)
 {
-    tmpfs_device_ops_t *ops      = (tmpfs_device_ops_t *)n->priv;
-    struct drm_file    *fp       = drm_get_file();
-    struct vm_area      fake_vma = {0}; /* GNOS has no VMAs; Uinxed's
-                                           mmap callback wants one anyway */
+    struct drm_bridge_file *bf       = bridge_of(n);
+    tmpfs_device_ops_t     *ops      = bf ? bf->ops : NULL;
+    struct drm_file        *fp       = bf ? bf->file : NULL;
+    struct vm_area          fake_vma = {0}; /* GNOS has no VMAs; Uinxed's
+                                               mmap callback wants one anyway */
     void *p;
 
     if (!ops || !ops->mmap)
@@ -105,8 +143,9 @@ static int drm_bridge_mmap(vfs_node_t *n, uint64_t offset, uint64_t *phys, uint6
 
 static int32_t drm_bridge_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 {
-    tmpfs_device_ops_t *ops = (tmpfs_device_ops_t *)n->priv;
-    struct drm_file    *fp  = drm_get_file();
+    struct drm_bridge_file *bf  = bridge_of(n);
+    tmpfs_device_ops_t     *ops = bf ? bf->ops : NULL;
+    struct drm_file        *fp  = bf ? bf->file : NULL;
 
     if (!ops || !ops->file_read)
         return 0;
@@ -121,8 +160,9 @@ static int32_t drm_bridge_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t 
 
 static int32_t drm_bridge_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
 {
-    tmpfs_device_ops_t *ops = (tmpfs_device_ops_t *)n->priv;
-    struct drm_file    *fp  = drm_get_file();
+    struct drm_bridge_file *bf  = bridge_of(n);
+    tmpfs_device_ops_t     *ops = bf ? bf->ops : NULL;
+    struct drm_file        *fp  = bf ? bf->file : NULL;
 
     if (!ops || !ops->file_write)
         return 0;
@@ -133,9 +173,10 @@ static int32_t drm_bridge_write(vfs_node_t *n, uint64_t off, const void *buf, ui
 
 static int drm_bridge_poll(vfs_node_t *n, int16_t events, int16_t *revents)
 {
-    tmpfs_device_ops_t *ops = (tmpfs_device_ops_t *)n->priv;
-    struct drm_file    *fp  = drm_get_file();
-    int                 mask;
+    struct drm_bridge_file *bf  = bridge_of(n);
+    tmpfs_device_ops_t     *ops = bf ? bf->ops : NULL;
+    struct drm_file        *fp  = bf ? bf->file : NULL;
+    int                     mask;
 
     if (!ops || !ops->file_poll || !fp) {
         if (revents) {
@@ -160,6 +201,8 @@ static const vfs_ops_t g_drm_ops = {
     .read  = drm_bridge_read,
     .write = drm_bridge_write,
     .poll  = drm_bridge_poll,
+    .open  = drm_bridge_open,
+    .close = drm_bridge_close,
 };
 
 int devtmpfs_register_char_device(const char *path, uint64_t devt, uint64_t devt2,

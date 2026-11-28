@@ -164,6 +164,13 @@ typedef struct {
      * away.  For anonymous nodes (memfd/eventfd/epoll instances) this is
      * what frees the backing store; called exactly once. */
     void (*release)(struct vfs_node *n);
+    /* Optional per-open-file hooks.  `open` runs once when an open-file
+     * description is created (after the node has been copied into the file
+     * table) and may replace n->priv with per-open state; `close` runs when
+     * the last descriptor on that description goes away and frees it.
+     * DRM uses this to give every /dev/dri fd its own struct drm_file. */
+    int (*open)(struct vfs_node *n);
+    void (*close)(struct vfs_node *n);
 } vfs_ops_t;
 
 typedef struct vfs_node {

@@ -60,10 +60,13 @@ headers under `src/include/drivers/gpu/drm/`.
   commits a second time.
 * `core/drm_init.c` owns the device registry and class initialisation;
   `drm_init_fallback()` is a thin alias for `simpledrm_init()`.
-* `core/drm_devtmpfs.c` is the GNOS VFS bridge.  `/dev/dri` is shared by all
-  processes, so the bridge keeps one global `drm_file` and routes every
-  open/close/ioctl/mmap through it.  `core/drm_vfs.c` holds the per-file VFS
-  callbacks and the mmap lookup.
+* `core/drm_devtmpfs.c` is the GNOS VFS bridge.  Each `open()` of `/dev/dri`
+  gets its own `struct drm_file`: the VFS copies the device node into its
+  open-file slot and calls `ops->open()`, which allocates the file via
+  `drm_open()`; the last `close()` runs `ops->close()` → `drm_release()`.
+  Handle tables and event queues are therefore private per descriptor (a
+  `dup`/`fork` shares them, as on Linux).  `core/drm_vfs.c` holds the per-file
+  callbacks and the mmap lookup, and receives that file as `private_data`.
 * `core/drm_drv.c` owns the device and the per-open state, including the
   order in which a closing client's framebuffers and buffer handles are
   released.

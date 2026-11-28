@@ -1919,6 +1919,17 @@ int vfs_file_open(const char *path, int flags)
     g_files[h].flags = flags;
     strncpy(g_files[h].path, path, VFS_PATH_MAX - 1);
     g_files[h].path[VFS_PATH_MAX - 1] = 0;
+
+    /* Per-open-file state (DRM's struct drm_file): created against the
+     * file table's own node copy so two opens of /dev/dri/card0 never share
+     * a handle table or event queue.  A failure releases the slot. */
+    if (g_files[h].node.ops && g_files[h].node.ops->open) {
+        int r = g_files[h].node.ops->open(&g_files[h].node);
+        if (r < 0) {
+            g_files[h].refs = 0;
+            return r;
+        }
+    }
     return h;
 }
 
@@ -2295,12 +2306,18 @@ void vfs_file_unref(int h)
             f->refs = 0;
             if (f->node.ops && f->node.ops->release)
                 f->node.ops->release(&f->node);
+            if (f->node.ops && f->node.ops->close)
+                f->node.ops->close(&f->node);
         }
         return;
     }
 
-    if (--f->refs <= 0)
+    if (--f->refs <= 0) {
         f->refs = 0;
+        /* Char/block devices with per-open state (DRM) undo open() here. */
+        if (f->node.ops && f->node.ops->close)
+            f->node.ops->close(&f->node);
+    }
 }
 
 int32_t vfs_file_read(int h, void *buf, uint32_t len)
