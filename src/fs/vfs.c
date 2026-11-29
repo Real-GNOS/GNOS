@@ -327,6 +327,62 @@ static int register_dev(const char *name, const vfs_ops_t *ops, void *priv, int 
 }
 
 /* Record a /dev node's ownership and mode (from the chrdev registry). */
+/* Linux encodes a small device number as minor in the low byte, major in the
+ * bits above it; new_encode_dev() in register_dev() adds the high minor bits
+ * above bit 19.  Decode the same shape so mknod's third argument matches what
+ * stat(2) reports and what the drivers registered. */
+static uint32_t dev_decode_major(uint64_t dev)
+{
+    return (uint32_t)((dev >> 8) & 0xfff);
+}
+
+static uint32_t dev_decode_minor(uint64_t dev)
+{
+    return (uint32_t)((dev & 0xff) | ((dev >> 12) & 0xfffff00));
+}
+
+int vfs_mknod(const char *path, uint32_t mode, uint64_t dev)
+{
+    char       name[VFS_NAME_MAX];
+    uint32_t   maj  = dev_decode_major(dev);
+    uint32_t   min  = dev_decode_minor(dev);
+    uint32_t   rdev = (min & 0xff) | (maj << 8) | ((min & ~0xffu) << 12);
+    int        kind;
+    int        found = 0;
+    vfs_node_t src;
+
+    if (!path || strncmp(path, "/dev/", 5) != 0)
+        return -EINVAL;
+    const char *rel = path + 5;
+    if (!*rel || strlen(rel) >= sizeof name)
+        return -EINVAL;
+    memcpy(name, rel, strlen(rel) + 1);
+
+    /* S_IFCHR = 0x2000, S_IFBLK = 0x6000 (Linux asm/stat.h). */
+    if ((mode & 0xf000) == 0x2000)
+        kind = VFS_CHARDEV;
+    else if ((mode & 0xf000) == 0x6000)
+        kind = VFS_BLOCKDEV;
+    else
+        return -EINVAL; /* FIFOs/sockets are not device nodes here */
+
+    /* The driver owns the behaviour; we only give its node another name. */
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        if (g_dev[i].rdev == rdev && g_dev[i].kind == kind) {
+            src   = g_dev[i];
+            found = 1;
+            break;
+        }
+    }
+    if (!found)
+        return -ENODEV;
+
+    int r = register_dev(name, src.ops, src.priv, kind, src.size, rdev);
+    if (r < 0)
+        return r;
+    return vfs_dev_set_perm(name, (uint16_t)(mode & 07777), src.uid, src.gid);
+}
+
 int vfs_dev_set_perm(const char *name, uint16_t mode, uint16_t uid, uint16_t gid)
 {
     for (unsigned i = 0; i < g_dev_count; i++) {

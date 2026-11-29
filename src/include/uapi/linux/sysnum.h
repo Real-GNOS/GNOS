@@ -157,6 +157,7 @@
 #define SYS_setresgid   119
 #define SYS_sigaltstack 131
 #define SYS_sigsuspend  130
+#define SYS_mknod       133
 #define SYS_statfs      137
 #define SYS_fstatfs     138
 #define SYS_fadvise64   221

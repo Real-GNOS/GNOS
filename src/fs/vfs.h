@@ -216,6 +216,13 @@ int vfs_register_devnum(const char *name, const vfs_ops_t *ops, void *priv, uint
 /* Record a /dev node's ownership and mode (from the chrdev registry). */
 int vfs_dev_set_perm(const char *name, uint16_t mode, uint16_t uid, uint16_t gid);
 
+/* mknod(133): publish a /dev node for `dev` (Linux new_encode_dev encoding).
+ * A node is only useful if a driver owns that device number, so the ops/priv
+ * are borrowed from the already-registered node with the same rdev; with no
+ * such driver this returns -ENODEV instead of an unopenable node.  `mode` must
+ * carry S_IFCHR/S_IFBLK in its high bits.  Returns 0 or a negative errno. */
+int vfs_mknod(const char *path, uint32_t mode, uint64_t dev);
+
 /* Create an anonymous open file -- no directory entry, no path.  This is
  * what memfd_create, eventfd and epoll_create1 hand back: a slot in the
  * open-file table carrying a synthetic node of `kind` whose ops/priv the

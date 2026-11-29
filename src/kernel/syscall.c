@@ -5571,6 +5571,27 @@ int64_t __x64_sys_mkdir(regs_t *r)
     return ret;
 }
 
+int64_t __x64_sys_mknod(regs_t *r)
+{
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
+    do {
+        {
+            char abs[GNUOS_PATH_MAX];
+            ret = path_abs(a1, abs);
+            if (ret < 0)
+                break;
+            ret = vfs_mknod(abs, (uint32_t)a2, a3);
+            break;
+        }
+    } while (0);
+    return ret;
+}
+
 int64_t __x64_sys_unlink(regs_t *r)
 {
     uint64_t nr  __attribute__((unused)) = r->rax;
