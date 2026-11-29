@@ -522,8 +522,15 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, uint16_t len)
         return;
     }
 
-    /* ---- RST: fatal everywhere except LISTEN ---------------------------- */
+    /* ---- RST: fatal everywhere except LISTEN ----------------------------
+     * RFC 793 p.69: a reset is only acceptable if it carries the current
+     * receive sequence number (or, in SYN_SENT, acknowledges our SYN).  A
+     * stray RST from an old connection must not kill this one. */
     if (flags & TCP_RST) {
+        int acceptable = (p->state == TCPS_SYN_SENT) ? ((flags & TCP_ACK) && sack == p->snd_nxt)
+                                                     : (sseq == p->rcv_nxt);
+        if (!acceptable)
+            return;
         if (p->state == TCPS_SYN_SENT)
             p->error = E_CONNREFUSED;
         else
@@ -546,8 +553,26 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, uint16_t len)
             mss_from_options(p, seg, hdrlen);
             cwnd_init(p); /* fresh congestion window on the negotiated MSS */
             tcp_send_ack(p);
+        } else if ((flags & (TCP_SYN | TCP_ACK)) == TCP_SYN) {
+            /* Simultaneous open (RFC 793 p.72): both sides sent SYN, so the
+             * peer's SYN needs an SYN+ACK of our own and we move to SYN_RCVD
+             * to wait for the ACK that completes it. */
+            p->rcv_nxt  = sseq + 1;
+            p->rcv_read = p->rcv_nxt;
+            p->snd_wnd  = net_get16(seg + 14);
+            mss_from_options(p, seg, hdrlen);
+            p->state = TCPS_SYN_RCVD;
+            tcp_emit(p, p->snd_una, TCP_SYN | TCP_ACK, NULL, 0);
+            rto_arm(p);
         }
         return; /* anything else: wait for retransmit */
+    }
+
+    /* ---- SYN_RCVD: a retransmitted SYN wants its SYN+ACK back ----------- */
+    if (p->state == TCPS_SYN_RCVD && (flags & (TCP_SYN | TCP_ACK)) == TCP_SYN &&
+        sseq + 1 == p->rcv_nxt) {
+        tcp_emit(p, p->snd_una, TCP_SYN | TCP_ACK, NULL, 0);
+        return;
     }
 
     /* Every state from here on acknowledges. */
@@ -568,8 +593,17 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, uint16_t len)
             /* else: the pcb stays SYN_RCVD-less but established; a full
              * backlog is the application's problem to drain, the connection
              * itself is fine. */
+        } else if (seq_lt(p->snd_nxt, sack)) {
+            /* ACK for something we never sent (RFC 793 p.69): send an ACK
+             * and drop the segment, rather than treating it as progress. */
+            tcp_send_ack(p);
+            return;
         } else if (seq_lt(p->snd_una, sack) && seq_leq(sack, p->snd_nxt)) {
-            p->snd_una   = sack;
+            p->snd_una = sack;
+            /* Every acceptable ACK carries the peer's current receive
+             * window, including a zero window.  Without this, a peer that
+             * opened its window after advertising zero could never resume. */
+            p->snd_wnd   = net_get16(seg + 14);
             p->retries   = 0;
             p->dupacks   = 0;
             p->rto_ticks = TCP_RTO_TICKS; /* progress: RTO estimate resets */
@@ -610,6 +644,10 @@ void tcp_input(uint32_t src, uint32_t dst, const uint8_t *seg, uint16_t len)
                 p->tw_at = timer_ticks() + TCP_TIME_WAIT;
             } else if (p->state == TCPS_LAST_ACK)
                 p->state = TCPS_CLOSED;
+            else if (p->state == TCPS_TIME_WAIT)
+                /* RFC 793 p.74: an ACK in TIME_WAIT restarts the 2 MSL
+                 * timer, so a delayed final ACK cannot cut it short. */
+                p->tw_at = timer_ticks() + TCP_TIME_WAIT;
         }
     }
 
