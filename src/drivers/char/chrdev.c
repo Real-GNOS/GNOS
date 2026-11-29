@@ -2,7 +2,7 @@
 /*
  * chrdev.c — character device registry.  (GPL-2.0)
  * Drivers announce devices with cdev_add_vfs() (native GNOS vfs_ops_t) or
- * cdev_add() (Uinxed tmpfs_device_ops_t).  chrdev_populate() walks the
+ * cdev_add() (tmpfs_device_ops_t).  chrdev_populate() walks the
  * registry once at boot and publishes every node under /dev through the
  * matching backend.
  */

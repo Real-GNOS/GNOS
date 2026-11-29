@@ -36,6 +36,66 @@ static void cfg_write32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t reg, uint3
     outl(PCI_DATA_PORT, val);
 }
 
+uint8_t pci_cfg_read8(const pci_dev_t *d, uint16_t off)
+{
+    if (!d)
+        return 0xFF;
+    uint32_t word = cfg_read32(d->bus, d->dev, d->fn, (uint8_t)(off & 0xFFFC));
+    return (uint8_t)(word >> ((off & 0x3) * 8));
+}
+
+uint8_t pci_find_next_cap(const pci_dev_t *d, uint8_t cap_id, uint8_t from)
+{
+    if (!d)
+        return 0;
+
+    uint32_t status = cfg_read32(d->bus, d->dev, d->fn, 0x04);
+    if (!(status & (1u << 20)))
+        return 0; /* no capability list */
+
+    uint8_t ptr = from ? pci_cfg_read8(d, (uint16_t)(from + 1))
+                       : (uint8_t)(cfg_read32(d->bus, d->dev, d->fn, 0x34) & 0xFF);
+
+    /* A valid list has at most 48 entries before it must terminate.  The
+     * bound also catches a firmware loop instead of hanging in probe. */
+    for (int i = 0; ptr && i < 48; i++) {
+        if (pci_cfg_read8(d, ptr) == cap_id)
+            return ptr;
+        ptr = pci_cfg_read8(d, (uint16_t)(ptr + 1));
+    }
+    return 0;
+}
+
+void pci_disable_msi(const pci_dev_t *d)
+{
+    if (!d)
+        return;
+
+    uint8_t ptr = pci_find_next_cap(d, PCI_CAP_ID_MSIX, 0);
+    if (ptr) {
+        uint32_t cw  = cfg_read32(d->bus, d->dev, d->fn, ptr);
+        uint16_t ctl = (uint16_t)(cw >> 16);
+        ctl &= (uint16_t)~(1u << 15); /* MSI-X enable */
+        cfg_write32(d->bus, d->dev, d->fn, ptr,
+                    (cw & 0xFFFF) | ((uint32_t)ctl << 16));
+    }
+
+    ptr = pci_find_next_cap(d, PCI_CAP_ID_MSI, 0);
+    if (ptr) {
+        uint32_t cw  = cfg_read32(d->bus, d->dev, d->fn, ptr);
+        uint16_t ctl = (uint16_t)(cw >> 16);
+        ctl &= (uint16_t)~(1u << 0); /* MSI enable */
+        cfg_write32(d->bus, d->dev, d->fn, ptr,
+                    (cw & 0xFFFF) | ((uint32_t)ctl << 16));
+    }
+
+    /* Let the device drive its INTx pin again.  The MSI paths above disable
+     * this bit; clearing it is what makes the legacy handler reachable. */
+    uint32_t cmd = cfg_read32(d->bus, d->dev, d->fn, 0x04);
+    cmd &= ~(1u << 10);
+    cfg_write32(d->bus, d->dev, d->fn, 0x04, cmd);
+}
+
 const pci_dev_t *pci_find(uint16_t vendor, uint16_t device)
 {
     for (int i = 0; i < g_pci_count; i++)

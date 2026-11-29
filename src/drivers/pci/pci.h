@@ -78,12 +78,33 @@ uint16_t pci_bar_io(const pci_dev_t *d, int idx);
 #define PCI_CAP_ID_MSIX             0x11
 #define PCI_CAP_ID_PCIE             0x10
 
+/*
+ * Byte-granular config-space read.  A capability's fields are allowed to be
+ * unaligned, so callers cannot just read a dword and index it by accident.
+ */
+uint8_t pci_cfg_read8(const pci_dev_t *d, uint16_t off);
+
+/*
+ * Walk the capability list looking for the next entry of `cap_id` after
+ * `from` (pass 0 to start at 0x34).  Returns the config offset, or 0 when the
+ * list has no such capability.  The list is bounded because firmware has been
+ * known to hand out loops.
+ */
+uint8_t pci_find_next_cap(const pci_dev_t *d, uint8_t cap_id, uint8_t from);
+
 /* Move `d` onto MSI (falls back to its INTx line when the function has no
  * MSI capability); the chosen vector is stored in *out_vec. */
 struct regs;
 typedef void (*pci_msi_handler_t)(regs_t *r);
 int pci_enable_msi(const pci_dev_t *d, pci_msi_handler_t handler, uint8_t *out_vec);
 int pci_enable_msix(const pci_dev_t *d, pci_msi_handler_t handler, uint8_t *out_vec);
+
+/*
+ * Undo pci_enable_msi()/pci_enable_msix() and re-enable the INTx line.  The
+ * vector is not returned to the pool: this is only used during bring-up,
+ * before anything can have depended on it.
+ */
+void pci_disable_msi(const pci_dev_t *d);
 
 /* Does this function carry the given capability? */
 int pci_has_cap(const pci_dev_t *d, uint8_t cap_id);

@@ -13,10 +13,11 @@
 # that took a mount(8) stdio flush down; src/usr/bufoktest.c).
 ::wait:/bin/bufoktest.elf
 
-# The Xfce desktop autostarts here, respawn-supervised like a display
-# manager would: start-xfce runs the session in the foreground and init
+# The desktop autostarts here, respawn-supervised like a display manager
+# would.  desktop-session picks the session from the kernel command line
+# (desktop=weston, desktop=labwc, or the default desktop=xfce) and init
 # restarts the whole stack if it ever exits.
-::respawn:/sbin/xfce-desktop
+::respawn:/sbin/desktop-session
 
 tty1::respawn:/sbin/agetty tty1
 tty2::respawn:/sbin/agetty tty2

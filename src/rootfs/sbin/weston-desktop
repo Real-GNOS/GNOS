@@ -1,0 +1,17 @@
+#!/bin/sh
+# weston-desktop -- respawn wrapper for the Weston session. (GPLv2)
+#
+# /etc/inittab respawns desktop-session, which execs this for desktop=weston.
+# start-weston runs in the foreground, so init restarts the whole compositor
+# if it ever exits.  The log is pushed to the debugcon afterwards: a session
+# that dies before mapping a window must say why on the host side.
+
+export HOME=/root
+export PATH=/usr/bin:/bin:/sbin:/usr/sbin
+
+mkdir -p /var/log /tmp/run
+
+/sbin/start-weston drm >/tmp/weston.out 2>&1
+/bin/dbgcat.elf /tmp/weston.out 2>/dev/null
+
+exit 0

@@ -164,7 +164,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/smp.o $(BUILD)/ap_trampoline.o \
         $(BUILD)/lapic.o \
         $(BUILD)/net.o $(BUILD)/tcp.o $(BUILD)/sock.o \
-         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/audio.o $(BUILD)/audiodev.o \
+         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/audio.o $(BUILD)/audiodev.o \
         $(BUILD)/hda.o $(BUILD)/ide.o $(BUILD)/atapi.o $(BUILD)/ahci.o $(BUILD)/satapi.o $(BUILD)/ata_block.o $(BUILD)/nvme.o $(BUILD)/cjkfont.o \
         $(BUILD)/cjkfont_data.o \
         $(BUILD)/input_core.o $(BUILD)/evdev.o $(BUILD)/evdev_queue.o \
@@ -772,8 +772,10 @@ alpine-base:
 	tools/build-alpine-rootfs.sh
 
 # Same producer skill as alpine-base, but as a real file target so the
-# initrd rule can order itself after the tree exists.
-$(ALPINE_ROOTFS):
+# initrd rule can order itself after the tree exists.  The script is a
+# prerequisite because it owns the package list: editing it must re-create
+# the tree even when build/alpine-rootfs/ is already there.
+$(ALPINE_ROOTFS): tools/build-alpine-rootfs.sh
 	tools/build-alpine-rootfs.sh
 
 # ---- hand-built third-party trees: USERLAND=src only -----------------------
@@ -1410,8 +1412,13 @@ INITRD_ULDEPS := $(BB_BIN) $(BASH_BIN) $(CC_BIN) $(FF_BIN) $(CURL_BIN) \
                  $(NANO_BIN) $(PY_BIN) $(BUILD)/dynhello.elf
 endif
 
+# The rootfs overlay is copied file by file.  Depending on the directory
+# alone misses edits inside a subdirectory (the parent's mtime does not
+# move), which would leave a stale session script in a freshly built initrd.
+ROOTFS_FILES := $(shell find src/rootfs -type f)
+
 $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
-           $(BUILD)/.kcmd src/etc/inittab src/rootfs | $(BUILD)
+           $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs | $(BUILD)
 	rm -rf $(BUILD)/initrd-root
 	mkdir -p $(BUILD)/initrd-root
 	# ---- FHS skeleton (empty dirs are harmless placeholders for now) ----
@@ -1730,12 +1737,14 @@ ifeq ($(USERLAND),src)
 	cp $(PY_SRC)/Modules/*.so \
 	   $(BUILD)/initrd-root/usr/lib/python3.12/lib-dynload/
 endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/python
-	# ---- desktop stack: Xfce on Xorg :0 --------------------------------
-	# /sbin/xfce-desktop (installed from src/rootfs/sbin below, respawned by
-	# /etc/inittab) hands the X server lifecycle to xinit(1); the xfce4
-	# session packages (xfwm4, xfce4-panel, xfdesktop, xfce4-terminal) come
-	# from build-alpine-rootfs.sh, and /sbin/start-xfce -- the client xinit
-	# runs -- is what brings the session components up.
+	# ---- desktop stack: Xfce on Xorg :0, or Weston/Wayland -------------
+	# /sbin/desktop-session (installed from src/rootfs/sbin below, respawned
+	# by /etc/inittab) reads the kernel command line (desktop=weston,
+	# desktop=labwc, or the default desktop=xfce) and execs the matching
+	# session.  The Xfce-on-Xorg path hands the X server lifecycle to
+	# xinit(1); the xfce4 session packages (xfwm4, xfce4-panel, xfdesktop,
+	# xfce4-terminal) come from build-alpine-rootfs.sh, and /sbin/start-xfce
+	# -- the client xinit runs -- is what brings the session components up.
 	
 	cp src/etc/inittab $(BUILD)/initrd-root/etc/inittab  # busybox init rewires openrc
 	# init-early.sh stub: upstream sets a console font/keymap via tty ioctls
@@ -1762,7 +1771,7 @@ endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/pytho
 	  ln -sf /etc/init.d/$$s $(BUILD)/initrd-root/etc/runlevels/boot/$$s; \
 	done
 	ln -sf /etc/init.d/local $(BUILD)/initrd-root/etc/runlevels/default/local
-	# startxfce: post-login desktop launcher (see /root/.profile).  Installed
+	# startxfce: labwc desktop launcher (desktop=labwc).  Installed
 	# executable because the kernel honours the #! line only on a real exec.
 	cp src/usr/startxfce $(BUILD)/initrd-root/usr/bin/startxfce
 	chmod 755 $(BUILD)/initrd-root/usr/bin/startxfce

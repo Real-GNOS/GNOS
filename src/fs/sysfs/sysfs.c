@@ -2,7 +2,7 @@
 /*
  * sysfs.c — /sys, the kernel's exported object hierarchy. (GPLv2)
  *
- * Rebuilt on the kobject model ported from the Uinxed driver-model base:
+ * driver-model base:
  * the tree IS the kobject hierarchy, and an attribute is a struct attribute
  * owned by a kobject whose ktype's sysfs_ops dispatch show()/store().
  *

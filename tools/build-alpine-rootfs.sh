@@ -57,6 +57,10 @@ PKGS=${ALPINE_PKGS:-"musl-dev openrc bash coreutils curl nano python3 \
                      xinit \
                      mesa mesa-dri-gallium \
                      twm xterm xeyes xsetroot mkfontscale \
+                     weston weston-backend-drm weston-backend-x11 \
+                     weston-backend-headless weston-shell-desktop \
+                     weston-terminal weston-xwayland \
+                     xwayland \
                      agetty dbus xfce4 xfce4-terminal"}
 
 WORK=$(mktemp -d)

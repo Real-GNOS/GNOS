@@ -1,0 +1,6 @@
+# Desktop session started at boot by /sbin/desktop-session.
+# A kernel command-line option wins over this file:
+#   desktop=weston   Weston (Wayland, DRM)
+#   desktop=labwc    Xfce on the labwc compositor
+#   desktop=xfce     Xfce on Xorg (default)
+xfce

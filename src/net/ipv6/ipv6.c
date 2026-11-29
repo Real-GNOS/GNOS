@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ipv6.c — IPv6 + ICMPv6 + NDP for GNOS. (GPLv2)
- *
  * fused into one module: address helpers, RFC 2460 header parse, pseudo-
  * header checksum, output through NDP or the multicast MAC map, input with
  * local-destination checks, the ICMPv6 echo/error paths, and the neighbor
