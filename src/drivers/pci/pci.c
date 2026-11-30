@@ -75,18 +75,16 @@ void pci_disable_msi(const pci_dev_t *d)
     if (ptr) {
         uint32_t cw  = cfg_read32(d->bus, d->dev, d->fn, ptr);
         uint16_t ctl = (uint16_t)(cw >> 16);
-        ctl &= (uint16_t)~(1u << 15); /* MSI-X enable */
-        cfg_write32(d->bus, d->dev, d->fn, ptr,
-                    (cw & 0xFFFF) | ((uint32_t)ctl << 16));
+        ctl &= (uint16_t) ~(1u << 15); /* MSI-X enable */
+        cfg_write32(d->bus, d->dev, d->fn, ptr, (cw & 0xFFFF) | ((uint32_t)ctl << 16));
     }
 
     ptr = pci_find_next_cap(d, PCI_CAP_ID_MSI, 0);
     if (ptr) {
         uint32_t cw  = cfg_read32(d->bus, d->dev, d->fn, ptr);
         uint16_t ctl = (uint16_t)(cw >> 16);
-        ctl &= (uint16_t)~(1u << 0); /* MSI enable */
-        cfg_write32(d->bus, d->dev, d->fn, ptr,
-                    (cw & 0xFFFF) | ((uint32_t)ctl << 16));
+        ctl &= (uint16_t) ~(1u << 0); /* MSI enable */
+        cfg_write32(d->bus, d->dev, d->fn, ptr, (cw & 0xFFFF) | ((uint32_t)ctl << 16));
     }
 
     /* Let the device drive its INTx pin again.  The MSI paths above disable

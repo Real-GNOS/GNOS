@@ -189,8 +189,8 @@ typedef struct proc {
     uint32_t fsuid, fsgid;
     uint32_t persona;
     int32_t  nice;
-    uint32_t ioprio;        /* Linux IOPRIO_PRIO_VALUE(class, data) */
-    uint32_t sched_policy;  /* last sched_setscheduler policy       */
+    uint32_t ioprio;       /* Linux IOPRIO_PRIO_VALUE(class, data) */
+    uint32_t sched_policy; /* last sched_setscheduler policy       */
     uint32_t sched_priority;
     /*
      * set_robust_list: the user robust-list head and its length, as the

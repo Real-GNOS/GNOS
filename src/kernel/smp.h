@@ -115,7 +115,7 @@ static inline void spin_unlock_irq(spinlock_t *l)
  * calls spin_lock_init() inline. */
 static inline void spin_lock_init(spinlock_t *l)
 {
-    l->v = 0;
+    l->v           = 0;
     l->saved_flags = 0;
 }
 

@@ -8,11 +8,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SYSNUM = ROOT / "src" / "include" / "uapi" / "linux" / "sysnum.h"
-SYSCALL = ROOT / "src" / "kernel" / "syscall.c"
+# The old giant switch is gone: the Linux-style table is generated from this
+# list (included twice, once for prototypes and once for sys_call_table[]).
+DISPATCH = ROOT / "src" / "kernel" / "syscall_list.h"
 EXCEPTIONS = ROOT / "tools" / "verify" / "syscall-exceptions.tsv"
 
 DEFINE_RE = re.compile(r"^\s*#\s*define\s+(SYS_[A-Za-z0-9_]+)\s+(.+?)\s*$")
-CASE_RE = re.compile(r"^\s*case\s+(SYS_[A-Za-z0-9_]+)\s*:", re.MULTILINE)
+CASE_RE = re.compile(r"^__SYSCALL\(\s*(SYS_[A-Za-z0-9_]+)\s*,", re.MULTILINE)
 PRIVATE_RE = re.compile(r"^\(\s*SYS_GNOS_BASE\s*\+\s*(\d+)\s*\)$")
 BASE_NAME = "SYS_GNOS_BASE"
 
@@ -104,7 +106,7 @@ def main() -> int:
     args = parser.parse_args()
 
     values, kinds, errors = parse_definitions(SYSNUM)
-    case_names, cases, case_errors = parse_cases(SYSCALL)
+    case_names, cases, case_errors = parse_cases(DISPATCH)
     errors.extend(case_errors)
     exceptions, exception_errors = load_exceptions(EXCEPTIONS)
     errors.extend(exception_errors)
@@ -112,7 +114,7 @@ def main() -> int:
     declared = set(values)
     unknown_cases = sorted(cases - declared)
     for name in unknown_cases:
-        errors.append(f"{SYSCALL}: case {name} has no SYS_ definition")
+        errors.append(f"{DISPATCH}: entry {name} has no SYS_ definition")
 
     for name in sorted(exceptions):
         if name not in declared:

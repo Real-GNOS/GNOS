@@ -2702,7 +2702,6 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
                 ready++;
         }
 
-
         if (ready > 0 || ticks == 0)
             break;
 
@@ -4774,60 +4773,60 @@ static int64_t sys_sendfile(int out_fd, int in_fd, uint64_t uoff, uint64_t count
 
 int64_t __x64_sys_read(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* the buffer is the destination: the kernel writes into it */
-            if (!buf_ok(a2, a3, 1)) {
-                ret = -E_INVAL;
-                break;
-            }
-            ret = vfs_file_read(fd_handle((int)a1), (void *)(uintptr_t)a2, (uint32_t)a3);
-    #ifdef SYSTRACE
-            if (ret == 0 && (int)a1 >= 3) {
-                static unsigned r0n;
-                if (++r0n < 400 || (r0n % 5000) == 0) {
-                    dbg_puts("READ0 p=");
-                    dbg_puts_dec((uint32_t)(proc_current() ? proc_current()->pid : 0));
-                    dbg_puts(" fd=");
-                    dbg_puts_dec((uint32_t)a1);
-                    int               h0 = fd_handle((int)a1);
-                    const vfs_node_t *nd = h0 >= 0 ? vfs_file_node(h0) : 0;
-                    dbg_puts(" kind=");
-                    dbg_puts_dec(nd ? (uint32_t)nd->kind : 99);
-                    dbg_puts(" name=");
-                    dbg_puts(nd ? nd->name : "?");
-                    dbg_puts(" n=");
-                    dbg_puts_dec(r0n);
-                    dbg_puts("\n");
-                }
-            }
-    #endif
+        /* the buffer is the destination: the kernel writes into it */
+        if (!buf_ok(a2, a3, 1)) {
+            ret = -E_INVAL;
             break;
+        }
+        ret = vfs_file_read(fd_handle((int)a1), (void *)(uintptr_t)a2, (uint32_t)a3);
+#ifdef SYSTRACE
+        if (ret == 0 && (int)a1 >= 3) {
+            static unsigned r0n;
+            if (++r0n < 400 || (r0n % 5000) == 0) {
+                dbg_puts("READ0 p=");
+                dbg_puts_dec((uint32_t)(proc_current() ? proc_current()->pid : 0));
+                dbg_puts(" fd=");
+                dbg_puts_dec((uint32_t)a1);
+                int               h0 = fd_handle((int)a1);
+                const vfs_node_t *nd = h0 >= 0 ? vfs_file_node(h0) : 0;
+                dbg_puts(" kind=");
+                dbg_puts_dec(nd ? (uint32_t)nd->kind : 99);
+                dbg_puts(" name=");
+                dbg_puts(nd ? nd->name : "?");
+                dbg_puts(" n=");
+                dbg_puts_dec(r0n);
+                dbg_puts("\n");
+            }
+        }
+#endif
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_write(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* the buffer is the source: the kernel reads out of it */
-            if (!buf_ok(a2, a3, 0)) {
-                ret = -E_INVAL;
-                break;
-            }
-            ret = vfs_file_write(fd_handle((int)a1), (const void *)(uintptr_t)a2, (uint32_t)a3);
+        /* the buffer is the source: the kernel reads out of it */
+        if (!buf_ok(a2, a3, 0)) {
+            ret = -E_INVAL;
             break;
+        }
+        ret = vfs_file_write(fd_handle((int)a1), (const void *)(uintptr_t)a2, (uint32_t)a3);
+        break;
     } while (0);
     return ret;
 }
@@ -4837,64 +4836,64 @@ int64_t __x64_sys_write(regs_t *r)
  * framebuffer client, sqlite -- reaches for first. */
 int64_t __x64_sys_pread64(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* destination buffer: probed as a write target */
-            if (!buf_ok(a2, a3, 1)) {
-                ret = -E_INVAL;
-                break;
-            }
-            if ((int64_t)r->r10 < 0) {
-                ret = -E_INVAL;
-                break;
-            }
-            ret = vfs_file_pread(fd_handle((int)a1), (void *)(uintptr_t)a2, (uint32_t)a3, r->r10);
+        /* destination buffer: probed as a write target */
+        if (!buf_ok(a2, a3, 1)) {
+            ret = -E_INVAL;
             break;
+        }
+        if ((int64_t)r->r10 < 0) {
+            ret = -E_INVAL;
+            break;
+        }
+        ret = vfs_file_pread(fd_handle((int)a1), (void *)(uintptr_t)a2, (uint32_t)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pwrite64(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* source buffer: probed as a read source */
-            if (!buf_ok(a2, a3, 0)) {
-                ret = -E_INVAL;
-                break;
-            }
-            if ((int64_t)r->r10 < 0) {
-                ret = -E_INVAL;
-                break;
-            }
-            ret =
-                vfs_file_pwrite(fd_handle((int)a1), (const void *)(uintptr_t)a2, (uint32_t)a3, r->r10);
+        /* source buffer: probed as a read source */
+        if (!buf_ok(a2, a3, 0)) {
+            ret = -E_INVAL;
             break;
+        }
+        if ((int64_t)r->r10 < 0) {
+            ret = -E_INVAL;
+            break;
+        }
+        ret =
+            vfs_file_pwrite(fd_handle((int)a1), (const void *)(uintptr_t)a2, (uint32_t)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_readv(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rw_vec((int)a1, a2, a3, 0);
-            break;
+        ret = sys_rw_vec((int)a1, a2, a3, 0);
+        break;
     } while (0);
     return ret;
 }
@@ -4904,660 +4903,660 @@ int64_t __x64_sys_readv(regs_t *r)
  * into a socket without sitting in userspace between the two. */
 int64_t __x64_sys_sendfile(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_sendfile((int)a1, (int)a2, a3, r->r10);
-            break;
+        ret = sys_sendfile((int)a1, (int)a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_writev(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rw_vec((int)a1, a2, a3, 1);
-            break;
+        ret = sys_rw_vec((int)a1, a2, a3, 1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_preadv2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rw_vec2((int)a1, a2, a3, (int64_t)r->r10, r->r8, 0);
-            break;
+        ret = sys_rw_vec2((int)a1, a2, a3, (int64_t)r->r10, r->r8, 0);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pwritev2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rw_vec2((int)a1, a2, a3, (int64_t)r->r10, r->r8, 1);
-            break;
+        ret = sys_rw_vec2((int)a1, a2, a3, (int64_t)r->r10, r->r8, 1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_memfd_secret(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_memfd_secret(a1);
-            break;
+        ret = sys_memfd_secret(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_quotactl_fd(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_quotactl_fd(a1, (uint32_t)a2, a3, r->r10);
-            break;
+        ret = sys_quotactl_fd(a1, (uint32_t)a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_futex_waitv(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_futex_waitv(a1, a2, a3, r->r10, r->r8);
-            break;
+        ret = sys_futex_waitv(a1, a2, a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_landlock_create_ruleset(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_landlock_create_ruleset(a1, a2, a3);
-            break;
+        ret = sys_landlock_create_ruleset(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_landlock_add_rule(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_landlock_add_rule(a1, a2, a3, r->r10);
-            break;
+        ret = sys_landlock_add_rule(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_landlock_restrict_self(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_landlock_restrict_self(a1, a2);
-            break;
+        ret = sys_landlock_restrict_self(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_process_mrelease(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_process_mrelease(a1, a2);
-            break;
+        ret = sys_process_mrelease(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mount_setattr(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mount_setattr(a1, a2, a3, r->r10, r->r8);
-            break;
+        ret = sys_mount_setattr(a1, a2, a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_open(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_open(a1, (int)a2);
-            break;
+        ret = sys_open(a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_openat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_openat((int)a1, a2, (int)a3);
-            break;
+        ret = sys_openat((int)a1, a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_close_range(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_close_range(a1, a2, a3);
-            break;
+        ret = sys_close_range(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_membarrier(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_membarrier(a1, a2, a3);
-            break;
+        ret = sys_membarrier(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_copy_file_range(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_copy_file_range(a1, a2, a3, r->r10, r->r8, r->r9);
-            break;
+        ret = sys_copy_file_range(a1, a2, a3, r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_openat2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_openat2(a1, a2, a3, r->r10);
-            break;
+        ret = sys_openat2(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sched_setaffinity(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_sched_setaffinity(a1, a2, a3);
-            break;
+        ret = sys_sched_setaffinity(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sched_getaffinity(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_sched_getaffinity(a1, a2, a3);
-            break;
+        ret = sys_sched_getaffinity(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sync(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         /* 162: flush every dirty page */
-            ret = pagecache_flush_all();
-            break;
+        ret = pagecache_flush_all();
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_fallocate(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_fallocate(a1, a2, a3, r->r10);
-            break;
+        ret = sys_fallocate(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_syslog(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_syslog(a1, a2, a3);
-            break;
+        ret = sys_syslog(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_rseq(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rseq(a1, a2, a3, r->r10);
-            break;
+        ret = sys_rseq(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pidfd_open(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_pidfd_open(a1, a2);
-            break;
+        ret = sys_pidfd_open(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pidfd_send_signal(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_pidfd_send_signal(a1, a2, a3, r->r10);
-            break;
+        ret = sys_pidfd_send_signal(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pidfd_getfd(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_pidfd_getfd(a1, a2, a3);
-            break;
+        ret = sys_pidfd_getfd(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_process_vm_readv(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_process_vm_readv(a1, a2, a3, r->r10, r->r8, r->r9);
-            break;
+        ret = sys_process_vm_readv(a1, a2, a3, r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_process_vm_writev(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_process_vm_writev(a1, a2, a3, r->r10, r->r8, r->r9);
-            break;
+        ret = sys_process_vm_writev(a1, a2, a3, r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_process_madvise(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_process_madvise(a1, a2, a3, r->r10, r->r8);
-            break;
+        ret = sys_process_madvise(a1, a2, a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_fcntl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_fcntl((int)a1, (int)a2, a3);
-            break;
+        ret = sys_fcntl((int)a1, (int)a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_close(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_close((int)a1);
-            break;
+        ret = sys_close((int)a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_dup(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_dup((int)a1);
-            break;
+        ret = sys_dup((int)a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_dup2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_dup2((int)a1, (int)a2);
-            break;
+        ret = sys_dup2((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_stat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_stat(a1, a2, 1);
-            break;
+        ret = sys_stat(a1, a2, 1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_lstat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_stat(a1, a2, 0);
-            break;
+        ret = sys_stat(a1, a2, 0);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_fstat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_fstat((int)a1, a2);
-            break;
+        ret = sys_fstat((int)a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_newfstatat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_newfstatat((int)a1, a2, a3, r->r10);
-            break;
+        ret = sys_newfstatat((int)a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_statx(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: dirfd, pathname, flags, mask(r10), statxbuf(r8) */
-            ret = sys_statx((int)a1, a2, a3, r->r10, r->r8);
-            break;
+        /* arg order: dirfd, pathname, flags, mask(r10), statxbuf(r8) */
+        ret = sys_statx((int)a1, a2, a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_fadvise64(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: fd, offset, len, advice(r10) */
-            ret = sys_fadvise64((int)a1, a2, a3, r->r10);
-            break;
+        /* arg order: fd, offset, len, advice(r10) */
+        ret = sys_fadvise64((int)a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getdents64(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getdents64((int)a1, a2, a3);
-            break;
+        ret = sys_getdents64((int)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_gstat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_gstat(a1, a2);
-            break;
+        ret = sys_gstat(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pipe(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_pipe(a1);
-            break;
+        ret = sys_pipe(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mkdir(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -5594,12 +5593,12 @@ int64_t __x64_sys_mknod(regs_t *r)
 
 int64_t __x64_sys_unlink(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -5615,12 +5614,12 @@ int64_t __x64_sys_unlink(regs_t *r)
 
 int64_t __x64_sys_rmdir(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -5636,72 +5635,72 @@ int64_t __x64_sys_rmdir(regs_t *r)
 
 int64_t __x64_sys_chdir(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_chdir(a1);
-            break;
+        ret = sys_chdir(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_fchdir(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_fchdir((int)a1);
-            break;
+        ret = sys_fchdir((int)a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getcwd(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getcwd(a1, a2);
-            break;
+        ret = sys_getcwd(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_rename(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = vfs_rename((const char *)a1, (const char *)a2);
-            break;
+        ret = vfs_rename((const char *)a1, (const char *)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_link(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char oabs[GNUOS_PATH_MAX], nabs[GNUOS_PATH_MAX];
@@ -5720,12 +5719,12 @@ int64_t __x64_sys_link(regs_t *r)
 
 int64_t __x64_sys_statfs(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -5745,12 +5744,12 @@ int64_t __x64_sys_statfs(regs_t *r)
 
 int64_t __x64_sys_fstatfs(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             if (!user_ptr_ok(a2, sizeof(kstatfs_t))) {
@@ -5766,12 +5765,12 @@ int64_t __x64_sys_fstatfs(regs_t *r)
 
 int64_t __x64_sys_truncate(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -5787,12 +5786,12 @@ int64_t __x64_sys_truncate(regs_t *r)
 
 int64_t __x64_sys_ftruncate(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             /* A device with a truncate op resizes itself (the memfd backing
@@ -5824,12 +5823,12 @@ int64_t __x64_sys_ftruncate(regs_t *r)
 
 int64_t __x64_sys_fsync(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             /* Every filesystem here lives entirely in RAM: writes hit the
@@ -5845,12 +5844,12 @@ int64_t __x64_sys_fsync(regs_t *r)
 
 int64_t __x64_sys_flock(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             /* Advisory locks only: there is exactly one compositor on this
@@ -5867,135 +5866,135 @@ int64_t __x64_sys_flock(regs_t *r)
 
 int64_t __x64_sys_uname(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_uname(a1);
-            break;
+        ret = sys_uname(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_gethostname(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_gethostname(a1, a2);
-            break;
+        ret = sys_gethostname(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sethostname(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_sethostname(a1, a2);
-            break;
+        ret = sys_sethostname(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_setitimer(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_setitimer(a1, a2, a3);
-            break;
+        ret = sys_setitimer(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getitimer(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getitimer(a1, a2);
-            break;
+        ret = sys_getitimer(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_alarm(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_alarm(a1);
-            break;
+        ret = sys_alarm(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getrandom(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getrandom(a1, a2, a3);
-            break;
+        ret = sys_getrandom(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mount(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mount(a1, a2, a3, r->r10, r->r8);
-            break;
+        ret = sys_mount(a1, a2, a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_umount2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_umount2(a1, a2);
-            break;
+        ret = sys_umount2(a1, a2);
+        break;
     } while (0);
     return ret;
 }
@@ -6005,180 +6004,180 @@ int64_t __x64_sys_umount2(regs_t *r)
  * orders (the 4th/5th args arrive in r10/r8). */
 int64_t __x64_sys_semget(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_semget((int32_t)a1, (int)a2, (int)a3);
-            break;
+        ret = sysv_semget((int32_t)a1, (int)a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_semop(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_semop((int)a1, a2, (size_t)a3);
-            break;
+        ret = sysv_semop((int)a1, a2, (size_t)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_semtimedop(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_semtimedop((int)a1, a2, (size_t)a3, r->r10);
-            break;
+        ret = sysv_semtimedop((int)a1, a2, (size_t)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_semctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_semctl((int)a1, (int)a2, (int)a3, r->r10);
-            break;
+        ret = sysv_semctl((int)a1, (int)a2, (int)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_msgget(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_msgget((int32_t)a1, (int)a2);
-            break;
+        ret = sysv_msgget((int32_t)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_msgsnd(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_msgsnd((int)a1, a2, (size_t)a3, (int)r->r10);
-            break;
+        ret = sysv_msgsnd((int)a1, a2, (size_t)a3, (int)r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_msgrcv(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_msgrcv((int)a1, a2, (size_t)a3, (long)r->r10, (int)r->r8);
-            break;
+        ret = sysv_msgrcv((int)a1, a2, (size_t)a3, (long)r->r10, (int)r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_msgctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_msgctl((int)a1, (int)a2, r->r10);
-            break;
+        ret = sysv_msgctl((int)a1, (int)a2, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_shmget(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_shmget((int32_t)a1, (size_t)a2, (int)a3);
-            break;
+        ret = sysv_shmget((int32_t)a1, (size_t)a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_shmat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_shmat((int)a1, a2, (int)a3);
-            break;
+        ret = sysv_shmat((int)a1, a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_shmdt(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_shmdt(a1);
-            break;
+        ret = sysv_shmdt(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_shmctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sysv_shmctl((int)a1, (int)a2, r->r10);
-            break;
+        ret = sysv_shmctl((int)a1, (int)a2, r->r10);
+        break;
     } while (0);
     return ret;
 }
@@ -6190,32 +6189,32 @@ int64_t __x64_sys_shmctl(regs_t *r)
  * 8042 keyboard controller, which is the PC's oldest warm reset. */
 int64_t __x64_sys_reboot(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            if (a1 != 0xfee1dead || a2 != 0x28121969) {
-                ret = -E_INVAL;
-                break;
-            }
-            switch ((int)a3) {
-            case LINUX_REBOOT_CMD_POWER_OFF:
-                acpi_poweroff(); /* parks in a halt unless it fails */
-                ret = 0;         /* no PM1a block: nothing to write */
-                break;
-            case LINUX_REBOOT_CMD_RESTART:
-                outb(0x64, 0xFE); /* 8042 CPU reset */
-                for (;;)
-                    asm volatile("cli; hlt");
-                break;
-            default:
-                ret = -E_INVAL;
-                break;
-            }
+        if (a1 != 0xfee1dead || a2 != 0x28121969) {
+            ret = -E_INVAL;
             break;
+        }
+        switch ((int)a3) {
+        case LINUX_REBOOT_CMD_POWER_OFF:
+            acpi_poweroff(); /* parks in a halt unless it fails */
+            ret = 0;         /* no PM1a block: nothing to write */
+            break;
+        case LINUX_REBOOT_CMD_RESTART:
+            outb(0x64, 0xFE); /* 8042 CPU reset */
+            for (;;)
+                asm volatile("cli; hlt");
+            break;
+        default:
+            ret = -E_INVAL;
+            break;
+        }
+        break;
     } while (0);
     return ret;
 }
@@ -6224,15 +6223,15 @@ int64_t __x64_sys_reboot(regs_t *r)
  * says the target is NOT nul-terminated and the result is its length. */
 int64_t __x64_sys_readlink(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_readlink((const char *)a1, a2, a3);
-            break;
+        ret = sys_readlink((const char *)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
@@ -6245,12 +6244,12 @@ int64_t __x64_sys_readlink(regs_t *r)
  */
 int64_t __x64_sys_unlinkat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -6270,12 +6269,12 @@ int64_t __x64_sys_unlinkat(regs_t *r)
 
 int64_t __x64_sys_mkdirat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -6291,12 +6290,12 @@ int64_t __x64_sys_mkdirat(regs_t *r)
 
 int64_t __x64_sys_renameat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             /* renameat(olddirfd, oldpath, newdirfd, newpath[, flags]):
@@ -6341,27 +6340,27 @@ int64_t __x64_sys_renameat(regs_t *r)
 
 int64_t __x64_sys_symlink(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = vfs_symlink((const char *)a1, (const char *)a2);
-            break;
+        ret = vfs_symlink((const char *)a1, (const char *)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_symlinkat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -6377,12 +6376,12 @@ int64_t __x64_sys_symlinkat(regs_t *r)
 
 int64_t __x64_sys_readlinkat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -6404,57 +6403,57 @@ int64_t __x64_sys_readlinkat(regs_t *r)
  * is noise, not information. */
 int64_t __x64_sys_utimensat(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = 0;
-            break;
+        ret = 0;
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_lseek(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = vfs_file_seek(fd_handle((int)a1), (int64_t)a2, (int)a3);
-            break;
+        ret = vfs_file_seek(fd_handle((int)a1), (int64_t)a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_ioctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-    #ifdef SYSTRACE
-            if (proc_current()) {
-                static unsigned ie;
-                dbg_puts("IOCTL-E p=");
-                dbg_puts_dec((uint32_t)proc_current()->pid);
-                dbg_puts(" fd=");
-                dbg_puts_dec((uint32_t)(int)a1);
-                dbg_puts(" cmd=");
-                dbg_puts_hex(a2);
-                dbg_puts("\n");
-            }
-    #endif
-            ret = sys_ioctl((int)a1, a2, a3);
-            break;
+#ifdef SYSTRACE
+        if (proc_current()) {
+            static unsigned ie;
+            dbg_puts("IOCTL-E p=");
+            dbg_puts_dec((uint32_t)proc_current()->pid);
+            dbg_puts(" fd=");
+            dbg_puts_dec((uint32_t)(int)a1);
+            dbg_puts(" cmd=");
+            dbg_puts_hex(a2);
+            dbg_puts("\n");
+        }
+#endif
+        ret = sys_ioctl((int)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
@@ -6463,15 +6462,15 @@ int64_t __x64_sys_ioctl(regs_t *r)
  * back door for headless tests (see readlinetest.c); not POSIX. */
 int64_t __x64_sys_ttyinject(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_ttyinject(a1, a2);
-            break;
+        ret = sys_ttyinject(a1, a2);
+        break;
     } while (0);
     return ret;
 }
@@ -6480,15 +6479,15 @@ int64_t __x64_sys_ttyinject(regs_t *r)
  * event0 (see evtest.c).  Not POSIX. */
 int64_t __x64_sys_inputinject(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_inputinject(a1, a2, a3);
-            break;
+        ret = sys_inputinject(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
@@ -6497,15 +6496,15 @@ int64_t __x64_sys_inputinject(regs_t *r)
  * tests can leave greppable marks in build/dbg.log.  Not POSIX. */
 int64_t __x64_sys_dbgputs(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_dbgputs(a1);
-            break;
+        ret = sys_dbgputs(a1);
+        break;
     } while (0);
     return ret;
 }
@@ -6513,15 +6512,15 @@ int64_t __x64_sys_dbgputs(regs_t *r)
 /* klog(443): dmesg-style kernel log ring access. */
 int64_t __x64_sys_klog(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = klog_syscall(a1, a2, a3);
-            break;
+        ret = klog_syscall(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
@@ -6529,183 +6528,183 @@ int64_t __x64_sys_klog(regs_t *r)
 /* cpuid(444): CPUID(leaf, subleaf) with NULL-skippable out registers. */
 int64_t __x64_sys_cpuid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = cpuid_syscall(a1, a2, a3, r->r10, r->r8, r->r9);
-            break;
+        ret = cpuid_syscall(a1, a2, a3, r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sched_yield(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            sched_yield();
-            ret = 0;
-            break;
+        sched_yield();
+        ret = 0;
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getpid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* The thread-group leader's pid: every thread reports the same
-             * process id, while gettid() (below) still tells them apart. */
-            ret = p ? p->tgid : 0;
-            break;
+        /* The thread-group leader's pid: every thread reports the same
+         * process id, while gettid() (below) still tells them apart. */
+        ret = p ? p->tgid : 0;
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getppid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = p ? p->ppid : 0;
-            break;
+        ret = p ? p->ppid : 0;
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_fork(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = proc_fork(r);
-            if (ret < 0) {
-                dbg_puts("FORK-FAIL p=");
-                dbg_puts_dec((uint32_t)(p ? p->pid : 0));
-                dbg_puts(" errno=");
-                dbg_puts_dec((uint32_t)-ret);
-                dbg_puts("\n");
-            }
-            break;
+        ret = proc_fork(r);
+        if (ret < 0) {
+            dbg_puts("FORK-FAIL p=");
+            dbg_puts_dec((uint32_t)(p ? p->pid : 0));
+            dbg_puts(" errno=");
+            dbg_puts_dec((uint32_t)-ret);
+            dbg_puts("\n");
+        }
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_vfork(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* vfork behaves like fork: the child gets a copy-on-write view of the
-             * parent's address space (vmm_clone marks the pages PTE_COW) and is
-             * expected to execve() or _exit() immediately.  That is what busybox
-             * ash needs vfork for (running external commands). */
-            ret = proc_fork(r);
-            break;
+        /* vfork behaves like fork: the child gets a copy-on-write view of the
+         * parent's address space (vmm_clone marks the pages PTE_COW) and is
+         * expected to execve() or _exit() immediately.  That is what busybox
+         * ash needs vfork for (running external commands). */
+        ret = proc_fork(r);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_clone(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* musl routes both fork() and pthread_create through clone, so a
-             * musl-linked userland (OpenRC, bash, ...) needs it even for a fork. */
-            ret = proc_clone(r);
-            break;
+        /* musl routes both fork() and pthread_create through clone, so a
+         * musl-linked userland (OpenRC, bash, ...) needs it even for a fork. */
+        ret = proc_clone(r);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_unshare(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* Unshare the namespaces named in the flag set (namespace.h). */
-            ret = namespace_unshare(a1);
-            break;
+        /* Unshare the namespaces named in the flag set (namespace.h). */
+        ret = namespace_unshare(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_setns(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* Rebind the calling process to a namespace named by an fd. */
-            ret = namespace_setns((int)a1, (int)a2);
-            break;
+        /* Rebind the calling process to a namespace named by an fd. */
+        ret = namespace_setns((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_ppoll(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_ppoll(a1, a2, a3, r->r10);
-            break;
+        ret = sys_ppoll(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_poll(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_poll(a1, a2, (int64_t)a3);
-            break;
+        ret = sys_poll(a1, a2, (int64_t)a3);
+        break;
     } while (0);
     return ret;
 }
@@ -6713,150 +6712,150 @@ int64_t __x64_sys_poll(regs_t *r)
 /* ---- anonymous fds for the Wayland plumbing ------------------------ */
 int64_t __x64_sys_memfd_create(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_memfd_create(a1, a2);
-            break;
+        ret = sys_memfd_create(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_eventfd(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_eventfd(a1);
-            break;
+        ret = sys_eventfd(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_eventfd2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_eventfd2(a1, a2);
-            break;
+        ret = sys_eventfd2(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_epoll_create(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_epoll_create(a1);
-            break;
+        ret = sys_epoll_create(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_epoll_create1(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_epoll_create1(a1);
-            break;
+        ret = sys_epoll_create1(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_inotify_init(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_inotify_init();
-            break;
+        ret = sys_inotify_init();
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_inotify_init1(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_inotify_init1(a1);
-            break;
+        ret = sys_inotify_init1(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_inotify_add_watch(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_inotify_add_watch((int)a1, a2, (uint32_t)a3);
-            break;
+        ret = sys_inotify_add_watch((int)a1, a2, (uint32_t)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_inotify_rm_watch(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_inotify_rm_watch((int)a1, (uint32_t)a2);
-            break;
+        ret = sys_inotify_rm_watch((int)a1, (uint32_t)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_epoll_ctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_epoll_ctl((int)a1, (int)a2, (int)a3, r->r10);
-            break;
+        ret = sys_epoll_ctl((int)a1, (int)a2, (int)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
@@ -6865,195 +6864,195 @@ int64_t __x64_sys_epoll_ctl(regs_t *r)
  * timedreceive/notify/getsetattr, same numbers as Linux x86-64. */
 int64_t __x64_sys_mq_open(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mq_open(a1, a2, (uint32_t)a3, r->r10);
-            break;
+        ret = sys_mq_open(a1, a2, (uint32_t)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mq_unlink(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mq_unlink(a1);
-            break;
+        ret = sys_mq_unlink(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mq_timedsend(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mq_timedsend((int)a1, a2, (uint64_t)(size_t)a3, (unsigned)r->r10, r->r8);
-            break;
+        ret = sys_mq_timedsend((int)a1, a2, (uint64_t)(size_t)a3, (unsigned)r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mq_timedreceive(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mq_timedreceive((int)a1, a2, (uint64_t)(size_t)a3, r->r10, r->r8);
-            break;
+        ret = sys_mq_timedreceive((int)a1, a2, (uint64_t)(size_t)a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mq_notify(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mq_notify((int)a1, a2);
-            break;
+        ret = sys_mq_notify((int)a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mq_getsetattr(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mq_getsetattr((int)a1, a2, a3);
-            break;
+        ret = sys_mq_getsetattr((int)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_epoll_wait(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_epoll_wait((int)a1, a2, (int)a3, (int)r->r10);
-            break;
+        ret = sys_epoll_wait((int)a1, a2, (int)a3, (int)r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_epoll_pwait(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_epoll_pwait((int)a1, a2, (int)a3, (int)r->r10, r->r8);
-            break;
+        ret = sys_epoll_pwait((int)a1, a2, (int)a3, (int)r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_epoll_pwait2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_epoll_pwait2((int)a1, a2, (int)a3, r->r10, r->r8);
-            break;
+        ret = sys_epoll_pwait2((int)a1, a2, (int)a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_timerfd_create(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_timerfd_create(a1, a2);
-            break;
+        ret = sys_timerfd_create(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_timerfd_settime(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_timerfd_settime(a1, a2, a3, r->r10);
-            break;
+        ret = sys_timerfd_settime(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_timerfd_gettime(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_timerfd_gettime(a1, a2);
-            break;
+        ret = sys_timerfd_gettime(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_signalfd4(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_signalfd4(a1, a2, a3, r->r10);
-            break;
+        ret = sys_signalfd4(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
@@ -7061,291 +7060,291 @@ int64_t __x64_sys_signalfd4(regs_t *r)
 /* ---- BSD socket API (x86-64: one syscall per call, no socketcall) ---- */
 int64_t __x64_sys_socket(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_socket((int)a1, (int)a2, (int)a3);
-            break;
+        ret = sys_socket((int)a1, (int)a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_bind(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_bind((int)a1, a2, a3);
-            break;
+        ret = sys_bind((int)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_connect(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_connect((int)a1, a2, a3);
-            break;
+        ret = sys_connect((int)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_listen(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_listen((int)a1, (int)a2);
-            break;
+        ret = sys_listen((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_accept(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_accept((int)a1, a2, a3, 0);
-            break;
+        ret = sys_accept((int)a1, a2, a3, 0);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_accept4(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_accept((int)a1, a2, a3, (int)r->r10);
-            break;
+        ret = sys_accept((int)a1, a2, a3, (int)r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sendto(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: fd, buf, len, flags, addr, addrlen */
-            ret = sys_sendto((int)a1, a2, a3, (int)r->r10, r->r8, r->r9);
-            break;
+        /* arg order: fd, buf, len, flags, addr, addrlen */
+        ret = sys_sendto((int)a1, a2, a3, (int)r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sendmsg(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: fd, msghdr, flags */
-            ret = sys_sendmsg((int)a1, a2, (int)r->r10);
-            break;
+        /* arg order: fd, msghdr, flags */
+        ret = sys_sendmsg((int)a1, a2, (int)r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_recvfrom(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: fd, buf, len, flags, addr, addrlen */
-            ret = sys_recvfrom((int)a1, a2, a3, (int)r->r10, r->r8, r->r9);
-            break;
+        /* arg order: fd, buf, len, flags, addr, addrlen */
+        ret = sys_recvfrom((int)a1, a2, a3, (int)r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_recvmsg(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: fd, msghdr, flags */
-            ret = sys_recvmsg((int)a1, a2, (int)r->r10);
-            break;
+        /* arg order: fd, msghdr, flags */
+        ret = sys_recvmsg((int)a1, a2, (int)r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_socketpair(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* arg order: domain, type, protocol, sv */
-            ret = sys_socketpair((int)a1, (int)a2, (int)a3, r->r10);
-            break;
+        /* arg order: domain, type, protocol, sv */
+        ret = sys_socketpair((int)a1, (int)a2, (int)a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_shutdown(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_shutdown((int)a1, (int)a2);
-            break;
+        ret = sys_shutdown((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getsockname(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getsockname((int)a1, a2, a3, 0);
-            break;
+        ret = sys_getsockname((int)a1, a2, a3, 0);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getpeername(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getsockname((int)a1, a2, a3, 1);
-            break;
+        ret = sys_getsockname((int)a1, a2, a3, 1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_setsockopt(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_setsockopt((int)a1, (int)a2, (int)a3, r->r10, r->r8);
-            break;
+        ret = sys_setsockopt((int)a1, (int)a2, (int)a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getsockopt(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getsockopt((int)a1, (int)a2, (int)a3, r->r10, r->r8);
-            break;
+        ret = sys_getsockopt((int)a1, (int)a2, (int)a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_select(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* int select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *xfds,
-             *            struct timeval *tv);  args in RDI/RSI/RDX/R10/R8. */
-            ret = sys_select((int)a1, a2, a3, r->r10, r->r8);
-            break;
+        /* int select(int nfds, fd_set *rfds, fd_set *wfds, fd_set *xfds,
+         *            struct timeval *tv);  args in RDI/RSI/RDX/R10/R8. */
+        ret = sys_select((int)a1, a2, a3, r->r10, r->r8);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pselect6(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* pselect6 has the same fd_set layout; timeout is timespec and the
-             * 6th arg (sigmask) is ignored -- see sys_pselect6(). */
-            ret = sys_pselect6((int)a1, a2, a3, r->r10, r->r8, r->r9);
-            break;
+        /* pselect6 has the same fd_set layout; timeout is timespec and the
+         * 6th arg (sigmask) is ignored -- see sys_pselect6(). */
+        ret = sys_pselect6((int)a1, a2, a3, r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_execve(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             char abs[GNUOS_PATH_MAX];
@@ -7363,11 +7362,11 @@ int64_t __x64_sys_execve(regs_t *r)
                 strncpy(abs, cp->exe_path, sizeof(abs) - 1);
                 abs[sizeof(abs) - 1] = '\0';
             }
-    #ifdef SYSTRACE
+#ifdef SYSTRACE
             { /* remember what each exec tried, so ENOENT loops name their
                * missing binary instead of hiding behind a bare return code */
             }
-    #endif
+#endif
             int n = collect_vec(a2, g_argv);
             if (n < 0) {
                 ret = n;
@@ -7379,7 +7378,7 @@ int64_t __x64_sys_execve(regs_t *r)
                 break;
             }
             ret = proc_execve(abs, g_argv, g_envp, r);
-    #ifdef SYSTRACE
+#ifdef SYSTRACE
             /* One line per successful image swap, naming what actually ran.
              * The generic SY trace prints a bare number for nr=59; the boot
              * self-test asserts on these instead -- "openrc started" and
@@ -7418,7 +7417,7 @@ int64_t __x64_sys_execve(regs_t *r)
                     dbg_puts("\r\n");
                 }
             }
-    #endif
+#endif
             if (ret == 0)
                 return SYS_FRAME_REPLACED; /* the frame now belongs to the new image */
             break;
@@ -7429,12 +7428,12 @@ int64_t __x64_sys_execve(regs_t *r)
 
 int64_t __x64_sys_wait4(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
         {
             int status = 0;
@@ -7454,180 +7453,180 @@ int64_t __x64_sys_wait4(regs_t *r)
 
 int64_t __x64_sys_kill(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_kill((int)a1, (int)a2);
-            break;
+        ret = sys_kill((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_tkill(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_tkill((int)a1, (int)a2);
-            break;
+        ret = sys_tkill((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_tgkill(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_tgkill((int)a1, (int)a2, (int)a3);
-            break;
+        ret = sys_tgkill((int)a1, (int)a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_ptrace(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_ptrace((int)a1, (int64_t)a2, a3, r->r10);
-            break;
+        ret = sys_ptrace((int)a1, (int64_t)a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_init_module(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_init_module(a1, a2, a3);
-            break;
+        ret = sys_init_module(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_finit_module(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_finit_module((int)a1, a2, a3);
-            break;
+        ret = sys_finit_module((int)a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_delete_module(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_delete_module(a1, a2);
-            break;
+        ret = sys_delete_module(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_signal(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_signal((int)a1, (int)a2);
-            break;
+        ret = sys_signal((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_setpgid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_setpgid((int)a1, (int)a2);
-            break;
+        ret = sys_setpgid((int)a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getpgid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getpgid((int)a1);
-            break;
+        ret = sys_getpgid((int)a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_setsid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_setsid();
-            break;
+        ret = sys_setsid();
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getsid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getsid((int)a1);
-            break;
+        ret = sys_getsid((int)a1);
+        break;
     } while (0);
     return ret;
 }
@@ -7635,552 +7634,552 @@ int64_t __x64_sys_getsid(regs_t *r)
 /* ---- musl libc support -------------------------------------------- */
 int64_t __x64_sys_mmap(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mmap(a1, a2, a3, r->r10, (int64_t)(int32_t)r->r8, r->r9);
-            break;
+        ret = sys_mmap(a1, a2, a3, r->r10, (int64_t)(int32_t)r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_munmap(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_munmap(a1, a2);
-            break;
+        ret = sys_munmap(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mremap(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_mremap(a1, a2, a3, r->r10);
-            break;
+        ret = sys_mremap(a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_brk(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_brk(a1);
-            break;
+        ret = sys_brk(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_mprotect(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* musl's pthread_create maps the thread stack PROT_NONE and then
-             * mprotect()s everything above the guard page read-write -- a no-op
-             * here leaves every thread's stack unwritable and the first TLS
-             * write faults.  The permissions are rewritten for real in vmm.c. */
-            ret = sys_mprotect(a1, a2, a3);
-            break;
+        /* musl's pthread_create maps the thread stack PROT_NONE and then
+         * mprotect()s everything above the guard page read-write -- a no-op
+         * here leaves every thread's stack unwritable and the first TLS
+         * write faults.  The permissions are rewritten for real in vmm.c. */
+        ret = sys_mprotect(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_madvise(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_madvise(a1, a2, a3);
-            break;
+        ret = sys_madvise(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sysinfo(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_sysinfo(a1);
-            break;
+        ret = sys_sysinfo(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sigaltstack(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_sigaltstack(a1, a2);
-            break;
+        ret = sys_sigaltstack(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_rt_sigaction(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rt_sigaction((int)a1, a2, a3, r->r10);
-            break;
+        ret = sys_rt_sigaction((int)a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_rt_sigprocmask(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rt_sigprocmask((int)a1, a2, a3, r->r10);
-            break;
+        ret = sys_rt_sigprocmask((int)a1, a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_rt_sigpending(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rt_sigpending(a1, r->r10);
-            break;
+        ret = sys_rt_sigpending(a1, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_sigsuspend(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_rt_sigsuspend(a1, a2);
-            break;
+        ret = sys_rt_sigsuspend(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_rt_sigreturn(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* Returns nothing: every register, RAX included, comes back from the
-             * signal frame, so this must not fall through to the assignment at
-             * the bottom of the function. */
-            signal_return(r);
-            return SYS_FRAME_REPLACED;
+        /* Returns nothing: every register, RAX included, comes back from the
+         * signal frame, so this must not fall through to the assignment at
+         * the bottom of the function. */
+        signal_return(r);
+        return SYS_FRAME_REPLACED;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_futex(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_futex(a1, a2, a3, r->r10, r->r8, r->r9);
-            break;
+        ret = sys_futex(a1, a2, a3, r->r10, r->r8, r->r9);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_arch_prctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_arch_prctl(a1, a2);
-            break;
+        ret = sys_arch_prctl(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_prctl(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* Linux prctl(2) numbers: a1 = option, a2 = arg2, a3 = arg3,
-             * a4 = arg4, a5 = arg5.  We handle the seccomp-related options
-             * here; everything else returns -ENOSYS. */
-            switch ((int)a1) {
-            case PR_SET_NO_NEW_PRIVS:
-            case PR_GET_NO_NEW_PRIVS:
-            case PR_SET_SECCOMP:
-            case PR_GET_SECCOMP:
-                ret = seccomp_prctl(p, (int)a1, a2);
-                break;
-            default:
-                ret = -E_NOSYS;
-                break;
-            }
+        /* Linux prctl(2) numbers: a1 = option, a2 = arg2, a3 = arg3,
+         * a4 = arg4, a5 = arg5.  We handle the seccomp-related options
+         * here; everything else returns -ENOSYS. */
+        switch ((int)a1) {
+        case PR_SET_NO_NEW_PRIVS:
+        case PR_GET_NO_NEW_PRIVS:
+        case PR_SET_SECCOMP:
+        case PR_GET_SECCOMP:
+            ret = seccomp_prctl(p, (int)a1, a2);
             break;
+        default:
+            ret = -E_NOSYS;
+            break;
+        }
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_seccomp(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_seccomp(a1, a2, a3);
-            break;
+        ret = sys_seccomp(a1, a2, a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_set_tid_address(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_set_tid_address(a1);
-            break;
+        ret = sys_set_tid_address(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_gettid(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = p ? p->pid : 0;
-            break;
+        ret = p ? p->pid : 0;
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_clock_gettime(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_clock_gettime(a1, a2);
-            break;
+        ret = sys_clock_gettime(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_clock_getres(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_clock_getres(a1, a2);
-            break;
+        ret = sys_clock_getres(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_gettimeofday(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_gettimeofday(a1, a2);
-            break;
+        ret = sys_gettimeofday(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_time(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_time(a1);
-            break;
+        ret = sys_time(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_times(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_times(a1);
-            break;
+        ret = sys_times(a1);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getrusage(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getrusage((int)a1, a2);
-            break;
+        ret = sys_getrusage((int)a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_getrlimit(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_getrlimit((int)a1, a2);
-            break;
+        ret = sys_getrlimit((int)a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_setrlimit(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* The limits are structural, so there is nothing to set; a shell
-             * that cannot lower one is better off than one that cannot start. */
-            ret = 0;
-            break;
+        /* The limits are structural, so there is nothing to set; a shell
+         * that cannot lower one is better off than one that cannot start. */
+        ret = 0;
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_prlimit64(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_prlimit64((int)a1, (int)a2, a3, r->r10);
-            break;
+        ret = sys_prlimit64((int)a1, (int)a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_nanosleep(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_nanosleep(a1, a2);
-            break;
+        ret = sys_nanosleep(a1, a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_clock_nanosleep(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_clock_nanosleep(a1, (int)a2, a3, r->r10);
-            break;
+        ret = sys_clock_nanosleep(a1, (int)a2, a3, r->r10);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_dup3(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_dup3((int)a1, (int)a2, (int)a3);
-            break;
+        ret = sys_dup3((int)a1, (int)a2, (int)a3);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_pipe2(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = sys_pipe2(a1, (int)a2);
-            break;
+        ret = sys_pipe2(a1, (int)a2);
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_exit_group(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            proc_exit_group((int)a1);
-            ret = 0; /* not reached */
-            break;
+        proc_exit_group((int)a1);
+        ret = 0; /* not reached */
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_exit(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            /* proc_exit funnels the group leader into proc_exit_group, so a
-             * libc that calls plain exit() from main() still takes the whole
-             * process down with it. */
-            proc_exit((int)a1);
-            ret = 0; /* not reached */
-            break;
+        /* proc_exit funnels the group leader into proc_exit_group, so a
+         * libc that calls plain exit() from main() still takes the whole
+         * process down with it. */
+        proc_exit((int)a1);
+        ret = 0; /* not reached */
+        break;
     } while (0);
     return ret;
 }
 
 int64_t __x64_sys_smp_count(regs_t *r)
 {
-    uint64_t nr  __attribute__((unused)) = r->rax;
-    uint64_t a1  __attribute__((unused)) = r->rdi;
-    uint64_t a2  __attribute__((unused)) = r->rsi;
-    uint64_t a3  __attribute__((unused)) = r->rdx;
-    proc_t  *p   __attribute__((unused)) = proc_current();
-    int64_t  ret = 0;
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
     do {
-            ret = (int32_t)smp_online_count();
-            break;
+        ret = (int32_t)smp_online_count();
+        break;
     } while (0);
     return ret;
 }
@@ -8209,9 +8208,9 @@ int64_t __x64_sys_smp_count(regs_t *r)
 #endif
 
 /* IOPRIO_PRIO_VALUE(class, data): class in the top 3 bits. */
-#define IOPRIO_CLASS_RT   1
-#define IOPRIO_CLASS_BE   2
-#define IOPRIO_CLASS_IDLE 3
+#define IOPRIO_CLASS_RT    1
+#define IOPRIO_CLASS_BE    2
+#define IOPRIO_CLASS_IDLE  3
 #define IOPRIO_CLASS_SHIFT 13
 #define IOPRIO_CLASS(v)    ((v) >> IOPRIO_CLASS_SHIFT)
 #define IOPRIO_DATA(v)     ((v) & 0x1fff)
@@ -8373,8 +8372,8 @@ static int64_t sys_setpriority(int which, int who, int nicev)
  * EEVDF runqueue does not act on it (documented plan gap). */
 static int policy_valid(uint32_t pol)
 {
-    return pol == SCHED_OTHER || pol == SCHED_FIFO || pol == SCHED_RR ||
-           pol == SCHED_BATCH || pol == SCHED_IDLE;
+    return pol == SCHED_OTHER || pol == SCHED_FIFO || pol == SCHED_RR || pol == SCHED_BATCH ||
+           pol == SCHED_IDLE;
 }
 
 static int prio_ok(uint32_t pol, uint32_t prio)
@@ -8396,7 +8395,7 @@ static int64_t sys_sched_setscheduler(int pid, uint32_t pol, uint64_t uprio)
     if (uprio) {
         if (!user_ptr_ok(uprio, sizeof(int)))
             return -E_FAULT;
-        prio = (uint32_t)*(int *)(uintptr_t)uprio;
+        prio = (uint32_t) * (int *)(uintptr_t)uprio;
     }
     if (!prio_ok(pol, prio))
         return -E_INVAL;
@@ -8425,7 +8424,7 @@ static int64_t sys_sched_setparam(int pid, uint64_t uprio)
         return -E_INVAL;
     if (!user_ptr_ok(uprio, sizeof(int)))
         return -E_FAULT;
-    uint32_t prio = (uint32_t)*(int *)(uintptr_t)uprio;
+    uint32_t prio = (uint32_t) * (int *)(uintptr_t)uprio;
     if (!prio_ok(t->sched_policy, prio))
         return -E_INVAL;
     if (me->euid != 0 && me->euid != t->euid && me->uid != t->uid)
@@ -8521,9 +8520,9 @@ static int64_t sys_sched_getattr(int pid, uint64_t uattr, uint64_t flags)
         return -E_INVAL;
     uint32_t size = sa->size;
     memset(sa, 0, sizeof(*sa));
-    sa->size          = size;
-    sa->sched_policy  = t->sched_policy;
-    sa->sched_nice    = t->nice;
+    sa->size           = size;
+    sa->sched_policy   = t->sched_policy;
+    sa->sched_nice     = t->nice;
     sa->sched_priority = t->sched_priority;
     return 0;
 }
@@ -8531,10 +8530,14 @@ static int64_t sys_sched_getattr(int pid, uint64_t uattr, uint64_t flags)
 static int ioprio_ok(uint32_t v)
 {
     switch (IOPRIO_CLASS(v)) {
-    case IOPRIO_CLASS_RT:   return IOPRIO_DATA(v) <= 99;
-    case IOPRIO_CLASS_BE:   return IOPRIO_DATA(v) <= 7;
-    case IOPRIO_CLASS_IDLE: return IOPRIO_DATA(v) == 0;
-    default:                return 0;
+    case IOPRIO_CLASS_RT:
+        return IOPRIO_DATA(v) <= 99;
+    case IOPRIO_CLASS_BE:
+        return IOPRIO_DATA(v) <= 7;
+    case IOPRIO_CLASS_IDLE:
+        return IOPRIO_DATA(v) == 0;
+    default:
+        return 0;
     }
 }
 
@@ -8673,13 +8676,13 @@ int64_t __x64_sys_restart_syscall(regs_t *r)
 
 /* ==== VibeOS merge, batch 2: signals / waiting =========================== */
 
-#define WNOWAIT_WD   0x1000000u /* waitid option: leave the child reaped-state alone */
-#define WEXITED_WD   4u
-#define WSTOPPED_WD  2u
+#define WNOWAIT_WD    0x1000000u /* waitid option: leave the child reaped-state alone */
+#define WEXITED_WD    4u
+#define WSTOPPED_WD   2u
 #define WCONTINUED_WD 8u
-#define P_ALL_WD  0
-#define P_PID_WD  1
-#define P_PGID_WD 2
+#define P_ALL_WD      0
+#define P_PID_WD      1
+#define P_PGID_WD     2
 
 /* siginfo_t as x86-64 lays it out: 128 bytes, the _sigchld fields at the
  * fixed offsets the ABI guarantees.  This kernel queues signals as a plain
@@ -8691,11 +8694,11 @@ static void siginfo_fill_chld(uint64_t ubuf, int pid, int status)
 {
     int32_t *si = (int32_t *)(uintptr_t)ubuf;
     memset(si, 0, 128);
-    si[0] = SIGCHLD;          /* si_signo */
-    si[1] = 0;                /* si_errno */
-    si[2] = SI_CODE_CLD_EXITED; /* si_code */
-    si[3] = pid;              /* _sifields._sigchld.si_pid */
-    si[4] = 0;                /* si_uid */
+    si[0] = SIGCHLD;                /* si_signo */
+    si[1] = 0;                      /* si_errno */
+    si[2] = SI_CODE_CLD_EXITED;     /* si_code */
+    si[3] = pid;                    /* _sifields._sigchld.si_pid */
+    si[4] = 0;                      /* si_uid */
     si[5] = (status & 0xff00) >> 8; /* si_status (WEXITSTATUS) */
 }
 
@@ -8703,8 +8706,7 @@ static void siginfo_fill_chld(uint64_t ubuf, int pid, int status)
  * consume it, reporting its number (and a synthesized siginfo).  Signals
  * outside the set stay deliverable through the normal path; this call only
  * intercepts the ones the caller named. */
-static int64_t sys_rt_sigtimedwait(uint64_t uset, uint64_t uinfo, uint64_t uts,
-                                   uint64_t sigsetsize)
+static int64_t sys_rt_sigtimedwait(uint64_t uset, uint64_t uinfo, uint64_t uts, uint64_t sigsetsize)
 {
     proc_t *p = proc_current();
     if (!p)
@@ -8726,8 +8728,8 @@ static int64_t sys_rt_sigtimedwait(uint64_t uset, uint64_t uinfo, uint64_t uts,
         int64_t nsec = ((const int64_t *)(uintptr_t)uts)[1];
         if (sec < 0 || nsec < 0 || nsec >= 1000000000L)
             return -E_INVAL;
-        deadline      = timer_ticks() + (uint64_t)sec * SCHED_HZ +
-                        (uint64_t)nsec / (1000000000ULL / SCHED_HZ);
+        deadline =
+            timer_ticks() + (uint64_t)sec * SCHED_HZ + (uint64_t)nsec / (1000000000ULL / SCHED_HZ);
         have_deadline = 1;
     }
 
@@ -8743,8 +8745,8 @@ static int64_t sys_rt_sigtimedwait(uint64_t uset, uint64_t uinfo, uint64_t uts,
                     return -E_FAULT;
                 int32_t *si = (int32_t *)(uintptr_t)uinfo;
                 memset(si, 0, 128);
-                si[0] = sig;      /* si_signo */
-                si[2] = SI_USER;  /* si_code */
+                si[0] = sig;     /* si_signo */
+                si[2] = SI_USER; /* si_code */
             }
             return sig;
         }
@@ -8835,14 +8837,21 @@ static int64_t sys_waitid(int idtype, int id, uint64_t uinfop, int options)
 
     int pid;
     switch (idtype) {
-    case P_PID_WD:  pid = id; break;
-    case P_PGID_WD: pid = -id; break;
-    case P_ALL_WD:  pid = -1; break;
-    default:        return -E_INVAL;
+    case P_PID_WD:
+        pid = id;
+        break;
+    case P_PGID_WD:
+        pid = -id;
+        break;
+    case P_ALL_WD:
+        pid = -1;
+        break;
+    default:
+        return -E_INVAL;
     }
 
-    int status = 0;
-    int64_t got = proc_waitpid(pid, &status, options & WNOHANG);
+    int     status = 0;
+    int64_t got    = proc_waitpid(pid, &status, options & WNOHANG);
     if (got < 0)
         return got;
     if (got == 0) {
@@ -8981,8 +8990,8 @@ static int64_t sys_timer_create(int clockid, uint64_t usevp, uint64_t utid)
         if (!user_ptr_ok(usevp, 32))
             return -E_FAULT;
         const int32_t *se = (const int32_t *)(uintptr_t)usevp;
-        signo  = se[3];
-        notify = se[4];
+        signo             = se[3];
+        notify            = se[4];
         if (notify != SIGEV_NONE && notify != SIGEV_SIGNAL)
             return -E_INVAL; /* SIGEV_THREAD / _THREAD_ID need threads */
         if (notify == SIGEV_SIGNAL && (signo <= 0 || signo >= NSIG))
@@ -9001,10 +9010,10 @@ static int64_t sys_timer_create(int clockid, uint64_t usevp, uint64_t utid)
 
     posix_timer_t *t = &g_ptimers[slot];
     memset(t, 0, sizeof(*t));
-    t->in_use       = 1;
-    t->owner_pid    = p->pid;
-    t->sigev_notify = notify;
-    t->signo        = signo;
+    t->in_use               = 1;
+    t->owner_pid            = p->pid;
+    t->sigev_notify         = notify;
+    t->signo                = signo;
     *(int *)(uintptr_t)utid = slot;
     return 0;
 }
@@ -9042,20 +9051,18 @@ static int64_t sys_timer_settime(int timerid, int flags, uint64_t unew, uint64_t
     if (!unew || !user_ptr_ok(unew, 32))
         return -E_FAULT;
 
-    const int64_t *ts = (const int64_t *)(uintptr_t)unew;
-    uint64_t interval = ts_pair_to_ticks(ts[0], ts[1]);
-    uint64_t value    = ts_pair_to_ticks(ts[2], ts[3]);
+    const int64_t *ts       = (const int64_t *)(uintptr_t)unew;
+    uint64_t       interval = ts_pair_to_ticks(ts[0], ts[1]);
+    uint64_t       value    = ts_pair_to_ticks(ts[2], ts[3]);
     if (interval == (uint64_t)-1 || value == (uint64_t)-1)
         return -E_INVAL;
 
     if (uold) {
         if (!user_ptr_ok(uold, 32))
             return -E_FAULT;
-        uint64_t now   = timer_ticks();
-        uint64_t remain = t->expire_tick && t->expire_tick > now
-                              ? t->expire_tick - now
-                              : 0;
-        int64_t out[4];
+        uint64_t now    = timer_ticks();
+        uint64_t remain = t->expire_tick && t->expire_tick > now ? t->expire_tick - now : 0;
+        int64_t  out[4];
         ticks_to_ts_pair(t->interval, out);
         ticks_to_ts_pair(remain, out + 2);
         memcpy((void *)(uintptr_t)uold, out, sizeof(out));
@@ -9083,10 +9090,8 @@ static int64_t sys_timer_gettime(int timerid, uint64_t uspec)
     if (!uspec || !user_ptr_ok(uspec, 32))
         return -E_FAULT;
     uint64_t now    = timer_ticks();
-    uint64_t remain = t->expire_tick && t->expire_tick > now
-                          ? t->expire_tick - now
-                          : 0;
-    int64_t out[4];
+    uint64_t remain = t->expire_tick && t->expire_tick > now ? t->expire_tick - now : 0;
+    int64_t  out[4];
     ticks_to_ts_pair(t->interval, out);
     ticks_to_ts_pair(remain, out + 2);
     memcpy((void *)(uintptr_t)uspec, out, sizeof(out));
@@ -9098,8 +9103,8 @@ static int64_t sys_timer_getoverrun(int timerid)
     posix_timer_t *t = timer_owned(timerid);
     if (!t)
         return -E_INVAL;
-    uint32_t ov  = t->overrun;
-    t->overrun   = 0;
+    uint32_t ov = t->overrun;
+    t->overrun  = 0;
     return ov;
 }
 

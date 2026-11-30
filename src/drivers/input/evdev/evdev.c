@@ -156,9 +156,9 @@ static int32_t evdev_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 static int32_t evdev_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
 {
     (void)off;
-    evdev_dev_t        *d = (evdev_dev_t *)n->priv;
+    evdev_dev_t         *d = (evdev_dev_t *)n->priv;
     const input_event_t *evs;
-    uint32_t            count;
+    uint32_t             count;
 
     if (d == NULL || len == 0 || len % sizeof(input_event_t) != 0)
         return -E_INVAL;

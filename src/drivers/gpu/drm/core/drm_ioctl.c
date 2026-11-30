@@ -41,18 +41,26 @@ extern int drm_dropmaster(struct drm_device *dev, void *data, struct drm_file *f
 /* GEM (drm_gem.c) */
 extern int drm_gem_open_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
 extern int drm_syncobj_create_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_destroy_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_handle_to_fd_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_fd_to_handle_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
+extern int drm_syncobj_destroy_ioctl(struct drm_device *dev, void *data,
+                                     struct drm_file *file_priv);
+extern int drm_syncobj_handle_to_fd_ioctl(struct drm_device *dev, void *data,
+                                          struct drm_file *file_priv);
+extern int drm_syncobj_fd_to_handle_ioctl(struct drm_device *dev, void *data,
+                                          struct drm_file *file_priv);
 extern int drm_syncobj_wait_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
 extern int drm_syncobj_reset_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
 extern int drm_syncobj_signal_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
+extern int drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data,
+                                           struct drm_file *file_priv);
 extern int drm_syncobj_query_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_transfer_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_export_sync_file_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
-extern int drm_syncobj_import_sync_file_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
+extern int drm_syncobj_transfer_ioctl(struct drm_device *dev, void *data,
+                                      struct drm_file *file_priv);
+extern int drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
+                                             struct drm_file *file_priv);
+extern int drm_syncobj_export_sync_file_ioctl(struct drm_device *dev, void *data,
+                                              struct drm_file *file_priv);
+extern int drm_syncobj_import_sync_file_ioctl(struct drm_device *dev, void *data,
+                                              struct drm_file *file_priv);
 extern int drm_gem_close_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
 extern int drm_gem_flink_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv);
 extern int drm_gem_dumb_create(struct drm_file *file_priv, struct drm_device *dev,
