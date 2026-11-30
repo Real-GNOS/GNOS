@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "vcs.h"
+#include "tty.h" /* TTY_VCS_MAJOR */
 #include "vfs.h"
 #include "chrdev.h"
 #include "fbcon.h"
@@ -147,8 +148,8 @@ void vcs_init(void)
 {
     /* All four screen-file nodes join the chrdev registry; the nodes are
      * created by chrdev_populate() after init. */
-    cdev_add_vfs("", "vcs", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, NULL);       /* active screen  */
-    cdev_add_vfs("", "vcsa", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, (void *)1); /* with attributes */
-    cdev_add_vfs("", "vcs0", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, NULL);
-    cdev_add_vfs("", "vcsa0", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, (void *)1);
+    cdev_add_vfs("", "vcs", TTY_VCS_MAJOR, 0, 1, 0644, 0, 0, &g_vcs_ops, NULL); /* active */
+    cdev_add_vfs("", "vcsa", TTY_VCS_MAJOR, 128, 1, 0644, 0, 0, &g_vcs_ops, (void *)1);
+    cdev_add_vfs("", "vcs0", TTY_VCS_MAJOR, 1, 1, 0644, 0, 0, &g_vcs_ops, NULL);
+    cdev_add_vfs("", "vcsa0", TTY_VCS_MAJOR, 129, 1, 0644, 0, 0, &g_vcs_ops, (void *)1);
 }

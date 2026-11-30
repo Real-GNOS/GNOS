@@ -53,8 +53,19 @@ typedef struct vt {
 } vt_t;
 
 extern vt_t g_vt[NR_VT];
-extern int  g_active; /* the terminal on screen */
+extern int  g_active;     /* the terminal on screen */
+extern int  g_console_vt; /* VT chosen by console=ttyN, 0-based */
 
+/*
+ * /dev/tty0 and /dev/console don't name a fixed terminal: tty0 is always the
+ * active VT, console is the one console=ttyN picked (tty1 by default).  They
+ * carry these markers in node->priv so vt_of_node() resolves them on every
+ * call, after a VT switch has moved g_active.
+ */
+#define VT_PRIV_ACTIVE  ((void *)1)
+#define VT_PRIV_CONSOLE ((void *)2)
+
+/* vfs_node_t is deliberately opaque to the tty implementation. */
 struct vfs_node;
 
 /* Resolve "the terminal this call is about": node->priv for /dev/ttyN,

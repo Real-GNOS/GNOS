@@ -31,6 +31,12 @@
  * switch is bound to and the getty lines init starts. */
 #define NR_VT 6
 
+/* Linux character-device numbers (Documentation/devices.txt), so stat() and
+ * chrdev_lookup() on a /dev/tty* node report what a Linux program expects. */
+#define TTY_MAJOR         4 /* /dev/ttyN and /dev/tty0  */
+#define TTY_CONSOLE_MAJOR 5 /* /dev/tty, /dev/console, /dev/ptmx */
+#define TTY_VCS_MAJOR     7 /* /dev/vcs, /dev/vcsa      */
+
 struct vfs_node;
 
 /* Hook up the keyboard IRQ and publish /dev/tty*.  Call after idt_init(). */
@@ -99,6 +105,11 @@ void tty_vt_switch(int n);
 
 /* The terminal currently on screen, 0-based. */
 int tty_vt_active(void);
+
+/* console=ttyN from the boot command line: choose which VT /dev/console
+ * names.  "tty0" (and unknown values) keep the default tty1; "tty1".."tty6"
+ * select that terminal.  Called from the kernel's cmdline parser. */
+void tty_console_select(const char *opt);
 
 /* Release a terminal's claim on a session, called when a session leader
  * exits so the next getty can take it over. */

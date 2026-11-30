@@ -217,6 +217,7 @@ static void parse_boot_cmdline(void)
             g_init_path[sizeof(g_init_path) - 1] = 0;
         } else if (!strncmp(tok, "console=", 8)) {
             console_choose(tok + 8);
+            tty_console_select(tok + 8); /* console=ttyN picks /dev/console's VT */
         } else if (!strncmp(tok, "root=", 5)) {
             strncpy(g_root_dev, tok + 5, sizeof(g_root_dev) - 1);
             g_root_dev[sizeof(g_root_dev) - 1] = 0;
