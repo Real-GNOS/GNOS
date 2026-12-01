@@ -233,7 +233,9 @@ int usb_storage_probe(usb_interface_t *interface)
     name[1] = 'd';
     name[2] = (char)('b' + g_msc_count);
     name[3] = '\0';
-    if (vfs_register_blkdev(name, &g_msc_bdev_ops, b, dev->nblocks * MSC_SECTOR) != 0) {
+    /* USB disks continue the SCSI sd sequence: sdb = major 8, minor 16. */
+    if (vfs_register_blkdevnum(name, &g_msc_bdev_ops, b, dev->nblocks * MSC_SECTOR, 8,
+                               (uint32_t)((g_msc_count + 1) * 16)) != 0) {
         dev->active = 0;
         return -E_IO;
     }

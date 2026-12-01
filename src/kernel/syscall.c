@@ -166,14 +166,37 @@ __attribute__((noinline)) static int path_norm(const char *base, const char *pat
     return 0;
 }
 
-/* Resolve a user path against the calling process's current directory. */
+/* Resolve a user path against the calling process's current directory,
+ * then re-root it through that process's chroot prefix when one is active.
+ * The root is per-process (inherited on fork, kept across exec), so one
+ * chrooted service cannot change what another process sees. */
 int path_abs(uint64_t upath, char *out)
 {
     if (!user_ptr_ok(upath, 1))
         return -E_INVAL;
 
     proc_t *p = proc_current();
-    return path_norm(p ? p->cwd : "/", (const char *)(uintptr_t)upath, out);
+    int     r = path_norm(p ? p->cwd : "/", (const char *)(uintptr_t)upath, out);
+    if (r < 0 || !p || !p->chroot[0])
+        return r;
+
+    /* "/etc" under root "/jail" becomes "/jail/etc"; "/" becomes "/jail". */
+    const char *root = p->chroot;
+    char        combined[GNUOS_PATH_MAX];
+    size_t      rl = strlen(root);
+    if (rl + strlen(out) + 1 > sizeof combined)
+        return -E_NAMETOOLONG;
+    memcpy(combined, root, rl);
+    if (out[0] == '/' && out[1])
+        memcpy(combined + rl, out + 1, strlen(out + 1) + 1);
+    else if (out[0] == '/' && !out[1])
+        combined[rl] = 0;
+    else {
+        combined[rl] = '/';
+        memcpy(combined + rl + 1, out, strlen(out) + 1);
+    }
+    memcpy(out, combined, strlen(combined) + 1);
+    return 0;
 }
 
 /*
@@ -2542,6 +2565,25 @@ static int collect_vec(uint64_t uvec, char **dst)
 }
 
 /* ---- signals ---------------------------------------------------------- */
+/*
+ * Linux's signal-permission rule (kernel/signal.c: kill_ok_by_cred):
+ * a sender may signal a target when their effective uid matches, or when the
+ * sender's real or effective uid matches the target's real or saved uid.
+ * Root may signal anyone.  Without this, any user could SIGKILL init.
+ */
+static int signal_allowed(const proc_t *me, const proc_t *t)
+{
+    if (!me || !t)
+        return 0;
+    if (me->euid == 0)
+        return 1;
+    if (me->euid == t->euid || me->euid == t->uid || me->euid == t->suid)
+        return 1;
+    if (me->uid == t->euid || me->uid == t->uid || me->uid == t->suid)
+        return 1;
+    return 0;
+}
+
 static int64_t sys_kill(int pid, int sig)
 {
     proc_t *me = proc_current();
@@ -2552,10 +2594,22 @@ static int64_t sys_kill(int pid, int sig)
         proc_t *t = proc_by_pid(pid);
         if (!t)
             return -E_SRCH;
+        if (!signal_allowed(me, t))
+            return -E_PERM;
         return proc_signal(t, sig);
     }
 
     int pgid = (pid == 0) ? me->pgid : -pid;
+    /* A group signal is allowed only when every member is one we may
+     * signal -- a user must not be able to SIGKILL a mixed group by naming
+     * its pgid. */
+    for (int i = 0; i < MAX_PROCS; i++) {
+        proc_t *t = proc_by_pid(i);
+        if (!t || t->pgid != pgid)
+            continue;
+        if (!signal_allowed(me, t))
+            return -E_PERM;
+    }
     return proc_signal_group(pgid, sig) ? 0 : -E_SRCH;
 }
 
@@ -2572,6 +2626,8 @@ static int64_t sys_tkill(int tid, int sig)
     proc_t *t = proc_by_pid((uint32_t)tid);
     if (!t)
         return -E_SRCH;
+    if (!signal_allowed(proc_current(), t))
+        return -E_PERM;
     return proc_signal(t, sig);
 }
 
@@ -5688,6 +5744,71 @@ int64_t __x64_sys_rename(regs_t *r)
     int64_t  ret                        = 0;
     do {
         ret = vfs_rename((const char *)a1, (const char *)a2);
+        break;
+    } while (0);
+    return ret;
+}
+
+/*
+ * chroot(161): change the root every subsequent path is resolved against.
+ * Only root may do this, the target must exist and be a directory, and the
+ * prefix is stored normalised so path_abs() can splice it cheaply.
+ */
+int64_t __x64_sys_chroot(regs_t *r)
+{
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
+    do {
+        if (p && p->euid != 0) {
+            ret = -E_PERM;
+            break;
+        }
+        char abs[GNUOS_PATH_MAX];
+        ret = path_abs(a1, abs);
+        if (ret < 0)
+            break;
+        uint64_t size;
+        int      kind;
+        ret = vfs_stat(abs, &size, &kind);
+        if (ret < 0)
+            break;
+        if (kind != VFS_DIR) {
+            ret = -E_NOTDIR;
+            break;
+        }
+        strncpy(p->chroot, abs, sizeof(p->chroot) - 1);
+        p->chroot[sizeof(p->chroot) - 1] = 0;
+        break;
+    } while (0);
+    return ret;
+}
+
+/* linkat(265): the *at form of link(2).  A relative path is resolved against
+ * its own dirfd; AT_EMPTY_PATH is not supported for the old side here. */
+int64_t __x64_sys_linkat(regs_t *r)
+{
+    uint64_t nr __attribute__((unused)) = r->rax;
+    uint64_t a1 __attribute__((unused)) = r->rdi;
+    uint64_t a2 __attribute__((unused)) = r->rsi;
+    uint64_t a3 __attribute__((unused)) = r->rdx;
+    uint64_t a4 __attribute__((unused)) = r->r10;
+    uint64_t a5 __attribute__((unused)) = r->r8;
+    proc_t  *p __attribute__((unused))  = proc_current();
+    int64_t  ret                        = 0;
+    (void)a5; /* AT_SYMLINK_FOLLOW: links name the symlink itself here */
+    do {
+        char oabs[GNUOS_PATH_MAX], nabs[GNUOS_PATH_MAX];
+        ret = path_at((int)a1, a2, oabs);
+        if (ret < 0)
+            break;
+        ret = path_at((int)a3, a4, nabs);
+        if (ret < 0)
+            break;
+        ret = vfs_link(oabs, nabs);
         break;
     } while (0);
     return ret;

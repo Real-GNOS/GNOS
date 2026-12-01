@@ -1314,7 +1314,9 @@ static void inherit_creds(proc_t *child, const proc_t *parent)
     child->ngroups = parent->ngroups;
     for (uint32_t i = 0; i < parent->ngroups; i++)
         child->groups[i] = parent->groups[i];
-    child->ctty    = parent->ctty;
+    child->ctty = parent->ctty;
+    strncpy(child->chroot, parent->chroot, GNUOS_PATH_MAX - 1);
+    child->chroot[GNUOS_PATH_MAX - 1] = 0;
     child->nsproxy = nsproxy_get(parent->nsproxy ? parent->nsproxy : &init_nsproxy);
 }
 
@@ -1875,6 +1877,10 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
             p->egid = f_gid;
             p->sgid = f_gid;
         }
+        /* Linux keeps the filesystem ids in step with the effective ids on
+         * exec; a setuid binary must not inherit the caller's fsuid. */
+        p->fsuid = p->euid;
+        p->fsgid = p->egid;
     }
 
     /* /proc/self/exe: apk.static re-execs itself through it, so the path

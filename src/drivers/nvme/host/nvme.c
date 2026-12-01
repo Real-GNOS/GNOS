@@ -595,8 +595,9 @@ static int ns_scan_partitions(int ctrl_idx, nvme_bdev_t *ns)
                     p->lba0        = ns->lba0 + first;
                     p->nsect_win   = last - first + 1;
                     part_name(p->name, ns->name, idx);
-                    if (vfs_register_blkdev(p->name, &g_bdev_ops, p, p->nsect_win * NVME_SECTOR) ==
-                        0) {
+                    if (vfs_register_blkdevnum(
+                            p->name, &g_bdev_ops, p, p->nsect_win * NVME_SECTOR, 259,
+                            (uint32_t)(ns->nsid - 1) * 16 + (uint32_t)idx + 1) == 0) {
                         idx++;
                     } else {
                         p->used = 0;
@@ -622,7 +623,8 @@ static int ns_scan_partitions(int ctrl_idx, nvme_bdev_t *ns)
             p->lba0        = ns->lba0 + first;
             p->nsect_win   = count;
             part_name(p->name, ns->name, idx);
-            if (vfs_register_blkdev(p->name, &g_bdev_ops, p, p->nsect_win * NVME_SECTOR) == 0) {
+            if (vfs_register_blkdevnum(p->name, &g_bdev_ops, p, p->nsect_win * NVME_SECTOR, 259,
+                                       (uint32_t)(ns->nsid - 1) * 16 + (uint32_t)idx + 1) == 0) {
                 idx++;
             } else {
                 p->used = 0;
@@ -815,7 +817,9 @@ static int ns_register(nvme_ctrl_t *c, int ctrl_idx, uint32_t nsid)
         }
         *n = 0;
 
-        if (vfs_register_blkdev(b->name, &g_bdev_ops, b, nsze * NVME_SECTOR) != 0) {
+        /* Linux: NVMe is major 259, minor = (nsid-1)*16 for a namespace. */
+        if (vfs_register_blkdevnum(b->name, &g_bdev_ops, b, nsze * NVME_SECTOR, 259,
+                                   (uint32_t)(nsid - 1) * 16) != 0) {
             b->used = 0;
             return -1;
         }

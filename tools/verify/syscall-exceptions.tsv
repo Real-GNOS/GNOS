@@ -1,3 +1,1 @@
 # name	state	reason
-SYS_chroot	MISSING	number defined in sysnum.h, no entry in syscall_list.h
-SYS_linkat	MISSING	number defined in sysnum.h, no entry in syscall_list.h

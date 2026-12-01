@@ -240,6 +240,11 @@ int vfs_anon_set_size(int h, uint64_t size);
  * own length here rather than the whole disk's. */
 int vfs_register_blkdev(const char *name, const vfs_ops_t *ops, void *priv, uint64_t size);
 
+/* Block-device variant with a Linux device number (new_encode_dev encoding),
+ * so stat() and mknod report the same major/minor a Linux program expects. */
+int vfs_register_blkdevnum(const char *name, const vfs_ops_t *ops, void *priv, uint64_t size,
+                           uint32_t maj, uint32_t min);
+
 /* Forget every /dev entry a driver published, by exact name.  Re-reading a
  * partition table means the old /dev/sdaN have to go: a stale window onto a
  * partition that no longer exists is worse than no node at all. */

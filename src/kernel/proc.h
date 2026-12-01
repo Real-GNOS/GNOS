@@ -354,6 +354,12 @@ typedef struct proc {
      */
     char cwd[GNUOS_PATH_MAX];
 
+    /* chroot(2) root prefix: a normalised absolute path that path_abs()
+     * splices in front of every path this process resolves.  Empty means no
+     * chroot.  Fork inherits it; exec keeps it (Linux does the same -- only
+     * a privileged exec can escape via a setuid binary's helpers). */
+    char chroot[GNUOS_PATH_MAX];
+
     /* File-creation mask.  We do not enforce permissions, but programs read
      * it back (umask(0) then umask(old) is a standard idiom), so it has to be
      * remembered per process and inherited across fork and exec. */

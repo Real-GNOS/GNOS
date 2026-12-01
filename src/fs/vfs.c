@@ -414,6 +414,14 @@ int vfs_register_blkdev(const char *name, const vfs_ops_t *ops, void *priv, uint
     return register_dev(name, ops, priv, VFS_BLOCKDEV, size, 0);
 }
 
+int vfs_register_blkdevnum(const char *name, const vfs_ops_t *ops, void *priv, uint64_t size,
+                           uint32_t maj, uint32_t min)
+{
+    /* Linux's new_encode_dev(), the same shape vfs_register_devnum() uses. */
+    uint32_t rdev = (min & 0xff) | (maj << 8) | ((min & ~0xffu) << 12);
+    return register_dev(name, ops, priv, VFS_BLOCKDEV, size, rdev);
+}
+
 int vfs_unregister_dev(const char *name)
 {
     for (unsigned i = 0; i < g_dev_count; i++) {
