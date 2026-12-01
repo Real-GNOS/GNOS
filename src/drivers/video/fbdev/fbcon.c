@@ -557,10 +557,37 @@ void fbcon_init(const bootinfo_t *bi)
 {
     cjkfont_init();
 
-    g_fb.fb     = (uint32_t *)(uintptr_t)bi->fb_addr;
-    g_fb.w      = bi->fb_width;
-    g_fb.h      = bi->fb_height;
-    g_fb.stride = bi->fb_pitch / 4;
+    /*
+     * Hard gate: no framebuffer means no pixels to draw into.  Limine leaves
+     * bootinfo zeroed when it hands us no framebuffer, and rendering with a
+     * zero pitch/stride would compute y * 0 and scribble over page 0 (or
+     * divide by a zero bpp).  Refuse the device here, before any geometry or
+     * colour maths can run; the serial console remains available through
+     * console=ttyS0, and the debug port still takes dbg_puts().
+     */
+    if (!bi || !bi->fb_addr || !bi->fb_width || !bi->fb_height || !bi->fb_pitch ||
+        bi->fb_bpp != 32 || bi->fb_pitch < bi->fb_width * 4) {
+        memset(&g_fb, 0, sizeof(g_fb));
+        memset(g_con, 0, sizeof(g_con));
+        /* A minimal grid keeps tty_init's VT bookkeeping valid; g_fb.fb stays
+         * NULL, so every pixel path below exits before doing any maths. */
+        g_fb.cols       = 80;
+        g_fb.rows       = 25;
+        g_con[0].live   = 1;
+        g_con[0].def_fg = 0x00CCCCCC;
+        g_con[0].def_bg = 0x00000000;
+        vt_ansi_init(&g_con[0].ansi, g_fb.cols, g_fb.rows);
+        g_active     = 0;
+        g_suppressed = 1;
+        dbg_puts("FBCON: no usable framebuffer; console disabled (use console=ttyS0)\r\n");
+        return;
+    }
+
+    g_suppressed = 0;
+    g_fb.fb      = (uint32_t *)(uintptr_t)bi->fb_addr;
+    g_fb.w       = bi->fb_width;
+    g_fb.h       = bi->fb_height;
+    g_fb.stride  = bi->fb_pitch / 4;
 
     g_fb.cols = g_fb.w / FONT_WIDTH;
     g_fb.rows = g_fb.h / FONT_HEIGHT;
