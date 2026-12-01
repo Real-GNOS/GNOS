@@ -34,12 +34,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "slab.h"
-#include "heap.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "panic.h"
-#include "pmm.h"
+#include <gnos/slab.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/panic.h>
+#include <gnos/pmm.h>
 
 #define SLAB_ALIGN_MIN      16u
 #define SLAB_COLOUR_ALIGN   64u /* one cache line                    */

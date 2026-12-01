@@ -4,16 +4,16 @@
  */
 #include <stdint.h>
 
-#include "timer.h"
-#include "swap.h"
-#include "timerfd.h"
-#include "idt.h"
-#include "net.h"
-#include "proc.h"
-#include "panic.h"
-#include "debugcon.h"
-#include "lapic.h"
-#include "usb_hid.h"
+#include <gnos/timer.h>
+#include <gnos/swap.h>
+#include <gnos/timerfd.h>
+#include <gnos/idt.h>
+#include <gnos/net.h>
+#include <gnos/proc.h>
+#include <gnos/panic.h>
+#include <gnos/debugcon.h>
+#include <gnos/lapic.h>
+#include <gnos/usb_hid.h>
 
 #define PIT_CH0  0x40
 #define PIT_CH2  0x42

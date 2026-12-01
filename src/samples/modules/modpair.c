@@ -8,11 +8,11 @@
  * kernel's), and the import pins moddemo's refcount so delete_module on
  * moddemo alone fails with EBUSY until modpair is unloaded first.
  */
-#include "module.h"
-#include "module_elf.h"
-#include "module_info.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/module.h>
+#include <gnos/module_elf.h>
+#include <gnos/module_info.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 MODULE_NAME("modpair");
 MODULE_LICENSE("GPL");

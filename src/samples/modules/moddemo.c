@@ -10,14 +10,14 @@
  *   3. prints on load and on unload, so the debug console proves the
  *      lifecycle ran.
  */
-#include "module.h"
-#include "module_elf.h"
-#include "module_info.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "subsys.h"
-#include "vfs.h"
-#include "timer.h"
+#include <gnos/module.h>
+#include <gnos/module_elf.h>
+#include <gnos/module_info.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/subsys.h>
+#include <gnos/vfs.h>
+#include <gnos/timer.h>
 
 MODULE_NAME("moddemo");
 MODULE_LICENSE("GPL");

@@ -28,12 +28,12 @@
  * queues on loopback rather than recursing (see net.c), which is what makes
  * "send an ACK from inside tcp_input()" safe.
  */
-#include "tcp.h"
-#include "net.h"
-#include "pmm.h"
-#include "timer.h"
-#include "vfs.h"
-#include "kstring.h"
+#include <gnos/tcp.h>
+#include <gnos/net.h>
+#include <gnos/pmm.h>
+#include <gnos/timer.h>
+#include <gnos/vfs.h>
+#include <gnos/kstring.h>
 
 /* Segment flags, as they appear in the flags byte. */
 #define TCP_FIN 0x01

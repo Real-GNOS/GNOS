@@ -25,11 +25,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "ext2.h"
-#include "pagecache.h"
-#include "kstring.h"
-#include "heap.h"
-#include "dcache.h"
+#include <gnos/ext2.h>
+#include <gnos/pagecache.h>
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
+#include <gnos/dcache.h>
 
 /* ---- superblock field offsets ----------------------------------------- */
 #define SB_INODES_COUNT     0

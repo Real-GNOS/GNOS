@@ -16,17 +16,17 @@
  * transmits.  Every frame is preceded by a zeroed 10-byte virtio_net_hdr,
  * because no offload or mergeable-buffer feature is negotiated.
  */
-#include "virtio_net.h"
-#include "nic.h"
-#include "pci.h"
-#include "io.h"
-#include "idt.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "timer.h"
-#include "debugcon.h"
-#include "net.h"
-#include "proc.h"
+#include <gnos/virtio_net.h>
+#include <gnos/nic.h>
+#include <gnos/pci.h>
+#include <gnos/io.h>
+#include <gnos/idt.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/debugcon.h>
+#include <gnos/net.h>
+#include <gnos/proc.h>
 
 #define VIRTIO_VENDOR_ID      0x1AF4
 #define VIRTIO_DEV_NET_MODERN 0x1041

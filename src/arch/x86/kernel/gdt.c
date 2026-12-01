@@ -4,9 +4,9 @@
  */
 #include <stdint.h>
 
-#include "gdt.h"
-#include "smp.h"
-#include "debugcon.h"
+#include <gnos/gdt.h>
+#include <gnos/smp.h>
+#include <gnos/debugcon.h>
 
 /* Code/data descriptors.  In long mode the base and limit are ignored for
  * these; only P, DPL, S, the type bits and L (64-bit code) have any effect,

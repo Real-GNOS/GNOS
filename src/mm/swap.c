@@ -11,12 +11,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "swap.h"
-#include "vfs.h"
-#include "ext2.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/swap.h>
+#include <gnos/vfs.h>
+#include <gnos/ext2.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* The root image hosts the backing file; vfs.c owns the instance. */
 void *vfs_root_image(void);

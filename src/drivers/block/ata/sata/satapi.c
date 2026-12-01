@@ -35,10 +35,10 @@
  */
 #include <stdint.h>
 
-#include "satapi.h"
-#include "kstring.h"
-#include "vfs.h"
-#include "debugcon.h"
+#include <gnos/satapi.h>
+#include <gnos/kstring.h>
+#include <gnos/vfs.h>
+#include <gnos/debugcon.h>
 
 #define SATAPI_CDB_LEN     16
 #define SATAPI_DMA_BYTES   (8u * 4096u)

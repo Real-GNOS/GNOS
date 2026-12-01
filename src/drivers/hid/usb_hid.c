@@ -20,11 +20,11 @@
  */
 #include <stdint.h>
 
-#include "usb.h"
-#include "xhci.h" /* xhci_usb_reap() */
-#include "input.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/usb.h>
+#include <gnos/xhci.h> /* xhci_usb_reap() */
+#include <gnos/input.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 #define HID_REQ_GET_REPORT   0x01
 #define HID_REQ_SET_REPORT   0x09

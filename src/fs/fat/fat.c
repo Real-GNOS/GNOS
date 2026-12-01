@@ -26,7 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "fat.h"
+#include <gnos/fat.h>
 
 static uint16_t rd16(const uint8_t *p)
 {

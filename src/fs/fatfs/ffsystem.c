@@ -12,8 +12,8 @@
 #include <stdint.h>
 
 #include "ff.h"
-#include "heap.h"
-#include "timer.h"
+#include <gnos/heap.h>
+#include <gnos/timer.h>
 
 #if FF_USE_LFN == 3
 #error "FF_USE_LFN=3 needs a working heap; the kernel heap is fine, see below"

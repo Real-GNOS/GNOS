@@ -15,11 +15,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_modeset_lock.h"
-#include "intrusive_list.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_modeset_lock.h>
+#include <gnos/intrusive_list.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 /* The object @node belongs to, given that @node is its ->link member. */
 #define lock_of(node) \

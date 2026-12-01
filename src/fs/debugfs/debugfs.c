@@ -10,14 +10,14 @@
  */
 #include <stdint.h>
 
-#include "debugfs.h"
-#include "sysnum.h"
-#include "kstring.h"
-#include "pmm.h"
-#include "timer.h"
-#include "smp.h"
-#include "subsys.h"
-#include "vfs.h"
+#include <gnos/debugfs.h>
+#include <gnos/sysnum.h>
+#include <gnos/kstring.h>
+#include <gnos/pmm.h>
+#include <gnos/timer.h>
+#include <gnos/smp.h>
+#include <gnos/subsys.h>
+#include <gnos/vfs.h>
 
 /* One render never exceeds this; the largest file is the subsystem table. */
 #define DEBUGFS_BUF 2048

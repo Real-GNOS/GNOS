@@ -17,12 +17,12 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-#include "vfs.h"
-#include "heap.h"
-#include "proc.h"
-#include "kstring.h"
-#include "syscall.h"
-#include "sock.h"
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/proc.h>
+#include <gnos/kstring.h>
+#include <gnos/syscall.h>
+#include <gnos/sock.h>
 
 #define UNIX_MAX     128
 #define UNIX_RING    8192

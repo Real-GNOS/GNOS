@@ -13,7 +13,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "sysnum.h"
+#include <gnos/sysnum.h>
 
 /* ---- raw system calls -------------------------------------------------- */
 long sys_read(int fd, void *buf, long n);

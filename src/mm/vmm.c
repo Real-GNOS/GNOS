@@ -5,15 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "vmm.h"
-#include "tmpfs.h"
-#include "pmm.h"
-#include "panic.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "sysnum.h" /* PROT_READ/WRITE/EXEC for vmm_protect */
-#include "cgroup.h"
-#include "smp.h" /* spinlock_t guarding the frame refcounts */
+#include <gnos/vmm.h>
+#include <gnos/rmap.h>
+#include <gnos/tmpfs.h>
+#include <gnos/pmm.h>
+#include <gnos/panic.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/sysnum.h> /* PROT_READ/WRITE/EXEC for vmm_protect */
+#include <gnos/cgroup.h>
+#include <gnos/smp.h> /* spinlock_t guarding the frame refcounts */
 
 #define PTE_P   0x001
 #define PTE_RW  0x002
@@ -613,6 +614,7 @@ static int vmm_cow_break_core(addrspace_t *as, uint64_t va)
     uint64_t nframe = pmm_alloc();
     if (!nframe)
         return 0;
+    rmap_del(frame, as, va); /* this mapping leaves the old frame */
     /* The permissions the page already had survive the copy: only its write
      * bit and the COW marker change.  Copying them across verbatim rather
      * than rebuilding them is also what keeps orphaned pages from silently
@@ -622,7 +624,8 @@ static int vmm_cow_break_core(addrspace_t *as, uint64_t va)
     *pte          = (nframe & PTE_ADDR) | keep | PTE_P | PTE_RW;
     asm volatile("invlpg (%0)" : : "r"(va) : "memory");
 
-    vmm_share_unref(frame); /* this page table let go of the old frame */
+    rmap_add(nframe, as, va); /* ...and names the private copy */
+    vmm_share_unref(frame);   /* this page table let go of the old frame */
     return 1;
 }
 
@@ -905,13 +908,51 @@ int vmm_copy_to_user(addrspace_t *as, uint64_t dst, const void *src, uint64_t n)
     return 1;
 }
 
+/*
+ * Every page of [p, p+len) must be one the kernel can touch without a ring-0
+ * fault: either already present, or covered by an mmap record that
+ * fault_back_lazy() could honour.  This is the shared page walk for both
+ * user_ptr_ok() and user_buf_ok(); `writing` asks for a writable mapping.
+ */
+static int user_pages_ok(addrspace_t *as, uint64_t p, uint64_t len, int writing)
+{
+    if (!len || !as)
+        return 1;
+
+    uint64_t lo = p & ~0xFFFULL;
+    uint64_t hi = (p + len - 1) & ~0xFFFULL;
+
+    for (uint64_t va = lo; va <= hi; va += PAGE_SIZE) {
+        uint64_t *pte = walk(as, va, 0, 0);
+        if (pte && (*pte & PTE_P) && (!writing || (*pte & (PTE_RW | PTE_COW))))
+            continue;
+        int hit = -1;
+        for (int i = 0; i < as->nmmaps; i++)
+            if (va >= as->mmaps[i].base && va < as->mmaps[i].base + as->mmaps[i].size)
+                hit = i;
+        if (hit < 0)
+            return 0;
+        if (writing && !(as->mmaps[hit].flags & VM_WRITE))
+            return 0;
+    }
+    return 1;
+}
+
 int user_ptr_ok(uint64_t p, uint64_t len)
 {
     if (p == 0)
         return 0;
     if (p >= USER_LIMIT || len > USER_LIMIT)
         return 0;
-    return p + len <= USER_LIMIT;
+    if (p + len > USER_LIMIT)
+        return 0;
+
+    /* Before the scheduler exists there is no user address space to check
+     * against, and the kernel's own boot-time calls must still succeed. */
+    proc_t *cur = proc_current();
+    if (!cur || !cur->as)
+        return 1;
+    return user_pages_ok(cur->as, p, len, 0);
 }
 
 /*
@@ -933,30 +974,7 @@ int user_buf_ok(addrspace_t *as, uint64_t p, uint64_t len, int writing)
 {
     if (!user_ptr_ok(p, len))
         return 0;
-    if (!len || !as)
-        return 1;
-
-    uint64_t lo = p & ~0xFFFULL;
-    uint64_t hi = (p + len - 1) & ~0xFFFULL;
-
-    for (uint64_t va = lo; va <= hi; va += PAGE_SIZE) {
-        uint64_t *pte = walk(as, va, 0, 0);
-        if (pte && (*pte & PTE_P) && (!writing || (*pte & (PTE_RW | PTE_COW))))
-            continue;
-        /* Absent, or present read-only with a store on the way: the fault
-         * handler must be able to fix the page up, which takes a record --
-         * the same lookup fault_back_lazy() does, last match winning. */
-        int hit = -1;
-        for (int i = 0; i < as->nmmaps; i++) {
-            if (va >= as->mmaps[i].base && va < as->mmaps[i].base + as->mmaps[i].size)
-                hit = i;
-        }
-        if (hit < 0)
-            return 0;
-        if (writing && !(as->mmaps[hit].flags & VM_WRITE))
-            return 0;
-    }
-    return 1;
+    return user_pages_ok(as, p, len, writing);
 }
 
 /* Recursively release the lower half of a page-table tree. */
@@ -1038,7 +1056,8 @@ void vmm_put(addrspace_t *as)
  *              permission; whoever writes first takes a private copy
  *              (vmm_cow_break).  This is the copy-on-write path.
  */
-static int clone_level(addrspace_t *dst, uint64_t src_table, int level, uint64_t vbase, int sharing)
+static int clone_level(addrspace_t *dst, addrspace_t *src_as, uint64_t src_table, int level,
+                       uint64_t vbase, int sharing)
 {
     uint64_t *t     = table(src_table);
     int       limit = (level == 4) ? 256 : 512;
@@ -1051,7 +1070,7 @@ static int clone_level(addrspace_t *dst, uint64_t src_table, int level, uint64_t
         uint64_t va = vbase | ((uint64_t)i << shift);
 
         if (level > 1) {
-            if (!clone_level(dst, t[i] & PTE_ADDR, level - 1, va, sharing))
+            if (!clone_level(dst, src_as, t[i] & PTE_ADDR, level - 1, va, sharing))
                 return 0;
             continue;
         }
@@ -1136,6 +1155,9 @@ static int clone_level(addrspace_t *dst, uint64_t src_table, int level, uint64_t
             return 0;
         }
         *cpte = frame | keep | PTE_P | PTE_COW;
+        /* Reverse mappings: both address spaces now name this frame. */
+        rmap_add(frame, src_as, va);
+        rmap_add(frame, dst, va);
         dst->pages++; /* the child has the page resident too */
         if (dst->cg >= 0)
             cg_mem_charge(dst->cg, PAGE_SIZE);
@@ -1182,7 +1204,7 @@ addrspace_t *vmm_clone(addrspace_t *src)
             sharing = 0; /* would not fit: copy instead */
     }
 
-    if (!clone_level(dst, src->pml4_phys, 4, 0, sharing)) {
+    if (!clone_level(dst, src, src->pml4_phys, 4, 0, sharing)) {
         vmm_destroy(dst);
         return NULL;
     }
@@ -1294,6 +1316,7 @@ void vmm_cow_self_test(void)
         return;
     }
     dbg_puts(ok_msg);
+    rmap_selftest();
 }
 
 /* ---- swap: eviction scan and fault-in restoration ---------------------- */
@@ -1305,7 +1328,7 @@ void vmm_cow_self_test(void)
  * backings carry VM_EXTSHM on their mmap records -- those frames are DMA
  * targets (scanout, rings) and must never be written through the block
  * layer or freed under their owner. */
-#include "swap.h"
+#include <gnos/swap.h>
 
 #define SWAP_PTE_MARKER PTE_AVL
 

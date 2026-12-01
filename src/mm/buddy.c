@@ -18,12 +18,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "buddy.h"
-#include "pmm.h"
-#include "panic.h"
-#include "debugcon.h"
-#include "kstring.h"
-#include "smp.h"
+#include <gnos/buddy.h>
+#include <gnos/pmm.h>
+#include <gnos/panic.h>
+#include <gnos/debugcon.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
 
 /* Frames per chunk: 2^BUDDY_MAX_ORDER (512 frames = 2 MiB at 4 KiB pages).
  * 16 chunks cap the pool at 32 MiB — plenty for GEM backings, DMA rings and

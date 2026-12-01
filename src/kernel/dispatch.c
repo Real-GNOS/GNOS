@@ -15,16 +15,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "syscall_impl.h"
-#include "syscall.h"
-#include "proc.h"
-#include "ptrace.h"
-#include "seccomp.h"
-#include "vfs.h"
-#include "panic.h"
-#include "idt.h"
-#include "gdt.h"
-#include "debugcon.h"
+#include <gnos/syscall_impl.h>
+#include <gnos/syscall.h>
+#include <gnos/proc.h>
+#include <gnos/ptrace.h>
+#include <gnos/seccomp.h>
+#include <gnos/vfs.h>
+#include <gnos/panic.h>
+#include <gnos/idt.h>
+#include <gnos/gdt.h>
+#include <gnos/debugcon.h>
 
 /* The `syscall` instruction lands here; defined in isr.asm.  It builds a
  * regs_t frame and calls syscall_handler(), exactly like the int 0x80 path. */
@@ -44,12 +44,12 @@ static uint64_t g_nosys_logged[8];
  * to the largest SYS_* index + 1 (1004 today), leaving every hole NULL. */
 #define __SYSCALL(nr, fn) [nr] = fn,
 static const sys_call_ptr_t sys_call_table[] = {
-#include "syscall_list.h"
+#include <gnos/syscall_list.h>
 };
 #undef __SYSCALL
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
-_Static_assert(ARRAY_SIZE(sys_call_table) == SYS_cpuid + 1,
+_Static_assert(ARRAY_SIZE(sys_call_table) == SYS_klog + 1,
                "sys_call_table must cover the highest SYS_* number");
 
 void syscall_handler(regs_t *r)

@@ -13,15 +13,15 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#include "device.h"
-#include "heap.h"
-#include "kstring.h"
-#include "proc.h"
-#include "smp.h"
-#include "sysfs.h"
-#include "vfs.h"
+#include <gnos/device.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/proc.h>
+#include <gnos/smp.h>
+#include <gnos/sysfs.h>
+#include <gnos/vfs.h>
 
-#include "drm_vsnprintf.h" /* snprintf/plogk */
+#include <drm/drm_vsnprintf.h> /* snprintf/plogk */
 
 /* Global sysfs root kobjects (initialised in sysfs_kobject_init) */
 static struct kobject *devices_kobj; /* /sys/devices */

@@ -7,8 +7,8 @@
  * queue is small enough to sit inside evdev_dev_t, so there is no
  * allocation and no failure path at device creation.
  */
-#include "evdev_queue.h"
-#include "kstring.h"
+#include <gnos/evdev_queue.h>
+#include <gnos/kstring.h>
 
 void evdev_queue_init(evdev_queue_t *q)
 {

@@ -21,14 +21,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm.h"
-#include "drm_device.h"
-#include "drm_mode.h"
-#include "drm_port.h" /* copy_from_user / copy_to_user wrappers */
-#include "drm_print.h"
-#include "heap.h"
-#include "kstring.h"
-#include "vfs.h"
+#include <drm/drm.h>
+#include <drm/drm_device.h>
+#include <drm/drm_mode.h>
+#include <drm/drm_port.h> /* copy_from_user / copy_to_user wrappers */
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/vfs.h>
 
 /* ------------------------------------------------------- handlers elsewhere */
 

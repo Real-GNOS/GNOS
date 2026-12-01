@@ -1,17 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * chrdev.c — character device registry.  (GPL-2.0)
+ * chrdev.c — character device registry.  (GPLv2)
  * Drivers announce devices with cdev_add_vfs() (native GNOS vfs_ops_t) or
  * cdev_add() (tmpfs_device_ops_t).  chrdev_populate() walks the
  * registry once at boot and publishes every node under /dev through the
  * matching backend.
  */
 
-#include "chrdev.h"
-#include "heap.h"
-#include "kstring.h"
-#include "vfs.h"
-#include "drm_vsnprintf.h" /* plogk */
+#include <gnos/chrdev.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/vfs.h>
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 static cdev_t *chrdev_list;
 

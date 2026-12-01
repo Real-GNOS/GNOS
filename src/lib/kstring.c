@@ -2,8 +2,8 @@
 /*
  * kstring.c — freestanding string/memory primitives. (GPLv2)
  */
-#include "kstring.h"
-#include "heap.h"
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
 
 void *memcpy(void *dst, const void *src, size_t n)
 {

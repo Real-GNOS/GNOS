@@ -26,16 +26,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "debugcon.h"
-#include "drm_init.h"
-#include "drm_svga.h"
-#include "fbcon.h"
-#include "io.h"
-#include "pci.h"
-#include "pmm.h"
-#include "proc.h"
-#include "simpledrm.h"
-#include "vmm.h"
+#include <gnos/debugcon.h>
+#include <drm/drm_init.h>
+#include <drm/drm_svga.h>
+#include <gnos/fbcon.h>
+#include <gnos/io.h>
+#include <gnos/pci.h>
+#include <gnos/pmm.h>
+#include <gnos/proc.h>
+#include <drm/simpledrm.h>
+#include <gnos/vmm.h>
 
 /* The guest buffer we accelerate out of lives in the direct map, so its
  * physical address is a subtraction rather than a page-table walk. */

@@ -27,15 +27,15 @@
  */
 #include <stdint.h>
 
-#include "pty.h"
-#include "tty.h" /* TTY_CONSOLE_MAJOR */
-#include "proc.h"
-#include "kstring.h"
-#include "heap.h"
+#include <gnos/pty.h>
+#include <gnos/tty.h> /* TTY_CONSOLE_MAJOR */
+#include <gnos/proc.h>
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
 #include "stdio.h"
-#include "vfs.h"
-#include "chrdev.h"
-#include "sysnum.h"
+#include <gnos/vfs.h>
+#include <gnos/chrdev.h>
+#include <gnos/sysnum.h>
 
 #define PTY_MAX  16
 #define PTY_RING 4096

@@ -17,11 +17,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_devtmpfs.h"
-#include "drm_init.h"
-#include "pmm.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_devtmpfs.h>
+#include <drm/drm_init.h>
+#include <gnos/pmm.h>
+#include <gnos/vfs.h>
 
 extern int          drm_read(struct drm_file *file_priv, char *buf, size_t count, size_t *offset);
 extern unsigned int drm_poll(struct drm_file *file_priv, unsigned int events);

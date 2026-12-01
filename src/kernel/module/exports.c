@@ -12,12 +12,12 @@
  * The list is deliberately small: it is the *stable* API of the kernel.
  * A module may call anything here and nothing else.
  */
-#include "module.h"
-#include "kstring.h"
-#include "heap.h"
-#include "debugcon.h"
-#include "timer.h"
-#include "subsys.h"
+#include <gnos/module.h>
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
+#include <gnos/debugcon.h>
+#include <gnos/timer.h>
+#include <gnos/subsys.h>
 
 EXPORT_SYMBOL(memcpy);
 EXPORT_SYMBOL(memmove);

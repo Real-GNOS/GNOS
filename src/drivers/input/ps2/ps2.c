@@ -6,10 +6,10 @@
  * port, programs the controller's configuration byte and drains IRQ 12
  * into the mouse packet decoder.  The split matches Uinxed's ps2/ps2.c.
  */
-#include "ps2.h"
-#include "ps2_mouse.h"
-#include "idt.h"
-#include "io.h"
+#include <gnos/ps2.h>
+#include <gnos/ps2_mouse.h>
+#include <gnos/idt.h>
+#include <gnos/io.h>
 
 static void ps2_wait_input_clear(void)
 {

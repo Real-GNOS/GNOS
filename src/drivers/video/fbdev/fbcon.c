@@ -32,14 +32,14 @@
  */
 #include <stdint.h>
 
-#include "bootinfo.h"
-#include "fbcon.h"
-#include "font8x16.h"
-#include "cjkfont.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "heap.h"
-#include "vt_ansi.h"
+#include <gnos/bootinfo.h>
+#include <gnos/fbcon.h>
+#include <gnos/font8x16.h>
+#include <gnos/cjkfont.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/heap.h>
+#include <gnos/vt_ansi.h>
 
 /* ---- the framebuffer, shared by every console --------------------------- */
 static struct {

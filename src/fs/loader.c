@@ -10,10 +10,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "loader.h"
-#include "vmm.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/loader.h>
+#include <gnos/vmm.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* ----------------------------- ELF64 ----------------------------- */
 typedef struct {

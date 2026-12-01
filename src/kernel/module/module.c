@@ -18,14 +18,14 @@
  * exports of already-loaded modules (with GPL marking and refcounted
  * imports), and the init/cleanup lifecycle.
  */
-#include "module.h"
-#include "module_elf.h"
-#include "kstring.h"
-#include "heap.h"
-#include "pmm.h"
-#include "vmm.h"
-#include "vfs.h"
-#include "debugcon.h"
+#include <gnos/module.h>
+#include <gnos/module_elf.h>
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
+#include <gnos/pmm.h>
+#include <gnos/vmm.h>
+#include <gnos/vfs.h>
+#include <gnos/debugcon.h>
 
 /* The kernel's own exported-symbol table, laid out by linker.ld. */
 extern const struct kernel_symbol __start___ksymtab[];

@@ -22,13 +22,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "anonfd.h"
-#include "drm_device.h"
-#include "drm_prime.h"
-#include "drm_print.h"
-#include "smp.h"
-#include "syscall.h"
-#include "vfs.h"
+#include <gnos/anonfd.h>
+#include <drm/drm_device.h>
+#include <drm/drm_prime.h>
+#include <drm/drm_print.h>
+#include <gnos/smp.h>
+#include <gnos/syscall.h>
+#include <gnos/vfs.h>
 
 extern uint64_t g_hhdm; /* HHDM offset, defined in kernel.c */
 

@@ -7,11 +7,11 @@
  * function found is recorded with its identity and raw BARs; the drivers do
  * the rest.
  */
-#include "pci.h"
-#include "io.h"
-#include "vmm.h"
-#include "debugcon.h"
-#include "idt.h"
+#include <gnos/pci.h>
+#include <gnos/io.h>
+#include <gnos/vmm.h>
+#include <gnos/debugcon.h>
+#include <gnos/idt.h>
 #define PCI_PAGE_SIZE 4096 /* irq_handler_t, irq_install */
 
 #define PCI_ADDR_PORT 0xCF8

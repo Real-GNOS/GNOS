@@ -15,10 +15,10 @@
  */
 #include <stdint.h>
 
-#include "pagecache.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/pagecache.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 #define PC_PAGE    4096
 #define PC_PAGES   4096 /* 16 MiB of cached device data */

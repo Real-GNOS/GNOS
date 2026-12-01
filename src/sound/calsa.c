@@ -24,24 +24,24 @@
  */
 #include <stdint.h>
 
-#include "audiodev.h"
-#include "calsa.h"
-#include "kstring.h"
-#include "vfs.h"
-#include "chrdev.h"
+#include <gnos/audiodev.h>
+#include <gnos/calsa.h>
+#include <gnos/kstring.h>
+#include <gnos/vfs.h>
+#include <gnos/chrdev.h>
 #ifndef __linux__
 #define __linux__        1
 #define GNOS_UNDEF_LINUX 1
 #endif
-#include "sound/asound.h"
+#include <gnos/asound.h>
 #ifdef GNOS_UNDEF_LINUX
 #undef __linux__
 #undef GNOS_UNDEF_LINUX
 #endif
-#include "sysnum.h"
-#include "vmm.h"
-#include "pmm.h"
-#include "debugcon.h"
+#include <gnos/sysnum.h>
+#include <gnos/vmm.h>
+#include <gnos/pmm.h>
+#include <gnos/debugcon.h>
 
 extern uint64_t g_hhdm;
 

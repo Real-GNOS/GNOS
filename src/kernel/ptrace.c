@@ -28,12 +28,13 @@
  */
 #include <stdint.h>
 
-#include "kstring.h"
-#include "proc.h"
-#include "vmm.h"
-#include "pmm.h"
-#include "vfs.h"
-#include "ptrace.h"
+#include <gnos/kstring.h>
+#include <gnos/proc.h>
+#include <gnos/capabilities.h>
+#include <gnos/vmm.h>
+#include <gnos/pmm.h>
+#include <gnos/vfs.h>
+#include <gnos/ptrace.h>
 
 /* ---- Linux register-image conversion --------------------------------- */
 
@@ -244,7 +245,8 @@ static int ptrace_attach(proc_t *self, proc_t *t)
     /* A non-root tracer may not attach across a credential boundary: the
      * effective ids must match on both sides.  Otherwise a user could read
      * and rewrite another user's process memory through PTRACE_POKEDATA. */
-    if (self->euid != 0) {
+    cap_set_t caps = {self->cap_effective, self->cap_permitted, self->cap_inheritable};
+    if (!cap_have(&caps, CAP_SYS_PTRACE)) {
         if (self->euid != t->euid || self->euid != t->uid || self->euid != t->suid)
             return -E_PERM;
     }

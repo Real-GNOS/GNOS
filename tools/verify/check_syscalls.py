@@ -7,10 +7,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SYSNUM = ROOT / "src" / "include" / "uapi" / "linux" / "sysnum.h"
+SYSNUM = ROOT / "src" / "include" / "gnos" / "sysnum.h"
 # The old giant switch is gone: the Linux-style table is generated from this
 # list (included twice, once for prototypes and once for sys_call_table[]).
-DISPATCH = ROOT / "src" / "kernel" / "syscall_list.h"
+DISPATCH = ROOT / "src" / "include" / "gnos" / "syscall_list.h"
 EXCEPTIONS = ROOT / "tools" / "verify" / "syscall-exceptions.tsv"
 
 DEFINE_RE = re.compile(r"^\s*#\s*define\s+(SYS_[A-Za-z0-9_]+)\s+(.+?)\s*$")

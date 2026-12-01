@@ -12,13 +12,13 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-#include "vfs.h"
-#include "heap.h"
-#include "proc.h"
-#include "kstring.h"
-#include "syscall.h"
-#include "anonfd.h"
-#include "signalfd.h"
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/proc.h>
+#include <gnos/kstring.h>
+#include <gnos/syscall.h>
+#include <gnos/anonfd.h>
+#include <gnos/signalfd.h>
 
 #define SFD_NONBLOCK O_NONBLOCK /* 04000 */
 #define SFD_CLOEXEC  O_CLOEXEC  /* 02000000 */

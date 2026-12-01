@@ -7,8 +7,8 @@
  */
 #include <stddef.h>
 
-#include "circular_list.h"
-#include "heap.h"
+#include <gnos/circular_list.h>
+#include <gnos/heap.h>
 
 /* Allocate and initialize a new circular linked list node with the given data */
 clist_t clist_alloc(void *data)

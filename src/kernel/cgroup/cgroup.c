@@ -46,8 +46,8 @@
  */
 #include <stdint.h>
 
-#include "cgroup_internal.h"
-#include "kstring.h"
+#include <gnos/cgroup_internal.h>
+#include <gnos/kstring.h>
 
 cgroup_t g_cgs[MAX_CGS];
 int      g_nlive; /* live cgroups, for /proc/cgroups */

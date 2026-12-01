@@ -19,12 +19,12 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "vfs.h"
-#include "proc.h"
-#include "timer.h"
-#include "kstring.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/vfs.h>
+#include <gnos/proc.h>
+#include <gnos/timer.h>
+#include <gnos/kstring.h>
 
 vt_t g_vt[NR_VT];
 int  g_active     = 0; /* the terminal on screen */

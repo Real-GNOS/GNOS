@@ -19,12 +19,12 @@
  */
 #include <stdint.h>
 
-#include "usb.h"
-#include "../../scsi/scsi.h"
-#include "vfs.h"
-#include "kstring.h"
-#include "timer.h"
-#include "debugcon.h"
+#include <gnos/usb.h>
+#include <gnos/scsi.h>
+#include <gnos/vfs.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/debugcon.h>
 
 #define MSC_MAX_DEVICES 4
 #define MSC_SECTOR      512

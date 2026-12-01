@@ -34,9 +34,9 @@
  */
 #include <stdint.h>
 
-#include "ide.h"
-#include "atapi.h"
-#include "io.h"
+#include <gnos/ide.h>
+#include <gnos/atapi.h>
+#include <gnos/io.h>
 
 /* ---- low-level waiting ------------------------------------------------- */
 void ata_delay400(const ata_disk_t *d)

@@ -7,10 +7,10 @@
  * at COM1, so panics and other diagnostics land on the serial console too.
  */
 #include <stdint.h>
-#include "debugcon.h"
-#include "klog.h"
-#include "console.h"
-#include "serial8250.h"
+#include <gnos/debugcon.h>
+#include <gnos/klog.h>
+#include <gnos/console.h>
+#include <gnos/serial8250.h>
 
 static void outb(uint16_t port, uint8_t v)
 {

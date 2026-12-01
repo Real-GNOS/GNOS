@@ -6,9 +6,9 @@
  * applies writes.  Every public entry point takes the scheduler lock for the
  * duration of the operation; the internal walkers below expect it held.
  */
-#include "cgroup_internal.h"
-#include "debugcon.h"
-#include "kstring.h"
+#include <gnos/cgroup_internal.h>
+#include <gnos/debugcon.h>
+#include <gnos/kstring.h>
 
 /* ------------------------------------------------------------------ */
 /* Small text writers (numbers into a caller scratch buffer)          */

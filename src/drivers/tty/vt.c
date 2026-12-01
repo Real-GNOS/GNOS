@@ -17,17 +17,17 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "fbcon.h"
-#include "vfs.h"
-#include "chrdev.h"
-#include "proc.h"
-#include "vmm.h"
-#include "subsys.h"
-#include "debugcon.h"
-#include "kstring.h"
-#include "vcs.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/fbcon.h>
+#include <gnos/vfs.h>
+#include <gnos/chrdev.h>
+#include <gnos/proc.h>
+#include <gnos/vmm.h>
+#include <gnos/subsys.h>
+#include <gnos/debugcon.h>
+#include <gnos/kstring.h>
+#include <gnos/vcs.h>
 
 int tty_vt_active(void)
 {

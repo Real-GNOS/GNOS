@@ -16,11 +16,11 @@
  */
 #include <stdint.h>
 
-#include "lapic.h"
-#include "acpi_drv.h"
-#include "timer.h"
-#include "idt.h"
-#include "debugcon.h"
+#include <gnos/lapic.h>
+#include <gnos/acpi_drv.h>
+#include <gnos/timer.h>
+#include <gnos/idt.h>
+#include <gnos/debugcon.h>
 
 /* The physical MMIO offset g_hhdm is added to (defined in kernel.c). */
 extern uint64_t g_hhdm;

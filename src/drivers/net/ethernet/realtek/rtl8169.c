@@ -31,18 +31,18 @@
  * last write to the descriptor, otherwise the card can start reading a
  * half-built descriptor.  That is what the barriers below are for.
  */
-#include "rtl8169.h"
+#include <gnos/rtl8169.h>
 
-#include "nic.h"
-#include "pci.h"
-#include "io.h"
-#include "idt.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "timer.h"
-#include "debugcon.h"
-#include "net.h"
-#include "proc.h"
+#include <gnos/nic.h>
+#include <gnos/pci.h>
+#include <gnos/io.h>
+#include <gnos/idt.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/debugcon.h>
+#include <gnos/net.h>
+#include <gnos/proc.h>
 
 #define RTL8169_VENDOR_REALTEK 0x10EC
 

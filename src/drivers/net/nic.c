@@ -6,7 +6,7 @@
  * happens once during boot, before any other CPU or task can touch the
  * registry, and the pointer never changes afterwards.
  */
-#include "nic.h"
+#include <gnos/nic.h>
 
 static const nic_ops_t *g_nic;
 

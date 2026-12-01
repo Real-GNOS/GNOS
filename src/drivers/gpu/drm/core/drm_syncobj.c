@@ -18,16 +18,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm.h"
-#include "drm_device.h"
-#include "drm_idr.h"
-#include "drm_print.h"
-#include "heap.h"
-#include "kstring.h"
-#include "smp.h"
-#include "syscall.h"
-#include "vfs.h"
-#include "anonfd.h"
+#include <drm/drm.h>
+#include <drm/drm_device.h>
+#include <drm/drm_idr.h>
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/syscall.h>
+#include <gnos/vfs.h>
+#include <gnos/anonfd.h>
 
 struct drm_syncobj {
     uint32_t handle; /* local file handle (informational) */

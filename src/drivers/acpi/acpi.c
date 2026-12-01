@@ -20,12 +20,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "acpi_drv.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "io.h"
-#include "idt.h"
+#include <gnos/acpi_drv.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/io.h>
+#include <gnos/idt.h>
 
 extern uint64_t g_hhdm;
 

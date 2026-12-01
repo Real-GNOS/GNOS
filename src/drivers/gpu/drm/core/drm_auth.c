@@ -17,14 +17,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm.h"
-#include "drm_device.h"
-#include "drm_hashtab.h"
-#include "drm_print.h"
-#include "heap.h"
-#include "kstring.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm.h>
+#include <drm/drm_device.h>
+#include <drm/drm_hashtab.h>
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 /*
  * One master: the client that currently owns the device.  The magic table

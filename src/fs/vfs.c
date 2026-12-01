@@ -23,26 +23,26 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "vfs.h"
-#include "heap.h"
-#include "smp.h"
-#include "dcache.h"
-#include "cgroup.h"
-#include "ext2.h"
-#include "fatfs_vfs.h"
-#include "iso9660/iso9660.h"
-#include "proc.h"
-#include "procfs.h"
-#include "debugfs.h"
-#include "sysfs.h"
-#include "tmpfs.h"
-#include "sock.h"
-#include "netlink/netlink.h"
-#include "unix.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "inotify.h"
-#include "syscall.h"
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/smp.h>
+#include <gnos/dcache.h>
+#include <gnos/cgroup.h>
+#include <gnos/ext2.h>
+#include <gnos/fatfs_vfs.h>
+#include <gnos/iso9660.h>
+#include <gnos/proc.h>
+#include <gnos/procfs.h>
+#include <gnos/debugfs.h>
+#include <gnos/sysfs.h>
+#include <gnos/tmpfs.h>
+#include <gnos/sock.h>
+#include <gnos/netlink.h>
+#include <gnos/unix.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/inotify.h>
+#include <gnos/syscall.h>
 
 typedef struct {
     int      used;
@@ -2486,8 +2486,23 @@ int64_t vfs_file_seek(int h, int64_t off, int whence)
     vfs_file_t *f = get(h);
     if (!f)
         return -E_BADF;
-    if (f->node.kind == VFS_PIPE || f->node.kind == VFS_CHARDEV || f->node.kind == VFS_SOCKET)
+    if (f->node.kind == VFS_PIPE || f->node.kind == VFS_SOCKET)
         return -E_INVAL;
+    /* A char device may opt into seeking (e.g. /dev/cpu/N/cpuid uses the
+     * offset to select a leaf).  Without the hook it stays unseekable.
+     * SEEK_END has no meaning here; SEEK_CUR is resolved against f->pos so
+     * the hook only ever sees an absolute target. */
+    if (f->node.kind == VFS_CHARDEV) {
+        if (!f->node.ops || !f->node.ops->seek || whence == 2)
+            return -E_INVAL;
+        int64_t base = (whence == 1) ? (int64_t)f->pos : 0;
+        if (base + off < 0)
+            return -E_INVAL;
+        int64_t r = f->node.ops->seek(&f->node, base + off, 0);
+        if (r >= 0)
+            f->pos = (uint64_t)r;
+        return r;
+    }
     /* VFS_BLOCKDEV falls through on purpose: a disk is addressable, and
      * f->node.size holds its capacity, so SEEK_END is meaningful too. */
 

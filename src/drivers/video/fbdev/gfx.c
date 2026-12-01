@@ -9,11 +9,11 @@
  */
 #include <stdint.h>
 
-#include "gfx.h"
-#include "font8x16.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "heap.h"
+#include <gnos/gfx.h>
+#include <gnos/font8x16.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/heap.h>
 
 gfx_surface_t gfx_surface(void *base, uint32_t w, uint32_t h, uint32_t stride_bytes, uint8_t bpp)
 {

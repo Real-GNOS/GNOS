@@ -25,14 +25,14 @@
  */
 #include <stdint.h>
 
-#include "nvme.h"
-#include "pci.h"
-#include "pmm.h"
-#include "vmm.h"
-#include "vfs.h"
-#include "subsys.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/nvme.h>
+#include <gnos/pci.h>
+#include <gnos/pmm.h>
+#include <gnos/vmm.h>
+#include <gnos/vfs.h>
+#include <gnos/subsys.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* Forward declaration: the partition scanner sits above the ops it uses. */
 static uint64_t alloc_pages(uint64_t n);

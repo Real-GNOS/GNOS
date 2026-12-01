@@ -12,12 +12,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_devtmpfs.h"
-#include "drm_init.h"
-#include "drm_print.h"
-#include "simpledrm.h"
-#include "smp.h"
+#include <drm/drm_device.h>
+#include <drm/drm_devtmpfs.h>
+#include <drm/drm_init.h>
+#include <drm/drm_print.h>
+#include <drm/simpledrm.h>
+#include <gnos/smp.h>
 
 /* ------------------------------------------------------- device registry */
 

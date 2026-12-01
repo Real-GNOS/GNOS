@@ -23,11 +23,11 @@
  * The path argument is "/dev/dri/card0"-style; vfs_register_devnum wants
  * the name relative to /dev ("dri/card0").
  */
-#include "drm_devtmpfs.h"
-#include "chrdev.h"
-#include "kstring.h"
-#include "drm_device.h" /* drm_open, drm_release */
-#include "drm_init.h"   /* drm_get_singleton */
+#include <drm/drm_devtmpfs.h>
+#include <gnos/chrdev.h>
+#include <gnos/kstring.h>
+#include <drm/drm_device.h> /* drm_open, drm_release */
+#include <drm/drm_init.h>   /* drm_get_singleton */
 
 extern uint64_t g_hhdm; /* HHDM offset, defined in kernel.c */
 

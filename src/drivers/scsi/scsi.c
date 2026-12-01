@@ -15,10 +15,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "scsi.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "vfs.h"
+#include <gnos/scsi.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/vfs.h>
 
 #define SCSI_MAX_DEV 8
 #define SCSI_CHUNK   32u /* blocks per READ(10)/WRITE(10) */

@@ -1,15 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * kmsg.c — /dev/kmsg character device.  (GPL-2.0)
+ * kmsg.c — /dev/kmsg character device.  (GPLv2)
  * Writes land in the kernel log (plogk); reads report -EAGAIN because the kernel keeps no
  * queued records — printk output reaches user space through the consoles.
  */
 
-#include "chrdev.h"
-#include "heap.h"
-#include "kstring.h"
-#include "vfs.h"           /* E_* */
-#include "drm_vsnprintf.h" /* plogk */
+#include <gnos/chrdev.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/vfs.h>          /* E_* */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 #define KMSG_MAJOR 1
 #define KMSG_MINOR 11

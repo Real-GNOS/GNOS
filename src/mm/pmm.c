@@ -13,11 +13,11 @@
 
 #include <limine.h>
 
-#include "pmm.h"
-#include "panic.h"
-#include "debugcon.h"
-#include "kstring.h"
-#include "smp.h"
+#include <gnos/pmm.h>
+#include <gnos/panic.h>
+#include <gnos/debugcon.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
 
 extern volatile struct limine_memmap_request memmap_request;
 extern uint64_t                              g_hhdm;

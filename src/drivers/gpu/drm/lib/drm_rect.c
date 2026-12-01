@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "drm_rect.h"
+#include <drm/drm_rect.h>
 
 bool drm_rect_visible(const struct drm_rect *r)
 {

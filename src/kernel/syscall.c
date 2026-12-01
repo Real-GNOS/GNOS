@@ -15,49 +15,49 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "syscall_impl.h"
-#include "syscall.h"
-#include "mqueue.h" /* sys_mq_* (POSIX message queues) */
-#include "smp.h"
-#include "vfs.h"
-#include "tmpfs.h"
-#include "proc.h"
-#include "namespace.h"
-#include "ptrace.h"
-#include "module.h"
-#include "heap.h"
-#include "sock.h"
-#include "net.h"
-#include "netlink/netlink.h"
-#include "signal.h"
-#include "vmm.h"
-#include "tty.h"
-#include "timer.h"
-#include "pmm.h"
-#include "panic.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "io.h"
-#include "acpi_drv.h"
-#include "anonfd.h"
-#include "timerfd.h"
-#include "signalfd.h"
-#include "inotify.h"
-#include "pty.h"
-#include "klog.h"
-#include "cpuid.h"
-#include "epoll.h"
-#include "input.h"
-#include "unix.h"
-#include "sysvipc.h"
-#include "seccomp.h"
-#include "pidfd.h"
-#include "pagecache.h"
-#include "process_vm_access.h"
-#include "cgroup.h"
-#include "secretmem.h"
-#include "quota.h"
-#include "landlock.h"
+#include <gnos/syscall_impl.h>
+#include <gnos/syscall.h>
+#include <gnos/mqueue.h> /* sys_mq_* (POSIX message queues) */
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
+#include <gnos/tmpfs.h>
+#include <gnos/proc.h>
+#include <gnos/capabilities.h>
+#include <gnos/namespace.h>
+#include <gnos/ptrace.h>
+#include <gnos/module.h>
+#include <gnos/heap.h>
+#include <gnos/sock.h>
+#include <gnos/net.h>
+#include <gnos/netlink.h>
+#include <gnos/signal.h>
+#include <gnos/vmm.h>
+#include <gnos/tty.h>
+#include <gnos/timer.h>
+#include <gnos/pmm.h>
+#include <gnos/panic.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/io.h>
+#include <gnos/acpi_drv.h>
+#include <gnos/anonfd.h>
+#include <gnos/timerfd.h>
+#include <gnos/signalfd.h>
+#include <gnos/inotify.h>
+#include <gnos/pty.h>
+#include <gnos/klog.h>
+#include <gnos/epoll.h>
+#include <gnos/input.h>
+#include <gnos/unix.h>
+#include <gnos/sysvipc.h>
+#include <gnos/seccomp.h>
+#include <gnos/pidfd.h>
+#include <gnos/pagecache.h>
+#include <gnos/process_vm_access.h>
+#include <gnos/cgroup.h>
+#include <gnos/secretmem.h>
+#include <gnos/quota.h>
+#include <gnos/landlock.h>
 
 /* reboot(169) command codes; the Linux ABI as musl's reboot() passes them. */
 #define LINUX_REBOOT_CMD_RESTART   0x01234567
@@ -2575,7 +2575,8 @@ static int signal_allowed(const proc_t *me, const proc_t *t)
 {
     if (!me || !t)
         return 0;
-    if (me->euid == 0)
+    cap_set_t caps = {me->cap_effective, me->cap_permitted, me->cap_inheritable};
+    if (cap_have(&caps, CAP_KILL))
         return 1;
     if (me->euid == t->euid || me->euid == t->uid || me->euid == t->suid)
         return 1;
@@ -5763,7 +5764,9 @@ int64_t __x64_sys_chroot(regs_t *r)
     proc_t  *p __attribute__((unused))  = proc_current();
     int64_t  ret                        = 0;
     do {
-        if (p && p->euid != 0) {
+        cap_set_t caps = p ? (cap_set_t){p->cap_effective, p->cap_permitted, p->cap_inheritable}
+                           : (cap_set_t){CAP_FULL, CAP_FULL, CAP_FULL};
+        if (!cap_have(&caps, CAP_SYS_CHROOT)) {
             ret = -E_PERM;
             break;
         }
@@ -6641,22 +6644,6 @@ int64_t __x64_sys_klog(regs_t *r)
     int64_t  ret                        = 0;
     do {
         ret = klog_syscall(a1, a2, a3);
-        break;
-    } while (0);
-    return ret;
-}
-
-/* cpuid(444): CPUID(leaf, subleaf) with NULL-skippable out registers. */
-int64_t __x64_sys_cpuid(regs_t *r)
-{
-    uint64_t nr __attribute__((unused)) = r->rax;
-    uint64_t a1 __attribute__((unused)) = r->rdi;
-    uint64_t a2 __attribute__((unused)) = r->rsi;
-    uint64_t a3 __attribute__((unused)) = r->rdx;
-    proc_t  *p __attribute__((unused))  = proc_current();
-    int64_t  ret                        = 0;
-    do {
-        ret = cpuid_syscall(a1, a2, a3, r->r10, r->r8, r->r9);
         break;
     } while (0);
     return ret;
@@ -9335,4 +9322,84 @@ int64_t __x64_sys_clock_adjtime(regs_t *r)
 int64_t __x64_sys_settimeofday(regs_t *r)
 {
     return sys_settimeofday(r->rdi, r->rsi);
+}
+
+/* ---- capabilities ------------------------------------------------------ */
+
+/*
+ * capget(125) / capset(126), Linux wire format:
+ *   cap_user_header_t { uint32_t pid; int32_t version; }
+ *   cap_user_data_t   { uint32_t effective, permitted, inheritable; }
+ * Only word 0 (caps 0..31) is implemented; version must be 0x20080522.
+ * A process may only read its own caps and may only raise bits already in
+ * its permitted set (the usual Linux rule), so an unprivileged process can
+ * drop privileges but never gain them.
+ */
+#define LINUX_CAPABILITY_VERSION_3 0x20080522
+
+int64_t __x64_sys_capget(regs_t *r)
+{
+    uint64_t header = r->rdi;
+    uint64_t data   = r->rsi;
+    if (!user_ptr_ok(header, 8) || !user_ptr_ok(data, 12))
+        return -E_FAULT;
+
+    uint32_t pid     = *(const uint32_t *)(uintptr_t)header;
+    int32_t  version = *(const int32_t *)(uintptr_t)(header + 4);
+    if (version != LINUX_CAPABILITY_VERSION_3)
+        return -E_INVAL;
+
+    proc_t *p = pid ? proc_by_pid((int)pid) : proc_current();
+    if (!p)
+        return -E_SRCH;
+    proc_t *me = proc_current();
+    if (me && me->euid != 0 && me->pid != p->pid)
+        return -E_PERM;
+
+    uint32_t *out = (uint32_t *)(uintptr_t)data;
+    out[0]        = (uint32_t)p->cap_effective;
+    out[1]        = (uint32_t)p->cap_permitted;
+    out[2]        = (uint32_t)p->cap_inheritable;
+    return 0;
+}
+
+int64_t __x64_sys_capset(regs_t *r)
+{
+    uint64_t header = r->rdi;
+    uint64_t data   = r->rsi;
+    if (!user_ptr_ok(header, 8) || !user_ptr_ok(data, 12))
+        return -E_FAULT;
+
+    uint32_t pid     = *(const uint32_t *)(uintptr_t)header;
+    int32_t  version = *(const int32_t *)(uintptr_t)(header + 4);
+    if (version != LINUX_CAPABILITY_VERSION_3)
+        return -E_INVAL;
+
+    proc_t *p = pid ? proc_by_pid((int)pid) : proc_current();
+    if (!p)
+        return -E_SRCH;
+    proc_t *me = proc_current();
+    if (me && me->euid != 0 && me->pid != p->pid)
+        return -E_PERM;
+
+    const uint32_t *in  = (const uint32_t *)(uintptr_t)data;
+    uint32_t        eff = in[0], perm = in[1], inh = in[2];
+
+    /* Raising any bit outside the current permitted set needs CAP_SETPCAP;
+     * lowering is always allowed.  Inheritable may only gain bits already
+     * permitted, as on Linux. */
+    if (perm & ~p->cap_permitted) {
+        if (!cap_have(&(cap_set_t){p->cap_effective, p->cap_permitted, p->cap_inheritable},
+                      CAP_SETPCAP))
+            return -E_PERM;
+    }
+    if (inh & ~p->cap_permitted)
+        return -E_PERM;
+    if (eff & ~perm)
+        return -E_INVAL;
+
+    p->cap_permitted   = perm;
+    p->cap_inheritable = inh;
+    p->cap_effective   = eff;
+    return 0;
 }

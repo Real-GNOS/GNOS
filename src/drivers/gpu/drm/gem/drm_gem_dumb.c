@@ -11,11 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_mode.h"
-#include "drm_print.h"
-#include "heap.h"
-#include "kstring.h"
+#include <drm/drm_device.h>
+#include <drm/drm_mode.h>
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
 
 /* DRM_IOCTL_MODE_CREATE_DUMB: make a buffer of a given width, height and
  * depth.  The backing store is page-aligned because it gets mapped straight

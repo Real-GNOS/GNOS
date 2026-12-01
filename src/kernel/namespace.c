@@ -10,13 +10,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "heap.h"
-#include "kstring.h"
-#include "namespace.h"
-#include "proc.h"
-#include "vfs.h"
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/namespace.h>
+#include <gnos/proc.h>
+#include <gnos/vfs.h>
 
-#include "drm_vsnprintf.h" /* plogk */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 uts_namespace_t init_uts_ns = {
     .nodename   = "(none)",

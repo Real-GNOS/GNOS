@@ -10,14 +10,14 @@
  */
 #include <stdint.h>
 
-#include "pidfd.h"
-#include "proc.h"
-#include "signal.h"
-#include "anonfd.h"
-#include "vfs.h"
-#include "heap.h"
-#include "kstring.h"
-#include "syscall.h"
+#include <gnos/pidfd.h>
+#include <gnos/proc.h>
+#include <gnos/signal.h>
+#include <gnos/anonfd.h>
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/syscall.h>
 
 #define PIDFD_NONBLOCK 0x8000 /* O_NONBLOCK, as passed by musl */
 

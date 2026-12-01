@@ -23,16 +23,16 @@
  * count of samples left in the current buffer, actually goes down -- rather
  * than just "we wrote some registers and nothing crashed".
  */
-#include "ac97.h"
-#include "pci.h"
-#include "io.h"
-#include "vfs.h"
-#include "chrdev.h"
-#include "audio.h"
-#include "pmm.h"
-#include "vmm.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/ac97.h>
+#include <gnos/pci.h>
+#include <gnos/io.h>
+#include <gnos/vfs.h>
+#include <gnos/chrdev.h>
+#include <gnos/audio.h>
+#include <gnos/pmm.h>
+#include <gnos/vmm.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* ---- BAR0: native audio mixer (the codec) --------------------------- */
 #define NAM_RESET         0x00 /* any write resets the codec */

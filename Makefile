@@ -86,6 +86,7 @@ KINCS       += -Isrc/vendor/fatfs/source
 # ACPICA: the OS services layer (src/drivers/acpi/acpica_osl.c) includes the
 # vendored headers directly.
 KINCS       += -Isrc/vendor/acpica/source/include -Isrc/vendor/acpica/source/include/platform
+KINCS       += -Isrc/include        # <gnos/foo.h>: first-party headers live under include/gnos/
 KINCS       += -Isrc/include/gnoslibc
 
 # gcc defines __linux__ on this host, which makes acenv.h pick ACPICA's
@@ -158,7 +159,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/debugcon.o $(BUILD)/printk_console.o $(BUILD)/ext2.o $(BUILD)/panic.o \
          $(BUILD)/gdt.o $(BUILD)/idt.o $(BUILD)/isr.o \
          $(BUILD)/kstring.o $(BUILD)/vfs.o $(BUILD)/procfs.o $(BUILD)/debugfs.o $(BUILD)/tmpfs.o $(BUILD)/tty_core.o $(BUILD)/tty_io.o $(BUILD)/console.o $(BUILD)/tty_kbd.o $(BUILD)/vt.o $(BUILD)/vt_ansi.o $(BUILD)/heap.o \
-         $(BUILD)/pmm.o $(BUILD)/buddy.o $(BUILD)/dcache.o $(BUILD)/swap.o $(BUILD)/vmm.o $(BUILD)/slab.o $(BUILD)/proc.o $(BUILD)/cgroup.o $(BUILD)/cgroup_cpu.o $(BUILD)/cgroup_mem.o $(BUILD)/cgroup_fs.o $(BUILD)/ptrace.o \
+         $(BUILD)/pmm.o $(BUILD)/buddy.o $(BUILD)/dcache.o $(BUILD)/swap.o $(BUILD)/rmap.o $(BUILD)/vmm.o $(BUILD)/slab.o $(BUILD)/proc.o $(BUILD)/cgroup.o $(BUILD)/cgroup_cpu.o $(BUILD)/cgroup_mem.o $(BUILD)/cgroup_fs.o $(BUILD)/ptrace.o \
         $(BUILD)/signal.o $(BUILD)/switch.o $(BUILD)/timer.o \
         $(BUILD)/syscall.o $(BUILD)/dispatch.o $(BUILD)/sysuser.o \
         $(BUILD)/smp.o $(BUILD)/ap_trampoline.o \
@@ -946,7 +947,7 @@ vpath %.S   $(VPATH_SRC)
 # which one wins, silently.
 .PHONY: check-hdrs
 check-hdrs:
-	@dup=$$(find src $(PRUNE) -name '*.h' -printf '%f\n' | sort | uniq -d); \
+	@dup=$$(find src $(PRUNE) -name '*.h' ! -type l -printf '%f\n' | sort | uniq -d); \
 	if [ -n "$$dup" ]; then echo "FATAL: duplicate header basename(s):"; \
 	  echo "$$dup"; exit 1; fi; \
 	echo "check-hdrs: header basenames are unique"

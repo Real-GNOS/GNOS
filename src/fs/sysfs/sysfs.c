@@ -24,14 +24,14 @@
  */
 #include <stdint.h>
 
-#include "heap.h"
-#include "kobject.h"
-#include "kstring.h"
-#include "sysfs.h"
-#include "timer.h"
-#include "vfs.h"
+#include <gnos/heap.h>
+#include <gnos/kobject.h>
+#include <gnos/kstring.h>
+#include <gnos/sysfs.h>
+#include <gnos/timer.h>
+#include <gnos/vfs.h>
 
-#include "drm_vsnprintf.h" /* vsnprintf/snprintf for sysfs_emit() */
+#include <drm/drm_vsnprintf.h> /* vsnprintf/snprintf for sysfs_emit() */
 
 /* ---- internal entry types ------------------------------------------------ */
 

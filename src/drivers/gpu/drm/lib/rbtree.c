@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "rbtree.h"
+#include <gnos/rbtree.h>
 
 /* The one and only leaf.  Its own pointers fold back on itself so that a
  * careless descent cannot run off; nothing writes to it except its parent

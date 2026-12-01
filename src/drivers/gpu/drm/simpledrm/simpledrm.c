@@ -16,22 +16,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm.h"
-#include "drm_device.h"
-#include "drm_fourcc.h"
-#include "drm_init.h"
-#include "drm_mode.h"
-#include "drm_prime.h"
-#include "drm_print.h"
-#include "drm_svga.h"
-#include "drm_vbe.h"
-#include "drm_vsnprintf.h"
-#include "fbcon.h"
-#include "heap.h"
-#include "kstring.h"
-#include "simpledrm.h"
-#include "sysfs.h"
-#include "vfs.h"
+#include <drm/drm.h>
+#include <drm/drm_device.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_init.h>
+#include <drm/drm_mode.h>
+#include <drm/drm_prime.h>
+#include <drm/drm_print.h>
+#include <drm/drm_svga.h>
+#include <drm/drm_vbe.h>
+#include <drm/drm_vsnprintf.h>
+#include <gnos/fbcon.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <drm/simpledrm.h>
+#include <gnos/sysfs.h>
+#include <gnos/vfs.h>
 
 /* proc.h: WAIT_SLEEP is 5 there; match the signature exactly rather than
  * pulling the header in here. */
@@ -198,7 +198,7 @@ struct dummy_mode_cfg {
 /* The scanout bridge: the pixel copy at the end goes through the console
  * framebuffer -- the same one text mode draws into, so a successful commit
  * visibly replaces the tty. */
-#include "fbcon.h"
+#include <gnos/fbcon.h>
 
 /* Whatever is being scanned out right now. */
 static struct drm_framebuffer *g_scan_fb;

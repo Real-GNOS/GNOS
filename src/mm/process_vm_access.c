@@ -9,12 +9,12 @@
  */
 #include <stdint.h>
 
-#include "process_vm_access.h"
-#include "proc.h"
-#include "pidfd.h"
-#include "vmm.h"
-#include "vfs.h"
-#include "kstring.h"
+#include <gnos/process_vm_access.h>
+#include <gnos/proc.h>
+#include <gnos/pidfd.h>
+#include <gnos/vmm.h>
+#include <gnos/vfs.h>
+#include <gnos/kstring.h>
 
 typedef struct {
     uint64_t base, len;

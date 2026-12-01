@@ -24,18 +24,18 @@
  * After that, sending is "fill descriptor, bump the tail register, wait for
  * the card to set Descriptor Done", and receiving is the mirror image.
  */
-#include "e1000.h"
-#include "nic.h"
-#include "pci.h"
-#include "io.h"
-#include "idt.h"
-#include "vmm.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "timer.h"
-#include "debugcon.h"
-#include "net.h"
-#include "proc.h"
+#include <gnos/e1000.h>
+#include <gnos/nic.h>
+#include <gnos/pci.h>
+#include <gnos/io.h>
+#include <gnos/idt.h>
+#include <gnos/vmm.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/debugcon.h>
+#include <gnos/net.h>
+#include <gnos/proc.h>
 
 /* ---- register offsets (from BAR0) ---------------------------------- */
 #define E1000_CTRL   0x0000 /* device control */

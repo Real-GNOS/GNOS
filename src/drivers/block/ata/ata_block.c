@@ -19,15 +19,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "ata.h"
-#include "ide.h"
-#include "atapi.h"
-#include "ahci.h"
-#include "satapi.h"
-#include "vfs.h"
-#include "subsys.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/ata.h>
+#include <gnos/ide.h>
+#include <gnos/atapi.h>
+#include <gnos/ahci.h>
+#include <gnos/satapi.h>
+#include <gnos/vfs.h>
+#include <gnos/subsys.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* ---- devices ----------------------------------------------------------- */
 #define MAX_PATA_DISKS 4 /* two channels, master and slave on each */

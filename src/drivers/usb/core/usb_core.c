@@ -11,13 +11,13 @@
  */
 #include <stdint.h>
 
-#include "heap.h"
-#include "kstring.h"
-#include "timer.h"
-#include "usb.h"
-#include "host.h"
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/usb.h>
+#include <gnos/host.h>
 
-#include "drm_vsnprintf.h" /* snprintf/plogk */
+#include <drm/drm_vsnprintf.h> /* snprintf/plogk */
 
 #define USB_MAX_STRING_DESC_SIZE        256
 #define USB_MAX_ENDPOINTS_PER_INTERFACE 31

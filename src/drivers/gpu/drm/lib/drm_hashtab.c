@@ -8,8 +8,8 @@
  * removing something twice is detected rather than corrupting a list.
  */
 
-#include "drm_port.h"
-#include "drm_hashtab.h"
+#include <drm/drm_port.h>
+#include <drm/drm_hashtab.h>
 
 /* Recover the surrounding item from one of its list links. */
 #define ht_item(node) \

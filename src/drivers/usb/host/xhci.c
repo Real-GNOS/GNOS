@@ -12,20 +12,20 @@
  */
 #include <stdint.h>
 
-#include "xhci.h"
-#include "usb.h"
-#include "host.h"
-#include "pci.h"
-#include "kstring.h"
-#include "pmm.h"
-#include "heap.h"
-#include "io.h"
-#include "idt.h"
-#include "timer.h"
-#include "proc.h"
-#include "debugcon.h"
+#include <gnos/xhci.h>
+#include <gnos/usb.h>
+#include <gnos/host.h>
+#include <gnos/pci.h>
+#include <gnos/kstring.h>
+#include <gnos/pmm.h>
+#include <gnos/heap.h>
+#include <gnos/io.h>
+#include <gnos/idt.h>
+#include <gnos/timer.h>
+#include <gnos/proc.h>
+#include <gnos/debugcon.h>
 
-#include "drm_vsnprintf.h" /* snprintf */
+#include <drm/drm_vsnprintf.h> /* snprintf */
 
 #define XHCI_MMIO_MAP_SIZE      0x10000U
 #define XHCI_CONTROLLER_TIMEOUT 1000000U /* io_delay() spins, worst case */

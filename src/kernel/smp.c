@@ -11,14 +11,14 @@
 #include <stdint.h>
 #include <limine.h>
 
-#include "smp.h"
-#include "gdt.h"
-#include "idt.h"
-#include "debugcon.h"
-#include "lapic.h"
-#include "panic.h"
-#include "proc.h"
-#include "syscall.h"
+#include <gnos/smp.h>
+#include <gnos/gdt.h>
+#include <gnos/idt.h>
+#include <gnos/debugcon.h>
+#include <gnos/lapic.h>
+#include <gnos/panic.h>
+#include <gnos/proc.h>
+#include <gnos/syscall.h>
 
 cpu_t g_cpu[MAX_CPUS];
 int   g_ncpus;

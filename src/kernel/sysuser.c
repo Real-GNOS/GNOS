@@ -10,15 +10,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "syscall_impl.h"
-#include "syscall.h"
-#include "proc.h"
-#include "vfs.h"
-#include "tmpfs.h"
-#include "vmm.h"
-#include "panic.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/syscall_impl.h>
+#include <gnos/syscall.h>
+#include <gnos/proc.h>
+#include <gnos/vfs.h>
+#include <gnos/tmpfs.h>
+#include <gnos/vmm.h>
+#include <gnos/panic.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* umask(95): remembered and inherited, but never enforced -- we have no
  * permission checks to enforce it against.  Programs still expect the
