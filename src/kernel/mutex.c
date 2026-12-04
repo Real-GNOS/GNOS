@@ -19,9 +19,9 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-#include "mutex.h"
-#include "proc.h"
-#include "smp.h"
+#include <gnos/mutex.h>
+#include <gnos/proc.h>
+#include <gnos/smp.h>
 
 void mutex_init(mutex_t *m)
 {

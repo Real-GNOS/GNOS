@@ -14,10 +14,10 @@
  */
 #include <stdint.h>
 
-#include "quota.h"
-#include "vfs.h"
-#include "proc.h"
-#include "syscall.h"
+#include <gnos/quota.h>
+#include <gnos/vfs.h>
+#include <gnos/proc.h>
+#include <gnos/syscall.h>
 
 /* include/uapi/linux/quota.h */
 #define Q_SYNC         0x800001

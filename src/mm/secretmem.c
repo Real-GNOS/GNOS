@@ -21,8 +21,8 @@
  */
 #include <stdint.h>
 
-#include "secretmem.h"
-#include "vfs.h" /* errno values */
+#include <gnos/secretmem.h>
+#include <gnos/vfs.h> /* errno values */
 
 int64_t sys_memfd_secret(uint64_t flags)
 {

@@ -19,15 +19,16 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "vfs.h"
-#include "proc.h"
-#include "timer.h"
-#include "kstring.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/vfs.h>
+#include <gnos/proc.h>
+#include <gnos/timer.h>
+#include <gnos/kstring.h>
 
 vt_t g_vt[NR_VT];
-int  g_active; /* the terminal on screen */
+int  g_active     = 0; /* the terminal on screen */
+int  g_console_vt = 0; /* console=ttyN, 0-based; tty1 is the default */
 
 /* ---- which terminal is this call about? -------------------------------- */
 /*
@@ -37,6 +38,10 @@ int  g_active; /* the terminal on screen */
  * in the caller's PCB every time.  Falling back to the active terminal covers
  * the two cases with no caller to ask: the kernel itself, and a process that
  * has never claimed a controlling terminal.
+ *
+ * /dev/tty0 and /dev/console carry markers instead of a vt_t*: they have to
+ * be resolved at call time because the VT they name can change after open --
+ * tty0 always follows g_active, console follows the console= choice.
  */
 vt_t *vt_current(void)
 {
@@ -48,6 +53,10 @@ vt_t *vt_current(void)
 
 vt_t *vt_of_node(const vfs_node_t *n)
 {
+    if (n && n->priv == VT_PRIV_ACTIVE)
+        return &g_vt[g_active];
+    if (n && n->priv == VT_PRIV_CONSOLE)
+        return &g_vt[g_console_vt];
     if (n && n->priv)
         return (vt_t *)n->priv;
     return vt_current();

@@ -9,9 +9,9 @@
  */
 #include <stdint.h>
 
-#include "usb.h"
+#include <gnos/usb.h>
 
-#include "drm_vsnprintf.h" /* plogk */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 /* USB bus type */
 struct bus_type usb_bus_type = {.name = "usb", .dev_name = NULL};

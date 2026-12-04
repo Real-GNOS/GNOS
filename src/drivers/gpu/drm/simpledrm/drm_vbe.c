@@ -11,12 +11,12 @@
  */
 #include <stdint.h>
 
-#include "drm.h"
-#include "drm_mode.h"
-#include "drm_vbe.h"
-#include "debugcon.h"
-#include "io.h"
-#include "pci.h"
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#include <drm/drm_vbe.h>
+#include <gnos/debugcon.h>
+#include <gnos/io.h>
+#include <gnos/pci.h>
 
 int g_vbe; /* VBE_DISPI answered the ID probe */
 

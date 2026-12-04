@@ -6,8 +6,8 @@
  * owns cpu.max and its period rollover.  The charge hooks run with the
  * scheduler lock held by the caller.
  */
-#include "cgroup_internal.h"
-#include "timer.h"
+#include <gnos/cgroup_internal.h>
+#include <gnos/timer.h>
 
 /* ------------------------------------------------------------------ */
 /* cpu controller: accounting, quota, throttling (lock held by the    */

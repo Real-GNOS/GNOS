@@ -21,13 +21,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "kstring.h"
-#include "heap.h"
-#include "pmm.h"
-#include "buddy.h"
-#include "vmm.h"      /* user_ptr_ok */
-#include "timer.h"    /* timer_ticks */
-#include "drm_port.h" /* errno maps */
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
+#include <gnos/pmm.h>
+#include <gnos/buddy.h>
+#include <gnos/vmm.h>     /* user_ptr_ok */
+#include <gnos/timer.h>   /* timer_ticks */
+#include <drm/drm_port.h> /* errno maps */
 
 /* Higher-half direct-map base (defined in the kernel's memory setup). */
 extern uint64_t g_hhdm;

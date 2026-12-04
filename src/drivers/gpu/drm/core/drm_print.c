@@ -10,8 +10,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "drm_port.h" /* malloc -> kmalloc */
-#include "drm_print.h"
+#include <drm/drm_port.h> /* malloc -> kmalloc */
+#include <drm/drm_print.h>
 
 /*
  * The log printer: stick the prefix in front of the formatted text and hand

@@ -24,14 +24,14 @@
  * turns it into the state change we are waiting for.  Between retries the
  * 100 Hz timer does the same job from interrupt context.
  */
-#include "sock.h"
-#include "unix.h"
-#include "net.h"
-#include "tcp.h"
-#include "pmm.h"
-#include "proc.h"
-#include "vfs.h"
-#include "kstring.h"
+#include <gnos/sock.h>
+#include <gnos/unix.h>
+#include <gnos/net.h>
+#include <gnos/tcp.h>
+#include <gnos/pmm.h>
+#include <gnos/proc.h>
+#include <gnos/vfs.h>
+#include <gnos/kstring.h>
 
 #define SOCK_MAX   16
 #define DGRAM_RING 4096 /* one page per dgram/raw socket */

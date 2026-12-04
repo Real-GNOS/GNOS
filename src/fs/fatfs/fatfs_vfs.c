@@ -13,11 +13,11 @@
 #include <stdint.h>
 
 #include "ff.h"
-#include "fatfs_vfs.h"
-#include "vfs.h"
-#include "heap.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/fatfs_vfs.h>
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 #define FAT_MOUNT_PATH_MAX 256
 

@@ -15,8 +15,8 @@
  */
 #include <stdint.h>
 
-#include "cjkfont.h"
-#include "debugcon.h"
+#include <gnos/cjkfont.h>
+#include <gnos/debugcon.h>
 
 extern const uint8_t cjkfont_blob[];
 extern const uint8_t cjkfont_blob_end[];

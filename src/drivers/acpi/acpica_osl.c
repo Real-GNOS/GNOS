@@ -28,14 +28,14 @@
 #include "../../vendor/acpica/source/include/acpi.h"
 #include "acpiosxf.h"
 
-#include "acpi_drv.h" /* GNOS's table-half driver: acpi_rsdp_phys */
-#include "heap.h"
-#include "io.h"
-#include "kstring.h"
-#include "proc.h"
-#include "timer.h"
-#include "debugcon.h"
-#include "vmm.h"
+#include <gnos/acpi_drv.h> /* GNOS's table-half driver: acpi_rsdp_phys */
+#include <gnos/heap.h>
+#include <gnos/io.h>
+#include <gnos/kstring.h>
+#include <gnos/proc.h>
+#include <gnos/timer.h>
+#include <gnos/debugcon.h>
+#include <gnos/vmm.h>
 
 extern uint64_t g_hhdm; /* HHDM base: pmm.h exports it kernel-wide */
 

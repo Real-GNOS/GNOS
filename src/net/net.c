@@ -5,18 +5,18 @@
  * See net.h for the shape of this layer and for the note on which contexts
  * net_poll() runs in, which is the only genuinely subtle thing in the file.
  */
-#include "net.h"
-#include "tcp.h"  /* tcp_tick(); the transport layers fill the upcalls */
-#include "sock.h" /* sock_init() */
-#include "ipv6/ipv6.h"
-#include "nic.h"
-#include "vfs.h" /* errno numbers */
-#include "vmm.h" /* user_ptr_ok() */
-#include "kstring.h"
-#include "proc.h"
-#include "timer.h"
-#include "heap.h"
-#include "debugcon.h"
+#include <gnos/net.h>
+#include <gnos/tcp.h>  /* tcp_tick(); the transport layers fill the upcalls */
+#include <gnos/sock.h> /* sock_init() */
+#include <gnos/ipv6.h>
+#include <gnos/nic.h>
+#include <gnos/vfs.h> /* errno numbers */
+#include <gnos/vmm.h> /* user_ptr_ok() */
+#include <gnos/kstring.h>
+#include <gnos/proc.h>
+#include <gnos/timer.h>
+#include <gnos/heap.h>
+#include <gnos/debugcon.h>
 
 /* ---- interfaces -------------------------------------------------------- */
 static netif_t g_ifs[NET_IF_MAX];

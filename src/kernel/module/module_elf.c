@@ -7,8 +7,8 @@
  * constants and coding style: same on-disk checks and the same relocation
  * math, but no dependency on any external elf headers.
  */
-#include "module_elf.h"
-#include "vfs.h"
+#include <gnos/module_elf.h>
+#include <gnos/vfs.h>
 
 #define ELF64_EI_MAG0     0
 #define ELF64_EI_CLASS    4

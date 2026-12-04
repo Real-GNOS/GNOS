@@ -19,7 +19,7 @@
 #include <efiapi.h>
 #include <stdint.h>
 
-#include "bootinfo.h"
+#include <gnos/bootinfo.h>
 
 /* early trace via QEMU debugcon (port 0xE9), works even under UEFI */
 static void bout(uint8_t v)

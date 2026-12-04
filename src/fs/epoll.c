@@ -19,13 +19,13 @@
  */
 #include <stddef.h>
 #include <stdint.h>
-#include "vfs.h"
-#include "heap.h"
-#include "proc.h"
-#include "vmm.h"
-#include "kstring.h"
-#include "syscall.h"
-#include "debugcon.h"
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/proc.h>
+#include <gnos/vmm.h>
+#include <gnos/kstring.h>
+#include <gnos/syscall.h>
+#include <gnos/debugcon.h>
 
 #define EPOLLIN      0x00000001
 #define EPOLLOUT     0x00000004

@@ -8,15 +8,15 @@
  * the next codec is a line here (or a direct audiodev_register() call
  * from a late driver init), never a new block in kernel_main.
  */
-#include "audiodev.h"
+#include <gnos/audiodev.h>
 
-#include "ac97.h"
-#include "audio.h"
-#include "calsa.h"
-#include "debugcon.h"
-#include "hda.h"
-#include "kstring.h"
-#include "subsys.h"
+#include <gnos/ac97.h>
+#include <gnos/audio.h>
+#include <gnos/calsa.h>
+#include <gnos/debugcon.h>
+#include <gnos/hda.h>
+#include <gnos/kstring.h>
+#include <gnos/subsys.h>
 
 #include <stdint.h>
 

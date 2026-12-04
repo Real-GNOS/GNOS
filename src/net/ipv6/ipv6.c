@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * ipv6.c — IPv6 + ICMPv6 + NDP for GNOS. (GPLv2)
- *
  * fused into one module: address helpers, RFC 2460 header parse, pseudo-
  * header checksum, output through NDP or the multicast MAC map, input with
  * local-destination checks, the ICMPv6 echo/error paths, and the neighbor
@@ -10,14 +9,14 @@
  */
 #include <stdint.h>
 
-#include "heap.h"
-#include "kstring.h"
-#include "net.h"
-#include "ipv6.h"
-#include "timer.h"
-#include "vfs.h" /* errno names */
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/net.h>
+#include <gnos/ipv6.h>
+#include <gnos/timer.h>
+#include <gnos/vfs.h> /* errno names */
 
-#include "drm_vsnprintf.h" /* plogk */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 #define NDP_CACHE    8
 #define NDP_QUEUE    4 /* packets parked per cache entry */

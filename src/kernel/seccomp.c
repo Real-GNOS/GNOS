@@ -27,14 +27,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "seccomp.h"
-#include "proc.h"
-#include "vfs.h"
-#include "heap.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "signal.h"
-#include "syscall.h"
+#include <gnos/seccomp.h>
+#include <gnos/proc.h>
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/signal.h>
+#include <gnos/syscall.h>
 
 /* ------------------------------------------------------------------ */
 /* BPF interpreter                                                     */

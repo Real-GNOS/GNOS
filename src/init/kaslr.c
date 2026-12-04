@@ -26,8 +26,8 @@
  */
 
 #include <stdint.h>
-#include "kaslr.h"
-#include "debugcon.h"
+#include <gnos/kaslr.h>
+#include <gnos/debugcon.h>
 
 /* Set by kernel_entry; kaslr_landed overwrites it with the new base. */
 extern uint64_t g_kernel_virt;

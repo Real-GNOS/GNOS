@@ -19,15 +19,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_idr.h"
-#include "drm_mode.h"
-#include "drm_modeset_lock.h"
-#include "drm_print.h"
-#include "heap.h"
-#include "kstring.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_idr.h>
+#include <drm/drm_mode.h>
+#include <drm/drm_modeset_lock.h>
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 /* One per CRTC: the counter, the clocks and the outstanding events. */
 int drm_vblank_init(struct drm_device *dev, unsigned int num_crtcs)

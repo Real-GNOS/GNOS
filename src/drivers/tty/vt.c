@@ -17,21 +17,31 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "fbcon.h"
-#include "vfs.h"
-#include "chrdev.h"
-#include "proc.h"
-#include "vmm.h"
-#include "subsys.h"
-#include "debugcon.h"
-#include "kstring.h"
-#include "vcs.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/fbcon.h>
+#include <gnos/vfs.h>
+#include <gnos/chrdev.h>
+#include <gnos/proc.h>
+#include <gnos/vmm.h>
+#include <gnos/subsys.h>
+#include <gnos/debugcon.h>
+#include <gnos/kstring.h>
+#include <gnos/vcs.h>
 
 int tty_vt_active(void)
 {
     return g_active;
+}
+
+/* console=ttyN: let the kernel command line pick /dev/console's VT.  Linux
+ * itself makes tty0 (the active VT) the default; GNOS keeps tty1 so the boot
+ * messages the kernel already wrote there stay the console's own screen. */
+void tty_console_select(const char *opt)
+{
+    if (!opt || strncmp(opt, "tty", 3) != 0 || opt[3] < '1' || opt[3] > '0' + NR_VT || opt[4] != 0)
+        return; /* tty0, ttyS0, serial, ... : keep the default */
+    g_console_vt = opt[3] - '1';
 }
 
 /* ---- switching terminals ----------------------------------------------- */
@@ -193,13 +203,22 @@ void tty_init(void)
     };
     for (int i = 0; i < NR_VT; i++) {
         /* Every /dev char node goes through the chrdev registry; the node
-         * itself is created by chrdev_populate() after init. */
-        cdev_add_vfs("", vt_names[i], 0, 0, 1, 0620, 0, 5, (const vfs_ops_t *)tty_ops(), &g_vt[i]);
+         * itself is created by chrdev_populate() after init.  Linux gives
+         * /dev/ttyN major 4 and minor N, so stat() and mknod see real
+         * device numbers instead of (0,0). */
+        cdev_add_vfs("", vt_names[i], TTY_MAJOR, (uint32_t)i + 1, 1, 0620, 0, 5,
+                     (const vfs_ops_t *)tty_ops(), &g_vt[i]);
         subsys_set_state(subsys_register(vt_names[i], vt_names[i], SUBSYS_CLASS_TTY, 4, i + 1),
                          SUBSYS_STATE_LIVE);
     }
-    cdev_add_vfs("", "tty", 0, 0, 1, 0666, 0, 5, (const vfs_ops_t *)tty_ops(), NULL);
-    cdev_add_vfs("", "console", 0, 0, 1, 0600, 0, 0, (const vfs_ops_t *)tty_ops(), &g_vt[0]);
+    cdev_add_vfs("", "tty", TTY_CONSOLE_MAJOR, 0, 1, 0666, 0, 5, (const vfs_ops_t *)tty_ops(),
+                 NULL);
+    /* /dev/tty0 is Linux's alias for the foreground VT; marker resolution in
+     * vt_of_node() keeps it correct after every Ctrl-Alt-Fn switch. */
+    cdev_add_vfs("", "tty0", TTY_MAJOR, 0, 1, 0666, 0, 5, (const vfs_ops_t *)tty_ops(),
+                 VT_PRIV_ACTIVE);
+    cdev_add_vfs("", "console", TTY_CONSOLE_MAJOR, 1, 1, 0600, 0, 0, (const vfs_ops_t *)tty_ops(),
+                 VT_PRIV_CONSOLE);
     vcs_init(); /* /dev/vcs, /dev/vcsa: the active screen as a file */
     subsys_set_state(subsys_register("tty", "tty", SUBSYS_CLASS_TTY, 5, 0), SUBSYS_STATE_LIVE);
     subsys_set_state(subsys_register("console", "console", SUBSYS_CLASS_TTY, 5, 1),

@@ -2,10 +2,11 @@
 /*
  * drm_vfs.c - the per-file side of the GNOS DRM character devices. (GPLv2)
  *
- * GNOS has no per-open VFS callback: a /dev/dri node is shared by every
- * process that opens it.  The DRM core still needs one struct drm_file for
- * its handle table and event queue, so the bridge keeps a singleton file
- * (created lazily by drm_get_file()) and these callbacks forward into it.
+ * Each open of a /dev/dri node now has its own struct drm_file: the VFS
+ * copies the node into the open-file slot, drm_devtmpfs.c's open hook calls
+ * drm_open() on a fresh file, and its close hook runs drm_release().  These
+ * callbacks receive that per-open file as `private_data`, so handle tables
+ * and event queues are private to each descriptor (dup/fork share them).
  *
  * The one place the distinction matters is mmap: the offset handed out by
  * MAP_DUMB identifies the buffer, and the backing memory is physically
@@ -16,11 +17,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_devtmpfs.h"
-#include "drm_init.h"
-#include "pmm.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_devtmpfs.h>
+#include <drm/drm_init.h>
+#include <gnos/pmm.h>
+#include <gnos/vfs.h>
 
 extern int          drm_read(struct drm_file *file_priv, char *buf, size_t count, size_t *offset);
 extern unsigned int drm_poll(struct drm_file *file_priv, unsigned int events);

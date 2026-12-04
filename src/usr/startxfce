@@ -1,14 +1,15 @@
 #!/bin/sh
 # startxfce -- bring up the Xfce desktop on the labwc compositor. (GPLv2)
 #
-# Run after a console login (see /root/.profile).  Sets up everything the
-# desktop stack needs that GNOS does not provide for itself yet: no seatd,
-# no logind, no system bus, no machine-id, and libxkbcommon/libinput/fontconfig
-# all need pointing at the copies of their data this initrd carries.
+# Run by /sbin/desktop-session for desktop=labwc (and by hand after a console
+# login).  Sets up everything the desktop stack needs that GNOS does not
+# provide for itself yet: no seatd, no logind, no system bus, no machine-id,
+# and libxkbcommon/libinput/fontconfig all need pointing at the copies of
+# their data this initrd carries.
 #
 # Everything below runs in the login's environment; nothing here is inherited
-# from rc on purpose -- the desktop must come up exactly the same way whether
-# rc launched it or a user typed startxfce.
+# from the boot session on purpose -- the desktop must come up exactly the
+# same way whether desktop-session launched it or a user typed startxfce.
 
 echo STARTXFCE: preparing environment
 

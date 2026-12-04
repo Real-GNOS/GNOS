@@ -27,41 +27,41 @@
 
 #include <limine.h>
 
-#include "bootinfo.h"
-#include "fbcon.h"
-#include "console.h"
-#include "serial8250.h"
-#include "debugcon.h"
-#include "kaslr.h"
-#include "vfs.h"
-#include "swap.h"
-#include "cgroup.h"
-#include "panic.h"
-#include "gdt.h"
-#include "idt.h"
-#include "smp.h"
-#include "tty.h"
-#include "pmm.h"
-#include "vmm.h"
-#include "heap.h"
-#include "gfx.h"
-#include "fbdev.h"
-#include "input.h"
-#include "subsys.h"
-#include "sysfs.h"
-#include "device.h"
-#include "namespace.h"
-#include "pty.h"
-#include "audiodev.h"
-#include "klog.h"
-#include "cpuid.h"
-#include "pagecache.h"
-#include "slab.h"
-#include "buddy.h"
-#include "dcache.h"
-#include "module.h"
-#include "acpi_drv.h"
-#include "../../crypto/crypto.h"
+#include <gnos/bootinfo.h>
+#include <gnos/fbcon.h>
+#include <gnos/console.h>
+#include <gnos/serial8250.h>
+#include <gnos/debugcon.h>
+#include <gnos/kaslr.h>
+#include <gnos/vfs.h>
+#include <gnos/swap.h>
+#include <gnos/cgroup.h>
+#include <gnos/panic.h>
+#include <gnos/gdt.h>
+#include <gnos/idt.h>
+#include <gnos/smp.h>
+#include <gnos/tty.h>
+#include <gnos/pmm.h>
+#include <gnos/vmm.h>
+#include <gnos/heap.h>
+#include <gnos/gfx.h>
+#include <gnos/fbdev.h>
+#include <gnos/input.h>
+#include <gnos/subsys.h>
+#include <gnos/sysfs.h>
+#include <gnos/device.h>
+#include <gnos/namespace.h>
+#include <gnos/pty.h>
+#include <gnos/audiodev.h>
+#include <gnos/klog.h>
+#include <gnos/cpuid.h>
+#include <gnos/pagecache.h>
+#include <gnos/slab.h>
+#include <gnos/buddy.h>
+#include <gnos/dcache.h>
+#include <gnos/module.h>
+#include <gnos/acpi_drv.h>
+#include <gnos/crypto.h>
 /* ACPICA entry points: declared by hand because including the vendored
  * acpi.h here would drag the platform selection into a file compiled
  * without ACPICA_CFLAGS.  ACPI_STATUS is UINT32. */
@@ -79,21 +79,22 @@ static void kernel_heartbeat(void *arg);
 #define ACPI_SUCCESS(st)         ((st) == 0)
 #define ACPI_FULL_INITIALIZATION 0u
 typedef unsigned int ACPI_STATUS_K;
-#include "lapic.h"
-#include "proc.h"
-#include "timer.h"
-#include "syscall.h"
-#include "pci.h"
-#include "e1000.h"
-#include "rtl8139.h"
-#include "rtl8169.h"
-#include "nic.h"
-#include "net.h"
-#include "ata.h"
-#include "nvme.h"
-#include "drm.h"
-#include "drm_init.h"
-#include "drm_vsnprintf.h" /* plogk */
+#include <gnos/lapic.h>
+#include <gnos/proc.h>
+#include <gnos/timer.h>
+#include <gnos/syscall.h>
+#include <gnos/pci.h>
+#include <gnos/e1000.h>
+#include <gnos/rtl8139.h>
+#include <gnos/rtl8169.h>
+#include <gnos/virtio_net.h>
+#include <gnos/nic.h>
+#include <gnos/net.h>
+#include <gnos/ata.h>
+#include <gnos/nvme.h>
+#include <drm/drm.h>
+#include <drm/drm_init.h>
+#include <drm/drm_vsnprintf.h> /* plogk */
 /* chrdev.h pulls drm_devtmpfs.h, which redeclares the kobject structs this
  * file already has -- declare the two init hooks instead of including it. */
 void chrdev_init(void);
@@ -158,13 +159,13 @@ static int run_init_process(void)
     }
     return pid;
 }
-#include "drm_svga.h"
-#include "procfs.h"
-#include "xhci.h"
-#include "usb.h"
-#include "netlink/netlink.h"
-#include "gzip.h"
-#include "usb_hid.h"
+#include <drm/drm_svga.h>
+#include <gnos/procfs.h>
+#include <gnos/xhci.h>
+#include <gnos/usb.h>
+#include <gnos/netlink.h>
+#include <gnos/gzip.h>
+#include <gnos/usb_hid.h>
 
 extern volatile struct limine_framebuffer_request        framebuffer_request;
 extern volatile struct limine_module_request             module_request;
@@ -222,6 +223,7 @@ static void parse_boot_cmdline(void)
             g_init_path[sizeof(g_init_path) - 1] = 0;
         } else if (!strncmp(tok, "console=", 8)) {
             console_choose(tok + 8);
+            tty_console_select(tok + 8); /* console=ttyN picks /dev/console's VT */
         } else if (!strncmp(tok, "root=", 5)) {
             strncpy(g_root_dev, tok + 5, sizeof(g_root_dev) - 1);
             g_root_dev[sizeof(g_root_dev) - 1] = 0;
@@ -501,7 +503,9 @@ void kernel_main(void)
      * lookup later on instead of a line of boot text nobody kept.  e1000 is
      * QEMU's default card and rtl8139 is the other classic; whichever binds
      * first owns the nic_* slot the IP stack talks to (see drivers/net/nic.h). */
-    int nic_ok = e1000_init();
+    int nic_ok = virtio_net_init();
+    if (!nic_ok)
+        nic_ok = e1000_init();
     if (!nic_ok)
         nic_ok = rtl8169_init();
     if (!nic_ok)
@@ -602,6 +606,10 @@ void kernel_main(void)
      * DRM) joins the same registry below; chrdev_populate() publishes the
      * whole set once the last driver has registered. */
     chrdev_init();
+
+    /* CPUID joins the same registry: one /dev/cpu/N/cpuid node per online
+     * CPU, published with the rest by chrdev_populate() below. */
+    cpuid_init();
 
     /* The evdev driver registers /dev/input/event0 (keyboard) and event1
      * (mouse) over the same i8042 ports tty_init just enabled.  The nodes

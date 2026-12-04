@@ -15,11 +15,11 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "vfs.h"
-#include "proc.h"
-#include "vmm.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/vfs.h>
+#include <gnos/proc.h>
+#include <gnos/vmm.h>
 
 /* ---- the VFS glue ------------------------------------------------------ */
 static int32_t tty_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)

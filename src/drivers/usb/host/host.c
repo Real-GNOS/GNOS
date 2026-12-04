@@ -11,15 +11,15 @@
  */
 #include <stdint.h>
 
-#include "heap.h"
-#include "smp.h"
-#include "vfs.h"
-#include "xhci.h"
+#include <gnos/heap.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
+#include <gnos/xhci.h>
 
-#include "host.h"
-#include "usb.h"
+#include <gnos/host.h>
+#include <gnos/usb.h>
 
-#include "drm_vsnprintf.h" /* plogk */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 usb_host_t       *usb_host_list;
 static spinlock_t usb_host_lock;

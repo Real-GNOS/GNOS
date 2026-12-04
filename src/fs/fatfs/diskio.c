@@ -15,9 +15,9 @@
 
 #include "ff.h"
 #include "diskio.h"
-#include "vfs.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/vfs.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 #define FAT_SECTOR_SIZE 512
 

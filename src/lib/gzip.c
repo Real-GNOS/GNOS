@@ -16,13 +16,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "gzip.h"
-#include "heap.h"
-#include "kstring.h"
-#include "pmm.h"
-#include "vfs.h" /* errno names */
+#include <gnos/gzip.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/pmm.h>
+#include <gnos/vfs.h> /* errno names */
 
-#include "drm_vsnprintf.h" /* plogk */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 #define DEFLATE_MAX_BITS    15
 #define DEFLATE_MAX_SYMBOLS 288

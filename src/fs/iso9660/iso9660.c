@@ -16,11 +16,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "iso9660.h"
-#include "heap.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "vfs.h"
+#include <gnos/iso9660.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/vfs.h>
 
 #define ISO_SECTOR 2048
 #define ISO_VD_LBA 16

@@ -114,6 +114,7 @@ fetch 并配置；`make clean` **刻意不清除它们**，避免毁掉手工工
 ```bash
 make all        # 构建内核、用户程序、initrd 与 gnos.iso
 make run        # QEMU（BIOS 引导，GTK 窗口）
+make KCMD="desktop=weston" run   # 用 Weston 桌面启动（默认 Xfce on Xorg）
 make run-uefi   # QEMU（OVMF/UEFI 引导）
 make guistart   # 演示模式：真实音频后端 + debugcon 落盘 + 不无限重启
 make test       # 无头自检：跑 20s QEMU，断言测试随开机执行，打印 debugcon 日志
@@ -130,8 +131,9 @@ QEMU 配置：512 MiB 内存、e1000 网卡（user 网络）、音频设备（HD
   ld-musl 动态链接，`dynhello` 佐证）；每进程独立页表，地址永不冲突。
 - 根文件系统默认是内存盘（ext2，256 MiB）；`installer` 可将系统安装到真实块设备
   （ata 磁盘引导）。
-- 图形：fbcon/fbdev 之外已有 DRM 驱动与 Wayland 桌面栈（`startxfce` 拉起 labwc
-  合成器 + Xfce），`/dev/fb0` 仍为最后写入者胜。
+- 图形：fbcon/fbdev 之外已有 DRM 驱动与两套桌面：默认 Xorg + Xfce4；内核命令行
+  `desktop=weston` 选择 Weston（Wayland），`desktop=labwc` 选择 labwc + Xfce。
+  `/dev/fb0` 仍为最后写入者胜。
 - 219 个系统调用已覆盖 musl（含 pthread）/Bash/coreutils/BusyBox 的实际使用路径，
   但不是完整的 Linux 面（如部分网络 syscall 深度等）。
 - 教学定位：无完整安全边界、无多用户隔离。

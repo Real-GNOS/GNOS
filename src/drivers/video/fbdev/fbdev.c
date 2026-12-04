@@ -17,19 +17,19 @@
  * so a field dropped here is not a missing feature, it is silent corruption.
  * The self-test asserts the two sizes for exactly that reason.
  */
-#include "fbdev.h"
+#include <gnos/fbdev.h>
 
 #include <stdint.h>
 
-#include "bootinfo.h"
-#include "chrdev.h"
-#include "debugcon.h"
-#include "fbcon.h"
-#include "gfx.h"
-#include "kstring.h"
-#include "subsys.h"
-#include "vfs.h"
-#include "vmm.h"
+#include <gnos/bootinfo.h>
+#include <gnos/chrdev.h>
+#include <gnos/debugcon.h>
+#include <gnos/fbcon.h>
+#include <gnos/gfx.h>
+#include <gnos/kstring.h>
+#include <gnos/subsys.h>
+#include <gnos/vfs.h>
+#include <gnos/vmm.h>
 
 /* The higher-half direct map: framebuffer MMIO is reachable at phys+g_hhdm,
  * and we have to undo that to hand a *physical* span back to mmap(). */

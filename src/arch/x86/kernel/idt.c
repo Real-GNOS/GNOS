@@ -10,17 +10,17 @@
  */
 #include <stdint.h>
 
-#include "idt.h"
-#include "gdt.h"
-#include "panic.h"
-#include "proc.h"
-#include "vmm.h"
-#include "sysnum.h" /* PROT_READ/WRITE/EXEC */
-#include "pmm.h"
-#include "debugcon.h"
-#include "smp.h"
-#include "lapic.h"
-#include "cgroup.h"
+#include <gnos/idt.h>
+#include <gnos/gdt.h>
+#include <gnos/panic.h>
+#include <gnos/proc.h>
+#include <gnos/vmm.h>
+#include <gnos/sysnum.h> /* PROT_READ/WRITE/EXEC */
+#include <gnos/pmm.h>
+#include <gnos/debugcon.h>
+#include <gnos/smp.h>
+#include <gnos/lapic.h>
+#include <gnos/cgroup.h>
 
 /* Forward declarations for functions defined in vmm.c and lapic.c but not
  * exported through headers yet. */

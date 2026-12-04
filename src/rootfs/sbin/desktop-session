@@ -1,0 +1,66 @@
+#!/bin/sh
+# desktop-session -- pick and run the boot desktop. (GPLv2)
+#
+# /etc/inittab respawns this, so a crashed session comes back the way a
+# display manager would.  The kernel command line chooses the session:
+#
+#   desktop=xfce     Xfce on Xorg :0 (default)
+#   desktop=weston   Weston on DRM (Wayland)
+#   desktop=labwc    Xfce on the labwc compositor
+#
+# /etc/gnos/desktop supplies the same value when the command line has none.
+# The last desktop= token wins, which matches how Linux handles repeated
+# command-line options.
+
+desktop=
+
+if [ -r /proc/cmdline ]; then
+    for arg in $(cat /proc/cmdline); do
+        case "$arg" in
+            desktop=*) desktop=${arg#desktop=} ;;
+        esac
+    done
+fi
+
+# Disk installs may carry the command line in /cmdline instead of /proc.
+if [ -z "$desktop" ] && [ -r /cmdline ]; then
+    for arg in $(cat /cmdline); do
+        case "$arg" in
+            desktop=*) desktop=${arg#desktop=} ;;
+        esac
+    done
+fi
+
+if [ -z "$desktop" ] && [ -r /etc/gnos/desktop ]; then
+    while read -r line; do
+        case "$line" in
+            ''|'#'*) continue ;;
+        esac
+        desktop=$line
+        break
+    done < /etc/gnos/desktop
+fi
+
+case "$desktop" in
+    weston)
+        if [ -x /sbin/weston-desktop ] && [ -x /usr/bin/weston ]; then
+            exec /sbin/weston-desktop
+        fi
+        echo "desktop-session: weston is not installed; using xfce" >&2
+        exec /sbin/xfce-desktop
+        ;;
+    labwc|wayland)
+        if [ -x /usr/bin/startxfce ] && [ -x /usr/bin/labwc ]; then
+            exec /usr/bin/startxfce
+        fi
+        echo "desktop-session: labwc is not installed; using xfce" >&2
+        exec /sbin/xfce-desktop
+        ;;
+    ''|xfce|xorg)
+        exec /sbin/xfce-desktop
+        ;;
+    *)
+        echo "desktop-session: unknown desktop '$desktop'; using xfce" >&2
+        exec /sbin/xfce-desktop
+        ;;
+esac

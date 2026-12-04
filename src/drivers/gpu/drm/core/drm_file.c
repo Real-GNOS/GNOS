@@ -22,15 +22,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_hashtab.h"
-#include "drm_port.h" /* copy_to_user wrapper */
-#include "drm_print.h"
-#include "heap.h"
-#include "intrusive_list.h"
-#include "kstring.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_hashtab.h>
+#include <drm/drm_port.h> /* copy_to_user wrapper */
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/intrusive_list.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 /* What poll(2) asks for and what we answer with. */
 #define DRM_POLLIN     0x0001

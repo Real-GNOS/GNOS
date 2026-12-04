@@ -37,15 +37,15 @@
  */
 #include <stdint.h>
 
-#include "ahci.h"
-#include "satapi.h"
-#include "pci.h"
-#include "pmm.h"
-#include "timer.h"
-#include "vfs.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "io.h"
+#include <gnos/ahci.h>
+#include <gnos/satapi.h>
+#include <gnos/pci.h>
+#include <gnos/pmm.h>
+#include <gnos/timer.h>
+#include <gnos/vfs.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/io.h>
 
 /* Bounce buffer per port: 8 frames, one DMA command per 64 sectors. */
 #define SATA_DMA_BUF_PAGES   8

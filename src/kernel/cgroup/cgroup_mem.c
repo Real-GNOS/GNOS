@@ -6,7 +6,7 @@
  * BKL held.  memory.max is enforced at charge time by walking the ancestor
  * chain before any counter is modified.
  */
-#include "cgroup_internal.h"
+#include <gnos/cgroup_internal.h>
 
 /* ------------------------------------------------------------------ */
 /* memory controller: hierarchical charge / discharge with enforcement */

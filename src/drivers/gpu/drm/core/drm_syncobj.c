@@ -18,21 +18,21 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm.h"
-#include "drm_device.h"
-#include "drm_idr.h"
-#include "drm_print.h"
-#include "heap.h"
-#include "kstring.h"
-#include "smp.h"
-#include "syscall.h"
-#include "vfs.h"
-#include "anonfd.h"
+#include <drm/drm.h>
+#include <drm/drm_device.h>
+#include <drm/drm_idr.h>
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/syscall.h>
+#include <gnos/vfs.h>
+#include <gnos/anonfd.h>
 
 struct drm_syncobj {
-    uint32_t  handle;   /* local file handle (informational) */
-    uint64_t  point;    /* timeline point reached; always "signalled" */
-    uint32_t  refcount;
+    uint32_t handle; /* local file handle (informational) */
+    uint64_t point;  /* timeline point reached; always "signalled" */
+    uint32_t refcount;
 };
 
 /* A sync_file file descriptor we hand out on export.  It represents an
@@ -129,9 +129,9 @@ static void drm_syncobj_unref_locked(struct drm_file *file, uint32_t handle)
 int drm_syncobj_create_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_create *args = (struct drm_syncobj_create *)data;
-    struct drm_syncobj       *so;
-    uint32_t                 handle;
-    int                      ret;
+    struct drm_syncobj        *so;
+    uint32_t                   handle;
+    int                        ret;
 
     (void)dev;
 
@@ -217,7 +217,7 @@ static int drm_syncobj_array_lookup(struct drm_file *file, const uint64_t uhandl
  */
 int drm_syncobj_reset_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    struct drm_syncobj_reset  *args = (struct drm_syncobj_reset *)data;
+    struct drm_syncobj_reset *args = (struct drm_syncobj_reset *)data;
     struct drm_syncobj      **so;
     int                       ret;
 
@@ -248,7 +248,7 @@ int drm_syncobj_reset_ioctl(struct drm_device *dev, void *data, struct drm_file 
  */
 int drm_syncobj_signal_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
-    struct drm_syncobj_signal  *args = (struct drm_syncobj_signal *)data;
+    struct drm_syncobj_signal *args = (struct drm_syncobj_signal *)data;
     struct drm_syncobj       **so;
     int                        ret;
 
@@ -279,8 +279,8 @@ int drm_syncobj_signal_ioctl(struct drm_device *dev, void *data, struct drm_file
 int drm_syncobj_wait_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_wait *args = (struct drm_syncobj_wait *)data;
-    struct drm_syncobj    **so;
-    int                    ret;
+    struct drm_syncobj     **so;
+    int                      ret;
 
     (void)dev;
     if (file_priv == NULL || args == NULL || args->count_handles == 0 || args->handles == 0) {
@@ -310,10 +310,10 @@ int drm_syncobj_wait_ioctl(struct drm_device *dev, void *data, struct drm_file *
 int drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_timeline_wait *args = (struct drm_syncobj_timeline_wait *)data;
-    struct drm_syncobj             **so;
-    uint64_t                        points[256];
-    int                             ret;
-    uint32_t                        n;
+    struct drm_syncobj              **so;
+    uint64_t                          points[256];
+    int                               ret;
+    uint32_t                          n;
 
     (void)dev;
     if (file_priv == NULL || args == NULL || args->count_handles == 0 || args->handles == 0) {
@@ -346,13 +346,14 @@ int drm_syncobj_timeline_wait_ioctl(struct drm_device *dev, void *data, struct d
 /*
  * DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL: advance the named timeline points.
  */
-int drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+int drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data,
+                                      struct drm_file *file_priv)
 {
     struct drm_syncobj_timeline_signal *args = (struct drm_syncobj_timeline_signal *)data;
-    struct drm_syncobj              **so;
-    uint64_t                         points[256];
-    int                              ret;
-    uint32_t                         n;
+    struct drm_syncobj                **so;
+    uint64_t                            points[256];
+    int                                 ret;
+    uint32_t                            n;
 
     (void)dev;
     if (file_priv == NULL || args == NULL || args->count_handles == 0 || args->handles == 0) {
@@ -389,10 +390,10 @@ int drm_syncobj_timeline_signal_ioctl(struct drm_device *dev, void *data, struct
 int drm_syncobj_query_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_query *args = (struct drm_syncobj_query *)data;
-    struct drm_syncobj     **so;
-    uint64_t                 out[256];
-    int                      ret;
-    uint32_t                 n;
+    struct drm_syncobj      **so;
+    uint64_t                  out[256];
+    int                       ret;
+    uint32_t                  n;
 
     (void)dev;
     if (file_priv == NULL || args == NULL || args->count_handles == 0 || args->handles == 0) {
@@ -430,8 +431,8 @@ int drm_syncobj_query_ioctl(struct drm_device *dev, void *data, struct drm_file 
 int drm_syncobj_handle_to_fd_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_handle_to_fd *args = (struct drm_syncobj_handle_to_fd *)data;
-    struct drm_syncobj             *so;
-    int                            fd;
+    struct drm_syncobj              *so;
+    int                              fd;
 
     (void)dev;
     if (file_priv == NULL || args == NULL) {
@@ -456,9 +457,9 @@ int drm_syncobj_handle_to_fd_ioctl(struct drm_device *dev, void *data, struct dr
 int drm_syncobj_fd_to_handle_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_fd_to_handle *args = (struct drm_syncobj_fd_to_handle *)data;
-    struct drm_syncobj             *so;
-    uint32_t                        handle;
-    int                             ret;
+    struct drm_syncobj              *so;
+    uint32_t                         handle;
+    int                              ret;
 
     (void)dev;
     if (file_priv == NULL || args == NULL || args->fd < 0) {
@@ -489,11 +490,12 @@ int drm_syncobj_fd_to_handle_ioctl(struct drm_device *dev, void *data, struct dr
  * DRM_IOCTL_SYNCOBJ_EXPORT_SYNC_FILE: export the syncobj's fence as a
  * sync_file fd.
  */
-int drm_syncobj_export_sync_file_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+int drm_syncobj_export_sync_file_ioctl(struct drm_device *dev, void *data,
+                                       struct drm_file *file_priv)
 {
     struct drm_syncobj_export_sync_file *args = (struct drm_syncobj_export_sync_file *)data;
-    struct drm_syncobj                *so;
-    int                               fd;
+    struct drm_syncobj                  *so;
+    int                                  fd;
 
     (void)dev;
     if (file_priv == NULL || args == NULL) {
@@ -516,10 +518,11 @@ int drm_syncobj_export_sync_file_ioctl(struct drm_device *dev, void *data, struc
  * DRM_IOCTL_SYNCOBJ_IMPORT_SYNC_FILE: import a sync_file fd into the
  * syncobj, signalling it.
  */
-int drm_syncobj_import_sync_file_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
+int drm_syncobj_import_sync_file_ioctl(struct drm_device *dev, void *data,
+                                       struct drm_file *file_priv)
 {
     struct drm_syncobj_import_sync_file *args = (struct drm_syncobj_import_sync_file *)data;
-    struct drm_syncobj                *so;
+    struct drm_syncobj                  *so;
 
     (void)dev;
     if (file_priv == NULL || args == NULL || args->fd < 0) {
@@ -541,7 +544,7 @@ int drm_syncobj_import_sync_file_ioctl(struct drm_device *dev, void *data, struc
 int drm_syncobj_transfer_ioctl(struct drm_device *dev, void *data, struct drm_file *file_priv)
 {
     struct drm_syncobj_transfer *args = (struct drm_syncobj_transfer *)data;
-    struct drm_syncobj         *src, *dst;
+    struct drm_syncobj          *src, *dst;
 
     (void)dev;
     if (file_priv == NULL || args == NULL) {

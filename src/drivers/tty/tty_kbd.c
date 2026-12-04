@@ -22,11 +22,11 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "input.h"
-#include "idt.h"
-#include "debugcon.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/input.h>
+#include <gnos/idt.h>
+#include <gnos/debugcon.h>
 
 #define KBD_DATA   0x60
 #define KBD_STATUS 0x64

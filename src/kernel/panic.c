@@ -11,11 +11,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "panic.h"
-#include "proc.h"
-#include "smp.h"
-#include "debugcon.h"
-#include "fbcon.h"
+#include <gnos/panic.h>
+#include <gnos/proc.h>
+#include <gnos/smp.h>
+#include <gnos/debugcon.h>
+#include <gnos/fbcon.h>
 
 /* Names for the CPU exception vectors we route through panic(). */
 static const char *exc_name(uint64_t v)

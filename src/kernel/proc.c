@@ -16,25 +16,26 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "proc.h"
-#include "namespace.h"
-#include "cgroup.h"
-#include "sysvipc.h"
-#include "syscall.h" /* posix_timers_sweep */
-#include "seccomp.h"
-#include "signal.h"
-#include "ptrace.h"
-#include "vmm.h"
-#include "pmm.h"
-#include "vfs.h"
-#include "loader.h"
-#include "gdt.h"
-#include "timer.h"
-#include "panic.h"
-#include "heap.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "smp.h"
+#include <gnos/proc.h>
+#include <gnos/capabilities.h>
+#include <gnos/namespace.h>
+#include <gnos/cgroup.h>
+#include <gnos/sysvipc.h>
+#include <gnos/syscall.h> /* posix_timers_sweep */
+#include <gnos/seccomp.h>
+#include <gnos/signal.h>
+#include <gnos/ptrace.h>
+#include <gnos/vmm.h>
+#include <gnos/pmm.h>
+#include <gnos/vfs.h>
+#include <gnos/loader.h>
+#include <gnos/gdt.h>
+#include <gnos/timer.h>
+#include <gnos/panic.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/smp.h>
 
 /* switch.asm */
 extern void switch_context(uint64_t *save_rsp, uint64_t load_rsp);
@@ -409,7 +410,8 @@ static proc_t *proc_alloc(void)
          * parent immediately -- so the default only ever applies to init. */
         p->uid = p->euid = p->suid = 0;
         p->gid = p->egid = p->sgid = 0;
-        p->ngroups                 = 0;
+        p->cap_effective = p->cap_permitted = p->cap_inheritable = CAP_FULL;
+        p->ngroups                                               = 0;
         /* Hand the new process the one clean FPU/SSE state captured at boot,
          * so it starts with the default MXCSR and zeroed XMM registers. */
         memcpy(p->fpu, g_fpu_init, sizeof(p->fpu));
@@ -1034,9 +1036,10 @@ static void kthreadd_main(void *arg)
         p->as      = vmm_kernel_as();
         p->fs_base = 0;
         p->uid = p->euid = p->suid = 0;
-        p->ppid                    = g_kthreadd->pid;
-        p->pgid                    = p->pid;
-        p->sid                     = g_kthreadd->sid;
+        p->cap_effective = p->cap_permitted = p->cap_inheritable = CAP_FULL;
+        p->ppid                                                  = g_kthreadd->pid;
+        p->pgid                                                  = p->pid;
+        p->sid                                                   = g_kthreadd->sid;
 
         /* Fabricate a switch_context frame: six callee-saved registers and
          * a return address of kthread_trampoline. */
@@ -1077,9 +1080,10 @@ int proc_spawn_kthreadd(void)
     p->as      = vmm_kernel_as();
     p->fs_base = 0;
     p->uid = p->euid = p->suid = 0;
-    p->ppid                    = 0;
-    p->pgid                    = p->pid;
-    p->sid                     = p->pid;
+    p->cap_effective = p->cap_permitted = p->cap_inheritable = CAP_FULL;
+    p->ppid                                                  = 0;
+    p->pgid                                                  = p->pid;
+    p->sid                                                   = p->pid;
     strncpy(p->name, "kthreadd", sizeof(p->name) - 1);
 
     /* Fabricate a switch_context frame pointing at kthreadd_main(NULL). */
@@ -1149,9 +1153,10 @@ int proc_spawn_swapper(void)
     p->as      = vmm_kernel_as();
     p->fs_base = 0;
     p->uid = p->euid = p->suid = 0;
-    p->ppid                    = 0;
-    p->pgid                    = p->pid;
-    p->sid                     = p->pid;
+    p->cap_effective = p->cap_permitted = p->cap_inheritable = CAP_FULL;
+    p->ppid                                                  = 0;
+    p->pgid                                                  = p->pid;
+    p->sid                                                   = p->pid;
     strncpy(p->name, "swapper/0", sizeof(p->name) - 1);
 
     /* The pid-0 reservation runs only when nothing else is runnable, so it
@@ -1249,16 +1254,21 @@ proc_t *kthread_create(const char *name, void (*entry)(void *), void *arg)
  */
 static void inherit_creds(proc_t *child, const proc_t *parent)
 {
-    child->uid     = parent->uid;
-    child->euid    = parent->euid;
-    child->suid    = parent->suid;
-    child->gid     = parent->gid;
-    child->egid    = parent->egid;
-    child->sgid    = parent->sgid;
-    child->ngroups = parent->ngroups;
+    child->uid             = parent->uid;
+    child->euid            = parent->euid;
+    child->suid            = parent->suid;
+    child->gid             = parent->gid;
+    child->egid            = parent->egid;
+    child->sgid            = parent->sgid;
+    child->cap_effective   = parent->cap_effective;
+    child->cap_permitted   = parent->cap_permitted;
+    child->cap_inheritable = parent->cap_inheritable;
+    child->ngroups         = parent->ngroups;
     for (uint32_t i = 0; i < parent->ngroups; i++)
         child->groups[i] = parent->groups[i];
-    child->ctty    = parent->ctty;
+    child->ctty = parent->ctty;
+    strncpy(child->chroot, parent->chroot, GNUOS_PATH_MAX - 1);
+    child->chroot[GNUOS_PATH_MAX - 1] = 0;
     child->nsproxy = nsproxy_get(parent->nsproxy ? parent->nsproxy : &init_nsproxy);
 }
 
@@ -1285,9 +1295,10 @@ int proc_permitted(uint32_t mode, uint32_t uid, uint32_t gid, int want, int is_d
     if (!want)
         return 1;
 
-    if (p->euid == 0) {
+    cap_set_t caps = {p->cap_effective, p->cap_permitted, p->cap_inheritable};
+    if (cap_have(&caps, CAP_DAC_OVERRIDE)) {
         /*
-         * Root ignores the permission bits -- except that "executable" is
+         * Privileged bypass (root owns this cap) -- except that "executable" is
          * not a privilege, it is a property of the file.  Linux refuses even
          * root an execve of a file with no x bit anywhere, and so do we: it
          * is what stops a stray `./notes.txt` reaching the ELF loader.  A
@@ -1819,6 +1830,10 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
             p->egid = f_gid;
             p->sgid = f_gid;
         }
+        /* Linux keeps the filesystem ids in step with the effective ids on
+         * exec; a setuid binary must not inherit the caller's fsuid. */
+        p->fsuid = p->euid;
+        p->fsgid = p->egid;
     }
 
     /* /proc/self/exe: apk.static re-execs itself through it, so the path

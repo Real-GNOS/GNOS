@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * mem.c — memory character devices.  (GPL-2.0)
+ * mem.c — memory character devices.  (GPLv2)
  *then made honest:
  *   - /dev/mem (1:1) is a real physical-memory device over the high-half
  *     direct mapping, bounded by the frame count pmm saw at boot;
@@ -11,12 +11,12 @@
  *     reader from a starved pool must behave.
  */
 
-#include "chrdev.h"
-#include "smp.h"
-#include "subsys.h"
-#include "vfs.h"           /* E_* */
-#include "pmm.h"           /* pmm_virt, pmm_total_frames */
-#include "drm_vsnprintf.h" /* plogk */
+#include <gnos/chrdev.h>
+#include <gnos/smp.h>
+#include <gnos/subsys.h>
+#include <gnos/vfs.h>          /* E_* */
+#include <gnos/pmm.h>          /* pmm_virt, pmm_total_frames */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 #define MEM_MAJOR 1
 

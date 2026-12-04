@@ -12,12 +12,12 @@
  */
 #include <stdint.h>
 
-#include "tty.h"
-#include "tty_internal.h"
-#include "fbcon.h"
-#include "debugcon.h"
-#include "vfs.h"
-#include "proc.h"
+#include <gnos/tty.h>
+#include <gnos/tty_internal.h>
+#include <gnos/fbcon.h>
+#include <gnos/debugcon.h>
+#include <gnos/vfs.h>
+#include <gnos/proc.h>
 
 /* ---- raw output -------------------------------------------------------- */
 /*

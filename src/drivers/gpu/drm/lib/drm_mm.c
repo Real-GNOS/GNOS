@@ -15,11 +15,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_mm.h"
-#include "heap.h"
-#include "rbtree.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm_mm.h>
+#include <gnos/heap.h>
+#include <gnos/rbtree.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 /* One byte past the end of @node. */
 static inline uint64_t mm_node_end(const struct drm_mm_node *node)

@@ -8,9 +8,6 @@ if [ -r "$HOME/.bashrc" ]; then
     . "$HOME/.bashrc"
 fi
 
-# After a console login, bring up the desktop.  /usr/rc normally starts the
-# whole session at boot (its X section runs /sbin/start-xfce); this is the
-# fallback for a boot where Xorg is up but the session never came up.
-if [ -x /sbin/start-xfce ] && [ ! -f /tmp/run/session-bus ]; then
-    DISPLAY=:0 /sbin/start-xfce
-fi
+# The desktop is started at boot by /etc/inittab (/sbin/desktop-session), so
+# a console login must not start a second session.  To bring one up by hand,
+# run /sbin/desktop-session (or /sbin/start-weston for a Weston session).

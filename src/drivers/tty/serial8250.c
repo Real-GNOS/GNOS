@@ -10,7 +10,7 @@
  * calls silently no-op instead of hanging on a THRE bit that never clears.
  */
 #include <stdint.h>
-#include "serial8250.h"
+#include <gnos/serial8250.h>
 
 #define COM1 0x3F8
 

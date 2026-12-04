@@ -16,12 +16,12 @@
 #include <stdint.h>
 #include <stdarg.h>
 
-#include "klog.h"
-#include "kstring.h"
-#include "sysnum.h"
-#include "vmm.h"
-#include "vfs.h"
-#include "heap.h"
+#include <gnos/klog.h>
+#include <gnos/kstring.h>
+#include <gnos/sysnum.h>
+#include <gnos/vmm.h>
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
 
 #define KLOG_SIZE (256 * 1024) /* power of two */
 

@@ -12,11 +12,11 @@
  */
 #include <stdint.h>
 
-#include "drm_vsnprintf.h"
-#include "heap.h"
-#include "kobject.h"
-#include "kstring.h"
-#include "vfs.h"
+#include <drm/drm_vsnprintf.h>
+#include <gnos/heap.h>
+#include <gnos/kobject.h>
+#include <gnos/kstring.h>
+#include <gnos/vfs.h>
 
 /* Default release function for dynamically-allocated kobjects */
 static void dynamic_kobj_release(struct kobject *kobj)

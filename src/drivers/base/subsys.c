@@ -9,9 +9,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "subsys.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/subsys.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 static subsys_t g_tab[SUBSYS_MAX];
 static int      g_n;

@@ -8,13 +8,13 @@
  * and the i8042 controller in one 640-line file; the split follows
  * Uinxed's evdev/ transport-neutral layout.
  */
-#include "evdev.h"
-#include "input.h"
-#include "input_event.h"
-#include "proc.h"
-#include "timer.h"
-#include "kstring.h"
-#include "chrdev.h"
+#include <gnos/evdev.h>
+#include <gnos/input.h>
+#include <gnos/input_event.h>
+#include <gnos/proc.h>
+#include <gnos/timer.h>
+#include <gnos/kstring.h>
+#include <gnos/chrdev.h>
 
 static const vfs_ops_t g_evdev_ops;
 
@@ -156,9 +156,9 @@ static int32_t evdev_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 static int32_t evdev_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
 {
     (void)off;
-    evdev_dev_t        *d = (evdev_dev_t *)n->priv;
+    evdev_dev_t         *d = (evdev_dev_t *)n->priv;
     const input_event_t *evs;
-    uint32_t            count;
+    uint32_t             count;
 
     if (d == NULL || len == 0 || len % sizeof(input_event_t) != 0)
         return -E_INVAL;

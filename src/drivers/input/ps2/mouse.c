@@ -6,8 +6,8 @@
  * first byte always has bit 3 set, which is also the resync point when a
  * stray command ACK (0xFA) lands in the stream after init.
  */
-#include "ps2_mouse.h"
-#include "input_event.h"
+#include <gnos/ps2_mouse.h>
+#include <gnos/input_event.h>
 
 void ps2_mouse_fill_caps(evdev_dev_t *d)
 {

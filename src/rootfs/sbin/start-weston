@@ -1,0 +1,72 @@
+#!/bin/sh
+# start-weston -- bring up a Weston session. (GPLv2)
+#
+# Usage:
+#   /sbin/start-weston [drm|x11|headless]
+#
+# With no argument the backend follows the environment: an X display means
+# a nested x11 session, otherwise Weston takes the DRM device directly.
+# /etc/inittab's desktop=weston path calls this with "drm" explicitly.
+#
+# GNOS has no seatd and no logind, so libseat's noop backend is what lets
+# the DRM backend open /dev/dri/card0.  The kernel serves legacy KMS only,
+# and wlroots on this stack pins WLR_DRM_NO_ATOMIC for the same reason, so
+# WESTON_DISABLE_ATOMIC keeps Weston on its legacy modeset path too.
+
+backend=${1:-${WESTON_BACKEND:-}}
+if [ -z "$backend" ]; then
+    if [ -n "${DISPLAY:-}" ]; then
+        backend=x11
+    else
+        backend=drm
+    fi
+fi
+
+case "$backend" in
+    drm|x11|headless) ;;
+    *)
+        echo "start-weston: unknown backend '$backend' (want drm, x11 or headless)" >&2
+        exit 2
+        ;;
+esac
+
+export HOME=${HOME:-/root}
+export PATH=/usr/bin:/bin:/sbin:/usr/sbin
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/run}
+export XKB_CONFIG_ROOT=${XKB_CONFIG_ROOT:-/usr/share/X11/xkb}
+export FONTCONFIG_FILE=${FONTCONFIG_FILE:-/etc/fonts/fonts.conf}
+export LIBSEAT_BACKEND=${LIBSEAT_BACKEND:-noop}
+export WESTON_DISABLE_ATOMIC=${WESTON_DISABLE_ATOMIC:-1}
+
+mkdir -p "$XDG_RUNTIME_DIR" /var/log
+chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+
+if [ "$backend" = x11 ] && [ -z "${DISPLAY:-}" ]; then
+    echo "start-weston: the x11 backend needs DISPLAY" >&2
+    exit 1
+fi
+
+if [ "$backend" = drm ] && [ -e /tmp/.X0-lock ]; then
+    echo "start-weston: warning: /tmp/.X0-lock exists; Xorg may still own the DRM device" >&2
+fi
+
+# The pixman renderer is the one that works without a GL stack on this
+# kernel.  --continue-without-input keeps the DRM backend alive when
+# libinput finds no evdev devices (the weston.ini require-input=false is
+# the config-file spelling of the same policy).  A distinct socket name
+# avoids clobbering a labwc instance's wayland-0.
+set -- --backend="$backend" --renderer=pixman \
+       --socket=wayland-weston --idle-time=0 \
+       --config=/etc/xdg/weston/weston.ini
+
+case "$backend" in
+    drm) set -- "$@" --continue-without-input ;;
+    x11) set -- "$@" --no-input ;;
+esac
+
+if [ -x /usr/bin/Xwayland ]; then
+    set -- "$@" --xwayland
+fi
+
+echo "start-weston: backend=$backend socket=$XDG_RUNTIME_DIR/wayland-weston"
+exec /usr/bin/weston "$@"

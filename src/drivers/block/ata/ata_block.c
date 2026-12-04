@@ -19,15 +19,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "ata.h"
-#include "ide.h"
-#include "atapi.h"
-#include "ahci.h"
-#include "satapi.h"
-#include "vfs.h"
-#include "subsys.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/ata.h>
+#include <gnos/ide.h>
+#include <gnos/atapi.h>
+#include <gnos/ahci.h>
+#include <gnos/satapi.h>
+#include <gnos/vfs.h>
+#include <gnos/subsys.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* ---- devices ----------------------------------------------------------- */
 #define MAX_PATA_DISKS 4 /* two channels, master and slave on each */
@@ -454,7 +454,9 @@ static int ata_scan_partitions(int disk)
         p->used     = 1;
         part_name(p->name, whole->name, i);
 
-        if (vfs_register_blkdev(p->name, &g_bdev_ops, p, p->nsect * p->secsize) != 0) {
+        /* Partition N of a SCSI disk is minor (disk*16 + N), N 1-based. */
+        if (vfs_register_blkdevnum(p->name, &g_bdev_ops, p, p->nsect * p->secsize, 8,
+                                   (uint32_t)(disk * 16 + i + 1)) != 0) {
             p->used = 0;
             continue;
         }
@@ -534,7 +536,8 @@ static int ata_scan_gpt(int disk)
         p->used     = 1;
         part_name(p->name, whole->name, i);
 
-        if (vfs_register_blkdev(p->name, &g_bdev_ops, p, p->nsect * p->secsize) != 0) {
+        if (vfs_register_blkdevnum(p->name, &g_bdev_ops, p, p->nsect * p->secsize, 8,
+                                   (uint32_t)(disk * 16 + i + 1)) != 0) {
             p->used = 0;
             continue;
         }
@@ -690,8 +693,13 @@ static void publish_disks(void)
             b->name[3] = 0;
         }
 
+        /* Linux device numbers: sdX is major 8 with 16 minors per disk,
+         * srX is major 11.  The subsys entry already reports the same pair. */
         const vfs_ops_t *ops = (b->secsize == ATA_SECTOR) ? &g_bdev_ops : &g_sr_ops;
-        if (vfs_register_blkdev(b->name, ops, b, b->nsect * b->secsize) != 0) {
+        int              maj = (b->secsize == ATA_SECTOR) ? 8 : 11;
+        uint32_t min = (b->secsize == ATA_SECTOR) ? (uint32_t)(idx * 16) : (uint32_t)(sr - 1);
+        if (vfs_register_blkdevnum(b->name, ops, b, b->nsect * b->secsize, (uint32_t)maj, min) !=
+            0) {
             b->used = 0;
             g_ndisks--;
             continue;

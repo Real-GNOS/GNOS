@@ -13,12 +13,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "tmpfs.h"
-#include "vfs.h"
-#include "sysnum.h"
-#include "kstring.h"
-#include "heap.h"
-#include "pmm.h"
+#include <gnos/tmpfs.h>
+#include <gnos/vfs.h>
+#include <gnos/sysnum.h>
+#include <gnos/kstring.h>
+#include <gnos/heap.h>
+#include <gnos/pmm.h>
 
 /* Forward declaration: fill_vfs() references these before their definitions
  * below. */

@@ -17,15 +17,15 @@
  */
 #include <stdint.h>
 
-#include "mqueue.h"
-#include "proc.h"
-#include "vfs.h"
-#include "vmm.h"
-#include "heap.h"
-#include "kstring.h"
-#include "timer.h"
-#include "syscall.h"
-#include "anonfd.h"
+#include <gnos/mqueue.h>
+#include <gnos/proc.h>
+#include <gnos/vfs.h>
+#include <gnos/vmm.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/syscall.h>
+#include <gnos/anonfd.h>
 
 /* ---- pool --------------------------------------------------------------- */
 

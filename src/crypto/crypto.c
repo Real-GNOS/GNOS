@@ -11,9 +11,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#include "crypto.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/crypto.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* ---- SHA-256 (FIPS 180-4) ---------------------------------------------- */
 

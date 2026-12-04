@@ -15,14 +15,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_idr.h"
-#include "drm_mode.h"
-#include "drm_port.h"
-#include "heap.h"
-#include "kstring.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_idr.h>
+#include <drm/drm_mode.h>
+#include <drm/drm_port.h>
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 #ifndef container_of
 #define container_of(ptr, type, member) ((type *)((char *)(ptr) - offsetof(type, member)))

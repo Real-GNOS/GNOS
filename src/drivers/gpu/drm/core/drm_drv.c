@@ -23,18 +23,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "drm_device.h"
-#include "drm_devtmpfs.h" /* devtmpfs shim -> GNOS VFS */
-#include "chrdev.h"
-#include "drm_hashtab.h"
-#include "drm_init.h"
-#include "drm_prime.h"
-#include "drm_print.h"
-#include "heap.h"
-#include "intrusive_list.h"
-#include "kstring.h"
-#include "smp.h"
-#include "vfs.h"
+#include <drm/drm_device.h>
+#include <drm/drm_devtmpfs.h> /* devtmpfs shim -> GNOS VFS */
+#include <gnos/chrdev.h>
+#include <drm/drm_hashtab.h>
+#include <drm/drm_init.h>
+#include <drm/drm_prime.h>
+#include <drm/drm_print.h>
+#include <gnos/heap.h>
+#include <gnos/intrusive_list.h>
+#include <gnos/kstring.h>
+#include <gnos/smp.h>
+#include <gnos/vfs.h>
 
 /* The DRM class, registered once by drm_init(). */
 extern struct class drm_class;

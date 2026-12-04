@@ -18,11 +18,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "heap.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "panic.h"
+#include <gnos/heap.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/panic.h>
 
 #define KHEAP_HDR_MAGIC 0x4B484452534Au /* "KHDR"-ish, sanity tag */
 #define KHEAP_MIN_BLOCK 48              /* smallest block we will split off */

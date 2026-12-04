@@ -10,15 +10,15 @@
  */
 #include <stdint.h>
 
-#include "heap.h"
-#include "kstring.h"
-#include "net.h"
-#include "netlink.h"
-#include "proc.h"
-#include "sock.h" /* MSG_PEEK / MSG_DONTWAIT */
-#include "vfs.h"
+#include <gnos/heap.h>
+#include <gnos/kstring.h>
+#include <gnos/net.h>
+#include <gnos/netlink.h>
+#include <gnos/proc.h>
+#include <gnos/sock.h> /* MSG_PEEK / MSG_DONTWAIT */
+#include <gnos/vfs.h>
 
-#include "drm_vsnprintf.h" /* plogk */
+#include <drm/drm_vsnprintf.h> /* plogk */
 
 typedef struct nl_msg {
     struct nl_msg *next;

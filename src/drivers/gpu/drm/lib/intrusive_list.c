@@ -9,7 +9,7 @@
 
 #include <stddef.h>
 
-#include "intrusive_list.h"
+#include <gnos/intrusive_list.h>
 
 int ilist_init(struct ilist_node *list)
 {

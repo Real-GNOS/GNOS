@@ -16,12 +16,13 @@
  */
 #include <stdint.h>
 
-#include "vcs.h"
-#include "vfs.h"
-#include "chrdev.h"
-#include "fbcon.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/vcs.h>
+#include <gnos/tty.h> /* TTY_VCS_MAJOR */
+#include <gnos/vfs.h>
+#include <gnos/chrdev.h>
+#include <gnos/fbcon.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* UTF-8 encode one code point; returns bytes written (1..4). */
 static int utf8_encode(uint32_t cp, char *out)
@@ -147,8 +148,8 @@ void vcs_init(void)
 {
     /* All four screen-file nodes join the chrdev registry; the nodes are
      * created by chrdev_populate() after init. */
-    cdev_add_vfs("", "vcs", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, NULL);       /* active screen  */
-    cdev_add_vfs("", "vcsa", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, (void *)1); /* with attributes */
-    cdev_add_vfs("", "vcs0", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, NULL);
-    cdev_add_vfs("", "vcsa0", 0, 0, 1, 0644, 0, 0, &g_vcs_ops, (void *)1);
+    cdev_add_vfs("", "vcs", TTY_VCS_MAJOR, 0, 1, 0644, 0, 0, &g_vcs_ops, NULL); /* active */
+    cdev_add_vfs("", "vcsa", TTY_VCS_MAJOR, 128, 1, 0644, 0, 0, &g_vcs_ops, (void *)1);
+    cdev_add_vfs("", "vcs0", TTY_VCS_MAJOR, 1, 1, 0644, 0, 0, &g_vcs_ops, NULL);
+    cdev_add_vfs("", "vcsa0", TTY_VCS_MAJOR, 129, 1, 0644, 0, 0, &g_vcs_ops, (void *)1);
 }

@@ -13,7 +13,7 @@
  */
 #include <stdint.h>
 
-#include "vt_ansi.h"
+#include <gnos/vt_ansi.h>
 
 /* The 16 ANSI colours in x8r8g8b8.  Entry 0 is never drawn directly: a cell
  * colour of 0 means "the console's default", resolved by the driver. */

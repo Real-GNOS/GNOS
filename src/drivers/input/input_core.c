@@ -6,13 +6,13 @@
  * file wires them together and exposes the small kernel-internal API
  * (pull, USB HID injection, inputinject) that other subsystems use.
  */
-#include "input.h"
-#include "evdev.h"
-#include "ps2.h"
-#include "ps2_keyboard.h"
-#include "ps2_mouse.h"
-#include "input_event.h"
-#include "debugcon.h"
+#include <gnos/input.h>
+#include <gnos/evdev.h>
+#include <gnos/ps2.h>
+#include <gnos/ps2_keyboard.h>
+#include <gnos/ps2_mouse.h>
+#include <gnos/input_event.h>
+#include <gnos/debugcon.h>
 
 void input_init(void)
 {

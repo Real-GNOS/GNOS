@@ -21,11 +21,11 @@
  */
 #include <stdint.h>
 
-#include "ide.h"
-#include "atapi.h"
-#include "io.h"
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/ide.h>
+#include <gnos/atapi.h>
+#include <gnos/io.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* Print the failure registers and ask the drive why.  Kept here rather than
  * in ata_block.c so a packet error is diagnosed where it happened. */

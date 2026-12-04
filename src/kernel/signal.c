@@ -32,13 +32,13 @@
  */
 #include <stdint.h>
 
-#include "signal.h"
-#include "idt.h" /* SYSCALL_VECTOR */
-#include "gdt.h" /* SEL_UCODE / SEL_UDATA */
-#include "vmm.h" /* USER_STACK_TOP / USER_STACK_SIZE / USER_LIMIT */
-#include "vfs.h" /* E_INTR */
-#include "kstring.h"
-#include "debugcon.h"
+#include <gnos/signal.h>
+#include <gnos/idt.h> /* SYSCALL_VECTOR */
+#include <gnos/gdt.h> /* SEL_UCODE / SEL_UDATA */
+#include <gnos/vmm.h> /* USER_STACK_TOP / USER_STACK_SIZE / USER_LIMIT */
+#include <gnos/vfs.h> /* E_INTR */
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
 
 /* ---- the Linux x86-64 signal frame ------------------------------------- */
 typedef struct {

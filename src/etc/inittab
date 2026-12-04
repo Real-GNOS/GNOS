@@ -14,10 +14,10 @@
 ::wait:/bin/bufoktest.elf
 
 # The desktop autostarts here, respawn-supervised like a display manager
-# would: /sbin/desktop reads /etc/desktop.conf and dispatches to
-# openbox-desktop (default), xfce-desktop or /usr/startxfce (labwc/Wayland).
-# init restarts the whole stack if it ever exits.
-::respawn:/sbin/desktop
+# would.  desktop-session picks the session from the kernel command line
+# (desktop=weston, desktop=labwc, or the default desktop=xfce) and init
+# restarts the whole stack if it ever exits.
+::respawn:/sbin/desktop-session
 
 tty1::respawn:/sbin/agetty tty1
 tty2::respawn:/sbin/agetty tty2

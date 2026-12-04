@@ -11,10 +11,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "paging.h"
-#include "panic.h"
-#include "debugcon.h"
-#include "kstring.h"
+#include <gnos/paging.h>
+#include <gnos/panic.h>
+#include <gnos/debugcon.h>
+#include <gnos/kstring.h>
 
 #define PG_P  0x001
 #define PG_RW 0x002

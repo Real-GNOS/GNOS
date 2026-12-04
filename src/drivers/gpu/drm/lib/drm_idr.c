@@ -17,8 +17,8 @@
  * dropped wholesale whenever the table doubles.
  */
 
-#include "drm_port.h"
-#include "drm_idr.h"
+#include <drm/drm_port.h>
+#include <drm/drm_idr.h>
 
 /* First bucket count.  Small on purpose: the tables start nearly empty. */
 #define DRM_IDR_MIN_CAPACITY 64u

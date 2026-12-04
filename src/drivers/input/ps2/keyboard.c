@@ -12,8 +12,8 @@
  * CJK-aware map with hotkeys and a line discipline, evdev clients need
  * raw key codes.  The two keep independent 0xE0 state.
  */
-#include "ps2_keyboard.h"
-#include "input_event.h"
+#include <gnos/ps2_keyboard.h>
+#include <gnos/input_event.h>
 
 static uint16_t scancode_to_key(uint8_t sc, int ext)
 {

@@ -19,11 +19,11 @@
  */
 #include <stdint.h>
 
-#include "landlock.h"
-#include "pidfd.h"
-#include "proc.h"
-#include "vfs.h" /* errno values */
-#include "syscall.h"
+#include <gnos/landlock.h>
+#include <gnos/pidfd.h>
+#include <gnos/proc.h>
+#include <gnos/vfs.h> /* errno values */
+#include <gnos/syscall.h>
 
 /* include/uapi/linux/landlock.h */
 #define LANDLOCK_CREATE_RULESET_VERSION (1U << 0)

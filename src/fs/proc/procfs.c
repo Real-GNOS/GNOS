@@ -18,25 +18,28 @@
  */
 #include <stdint.h>
 
-#include "procfs.h"
-#include "sysnum.h" /* DT_DIR / DT_REG, the getdents64 file types */
-#include "kstring.h"
-#include "net.h"
-#include "pmm.h"
-#include "vmm.h" /* addrspace_t / VM_* / USER_STACK_TOP for /proc/self/maps */
-#include "timer.h"
-#include "vfs.h"
-#include "proc.h"
-#include "cgroup.h"
-#include "subsys.h"
-#include "module.h"
-#include "idt.h" /* irqstat_snapshot, MSI_VECTOR_BASE */
-#include "slab.h"
-#include "sock.h" /* sock_udpinfo_next */
+#include <gnos/procfs.h>
+#include <gnos/sysnum.h> /* DT_DIR / DT_REG, the getdents64 file types */
+#include <gnos/kstring.h>
+#include <gnos/net.h>
+#include <gnos/pmm.h>
+#include <gnos/vmm.h> /* addrspace_t / VM_* / USER_STACK_TOP for /proc/self/maps */
+#include <gnos/timer.h>
+#include <gnos/vfs.h>
+#include <gnos/proc.h>
+#include <gnos/cgroup.h>
+#include <gnos/subsys.h>
+#include <gnos/module.h>
+#include <gnos/idt.h> /* irqstat_snapshot, MSI_VECTOR_BASE */
+#include <gnos/slab.h>
+#include <gnos/sock.h>  /* sock_udpinfo_next */
+#include <gnos/cpuid.h> /* real CPUID data for /proc/cpuinfo */
 
 /* One render never exceeds this; /proc/net/dev with two interfaces is the
  * largest and comes to a few hundred bytes. */
-#define PROC_BUF 2048
+/* /proc/cpuinfo now renders real CPUID data (vendor, brand string, a decoded
+ * flag list) once per online CPU, which is larger than the old fixed report. */
+#define PROC_BUF 8192
 
 /* ---- a tiny append-only string builder -------------------------------- */
 /* The kernel has no snprintf, and /proc is the only place that needs one.
@@ -566,32 +569,121 @@ static void gen_maps(sbuf_t *s)
 }
 
 /*
- * /proc/cpuinfo: per-CPU report.  The JVM cross-checks it while sizing
- * worker pools (its JIT queries CPUID directly, so this only has to be
- * honest, not exhaustive); Xorg's modesetting paths read it too.
+ * /proc/cpuinfo: per-CPU report rendered from the CPUID API, in Linux's
+ * field layout and with its flag names.  The old report was a fixed string
+ * with vendor "GNOS" and a made-up family; real programs (LTP decides it is
+ * running virtualised from the "hypervisor" bit and the QEMU model name)
+ * need the hardware's actual answer.  Feature bits come from leaf 1 EDX/ECX,
+ * leaf 7 EBX/EDX and the extended leaf EDX/ECX, decoded with Linux's names.
  */
+typedef struct {
+    uint8_t reg; /* 0 = leaf 1 EDX, 1 = leaf 1 ECX, 2 = ext EDX,
+                  * 3 = ext ECX, 4 = leaf 7 EBX, 5 = leaf 7 EDX */
+    uint8_t     bit;
+    const char *name;
+} cpu_flag_t;
+
+static const cpu_flag_t g_cpu_flags[] = {
+    {0, 0, "fpu"},     {0, 1, "vme"},       {0, 2, "de"},       {0, 3, "pse"},
+    {0, 4, "tsc"},     {0, 5, "msr"},       {0, 6, "pae"},      {0, 7, "mce"},
+    {0, 8, "cx8"},     {0, 9, "apic"},      {0, 11, "sep"},     {0, 12, "mtrr"},
+    {0, 13, "pge"},    {0, 14, "mca"},      {0, 15, "cmov"},    {0, 16, "pat"},
+    {0, 17, "pse36"},  {0, 19, "clflush"},  {0, 23, "mmx"},     {0, 24, "fxsr"},
+    {0, 25, "sse"},    {0, 26, "sse2"},     {0, 28, "ht"},      {2, 11, "syscall"},
+    {2, 20, "nx"},     {2, 26, "pdpe1gb"},  {2, 27, "rdtscp"},  {2, 29, "lm"},
+    {1, 0, "pni"},     {1, 1, "pclmulqdq"}, {1, 9, "ssse3"},    {1, 12, "fma"},
+    {1, 13, "cx16"},   {1, 19, "sse4_1"},   {1, 20, "sse4_2"},  {1, 21, "x2apic"},
+    {1, 22, "movbe"},  {1, 23, "popcnt"},   {1, 25, "aes"},     {1, 26, "xsave"},
+    {1, 28, "avx"},    {1, 29, "f16c"},     {1, 30, "rdrand"},  {1, 31, "hypervisor"},
+    {3, 0, "lahf_lm"}, {3, 5, "abm"},       {4, 0, "fsgsbase"}, {4, 3, "bmi1"},
+    {4, 5, "avx2"},    {4, 8, "bmi2"},      {4, 9, "erms"},     {4, 18, "rdseed"},
+    {4, 19, "adx"},    {4, 29, "sha_ni"},   {5, 26, "ibrs"},    {5, 27, "stibp"},
+};
+
 static void gen_cpuinfo(sbuf_t *s)
 {
+    uint32_t a, b, c, d;
+
+    cpuid(0, &a, &b, &c, &d);
+    uint32_t max_leaf = a;
+    /* EBX, EDX, ECX in that order form the 12-byte vendor string. */
+    char vendor[13];
+    memcpy(vendor + 0, &b, 4);
+    memcpy(vendor + 4, &d, 4);
+    memcpy(vendor + 8, &c, 4);
+    vendor[12] = 0;
+
+    uint32_t family = 0, model = 0, stepping = 0;
+    uint32_t f1c = 0, f7b = 0, f7d = 0, feat_edx = 0, ext_edx = 0, ext_ecx = 0;
+    if (max_leaf >= 1) {
+        cpuid(1, &a, &b, &c, &d);
+        stepping = a & 0xF;
+        model    = (a >> 4) & 0xF;
+        family   = (a >> 8) & 0xF;
+        if (family == 6 || family == 15)
+            model += ((a >> 16) & 0xF) << 4;
+        if (family == 15)
+            family += (a >> 20) & 0xFF;
+        f1c      = c;
+        feat_edx = d;
+    }
+    if (max_leaf >= 7) {
+        cpuid_count(7, 0, &a, &b, &c, &d);
+        f7b = b;
+        f7d = d;
+    }
+    cpuid(0x80000000u, &a, &b, &c, &d);
+    if (a >= 0x80000001u) {
+        cpuid(0x80000001u, &a, &b, &c, &d);
+        ext_edx = d;
+        ext_ecx = c;
+    }
+
+    /* The brand string is three consecutive extended leaves of 16 bytes. */
+    char brand[49];
+    memset(brand, 0, sizeof(brand));
+    cpuid(0x80000000u, &a, &b, &c, &d);
+    if (a >= 0x80000004u) {
+        uint32_t *w = (uint32_t *)brand;
+        cpuid(0x80000002u, &w[0], &w[1], &w[2], &w[3]);
+        cpuid(0x80000003u, &w[4], &w[5], &w[6], &w[7]);
+        cpuid(0x80000004u, &w[8], &w[9], &w[10], &w[11]);
+        brand[48] = 0;
+    }
+
+    uint32_t regs[6] = {feat_edx, f1c, ext_edx, ext_ecx, f7b, f7d};
+
     extern int g_ncpus;
     int        n = (g_ncpus > 0) ? g_ncpus : 1;
     for (int i = 0; i < n; i++) {
         sb_str(s, "processor       : ");
         sb_dec(s, (uint64_t)i, 0);
-        sb_str(s,
-               "\nvendor_id       : GNOS\ncpu family      : 64\n"
-               "model           : 1\nmodel name      : GNOS x86-64\n"
-               "stepping        : 0\ncpu cores       : ");
+        sb_str(s, "\nvendor_id       : ");
+        sb_str(s, vendor);
+        sb_str(s, "\ncpu family      : ");
+        sb_dec(s, family, 0);
+        sb_str(s, "\nmodel           : ");
+        sb_dec(s, model, 0);
+        sb_str(s, "\nmodel name      : ");
+        sb_str(s, brand[0] ? brand : "x86-64 processor");
+        sb_str(s, "\nstepping        : ");
+        sb_dec(s, stepping, 0);
+        sb_str(s, "\ncpu cores       : ");
         sb_dec(s, (uint64_t)n, 0);
         sb_str(s, "\nsiblings        : ");
         sb_dec(s, (uint64_t)n, 0);
-        sb_str(s,
-               "\nflags           : fpu vme de pse tsc msr pae mce cx8 apic "
-               "sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 "
-               "syscall nx lm rep_good nopl cpuid extd_apicid pni "
-               "pclmulqdq ssse3 fma cx16 sse4_1 sse4_2 x2apic popcnt avx "
-               "avx2 f16c rdrand hypervisor lahf_lm cmp_legacy abm sse4a "
-               "3dnowprefetch ibrs ibpb stibp vmmcall fsgsbase bmi1 bmi2 "
-               "erms invpcid rdt_a smap clflushopt\n\n");
+        sb_str(s, "\nflags           : ");
+        int first = 1;
+        for (unsigned k = 0; k < sizeof(g_cpu_flags) / sizeof(g_cpu_flags[0]); k++) {
+            const cpu_flag_t *f = &g_cpu_flags[k];
+            if (!(regs[f->reg] & (1u << f->bit)))
+                continue;
+            if (!first)
+                sb_char(s, ' ');
+            sb_str(s, f->name);
+            first = 0;
+        }
+        sb_str(s, "\n\n");
     }
 }
 

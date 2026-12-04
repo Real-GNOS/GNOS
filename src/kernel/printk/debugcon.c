@@ -15,11 +15,11 @@
  * the framebuffer console).
  */
 #include <stdint.h>
-#include "debugcon.h"
+#include <gnos/debugcon.h>
 #include "printk.h"
-#include "console.h"
-#include "kstring.h"
-#include "serial8250.h"
+#include <gnos/console.h>
+#include <gnos/kstring.h>
+#include <gnos/serial8250.h>
 
 static void outb(uint16_t port, uint8_t v)
 {

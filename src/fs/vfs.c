@@ -23,26 +23,26 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "vfs.h"
-#include "heap.h"
-#include "smp.h"
-#include "dcache.h"
-#include "cgroup.h"
-#include "ext2.h"
-#include "fatfs_vfs.h"
-#include "iso9660/iso9660.h"
-#include "proc.h"
-#include "procfs.h"
-#include "debugfs.h"
-#include "sysfs.h"
-#include "tmpfs.h"
-#include "sock.h"
-#include "netlink/netlink.h"
-#include "unix.h"
-#include "kstring.h"
-#include "debugcon.h"
-#include "inotify.h"
-#include "syscall.h"
+#include <gnos/vfs.h>
+#include <gnos/heap.h>
+#include <gnos/smp.h>
+#include <gnos/dcache.h>
+#include <gnos/cgroup.h>
+#include <gnos/ext2.h>
+#include <gnos/fatfs_vfs.h>
+#include <gnos/iso9660.h>
+#include <gnos/proc.h>
+#include <gnos/procfs.h>
+#include <gnos/debugfs.h>
+#include <gnos/sysfs.h>
+#include <gnos/tmpfs.h>
+#include <gnos/sock.h>
+#include <gnos/netlink.h>
+#include <gnos/unix.h>
+#include <gnos/kstring.h>
+#include <gnos/debugcon.h>
+#include <gnos/inotify.h>
+#include <gnos/syscall.h>
 
 typedef struct {
     int      used;
@@ -327,6 +327,62 @@ static int register_dev(const char *name, const vfs_ops_t *ops, void *priv, int 
 }
 
 /* Record a /dev node's ownership and mode (from the chrdev registry). */
+/* Linux encodes a small device number as minor in the low byte, major in the
+ * bits above it; new_encode_dev() in register_dev() adds the high minor bits
+ * above bit 19.  Decode the same shape so mknod's third argument matches what
+ * stat(2) reports and what the drivers registered. */
+static uint32_t dev_decode_major(uint64_t dev)
+{
+    return (uint32_t)((dev >> 8) & 0xfff);
+}
+
+static uint32_t dev_decode_minor(uint64_t dev)
+{
+    return (uint32_t)((dev & 0xff) | ((dev >> 12) & 0xfffff00));
+}
+
+int vfs_mknod(const char *path, uint32_t mode, uint64_t dev)
+{
+    char       name[VFS_NAME_MAX];
+    uint32_t   maj  = dev_decode_major(dev);
+    uint32_t   min  = dev_decode_minor(dev);
+    uint32_t   rdev = (min & 0xff) | (maj << 8) | ((min & ~0xffu) << 12);
+    int        kind;
+    int        found = 0;
+    vfs_node_t src;
+
+    if (!path || strncmp(path, "/dev/", 5) != 0)
+        return -EINVAL;
+    const char *rel = path + 5;
+    if (!*rel || strlen(rel) >= sizeof name)
+        return -EINVAL;
+    memcpy(name, rel, strlen(rel) + 1);
+
+    /* S_IFCHR = 0x2000, S_IFBLK = 0x6000 (Linux asm/stat.h). */
+    if ((mode & 0xf000) == 0x2000)
+        kind = VFS_CHARDEV;
+    else if ((mode & 0xf000) == 0x6000)
+        kind = VFS_BLOCKDEV;
+    else
+        return -EINVAL; /* FIFOs/sockets are not device nodes here */
+
+    /* The driver owns the behaviour; we only give its node another name. */
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        if (g_dev[i].rdev == rdev && g_dev[i].kind == kind) {
+            src   = g_dev[i];
+            found = 1;
+            break;
+        }
+    }
+    if (!found)
+        return -ENODEV;
+
+    int r = register_dev(name, src.ops, src.priv, kind, src.size, rdev);
+    if (r < 0)
+        return r;
+    return vfs_dev_set_perm(name, (uint16_t)(mode & 07777), src.uid, src.gid);
+}
+
 int vfs_dev_set_perm(const char *name, uint16_t mode, uint16_t uid, uint16_t gid)
 {
     for (unsigned i = 0; i < g_dev_count; i++) {
@@ -356,6 +412,14 @@ int vfs_register_dev(const char *name, const vfs_ops_t *ops, void *priv)
 int vfs_register_blkdev(const char *name, const vfs_ops_t *ops, void *priv, uint64_t size)
 {
     return register_dev(name, ops, priv, VFS_BLOCKDEV, size, 0);
+}
+
+int vfs_register_blkdevnum(const char *name, const vfs_ops_t *ops, void *priv, uint64_t size,
+                           uint32_t maj, uint32_t min)
+{
+    /* Linux's new_encode_dev(), the same shape vfs_register_devnum() uses. */
+    uint32_t rdev = (min & 0xff) | (maj << 8) | ((min & ~0xffu) << 12);
+    return register_dev(name, ops, priv, VFS_BLOCKDEV, size, rdev);
 }
 
 int vfs_unregister_dev(const char *name)
@@ -1919,6 +1983,17 @@ int vfs_file_open(const char *path, int flags)
     g_files[h].flags = flags;
     strncpy(g_files[h].path, path, VFS_PATH_MAX - 1);
     g_files[h].path[VFS_PATH_MAX - 1] = 0;
+
+    /* Per-open-file state (DRM's struct drm_file): created against the
+     * file table's own node copy so two opens of /dev/dri/card0 never share
+     * a handle table or event queue.  A failure releases the slot. */
+    if (g_files[h].node.ops && g_files[h].node.ops->open) {
+        int r = g_files[h].node.ops->open(&g_files[h].node);
+        if (r < 0) {
+            g_files[h].refs = 0;
+            return r;
+        }
+    }
     return h;
 }
 
@@ -2295,12 +2370,18 @@ void vfs_file_unref(int h)
             f->refs = 0;
             if (f->node.ops && f->node.ops->release)
                 f->node.ops->release(&f->node);
+            if (f->node.ops && f->node.ops->close)
+                f->node.ops->close(&f->node);
         }
         return;
     }
 
-    if (--f->refs <= 0)
+    if (--f->refs <= 0) {
         f->refs = 0;
+        /* Char/block devices with per-open state (DRM) undo open() here. */
+        if (f->node.ops && f->node.ops->close)
+            f->node.ops->close(&f->node);
+    }
 }
 
 int32_t vfs_file_read(int h, void *buf, uint32_t len)
@@ -2405,8 +2486,23 @@ int64_t vfs_file_seek(int h, int64_t off, int whence)
     vfs_file_t *f = get(h);
     if (!f)
         return -E_BADF;
-    if (f->node.kind == VFS_PIPE || f->node.kind == VFS_CHARDEV || f->node.kind == VFS_SOCKET)
+    if (f->node.kind == VFS_PIPE || f->node.kind == VFS_SOCKET)
         return -E_INVAL;
+    /* A char device may opt into seeking (e.g. /dev/cpu/N/cpuid uses the
+     * offset to select a leaf).  Without the hook it stays unseekable.
+     * SEEK_END has no meaning here; SEEK_CUR is resolved against f->pos so
+     * the hook only ever sees an absolute target. */
+    if (f->node.kind == VFS_CHARDEV) {
+        if (!f->node.ops || !f->node.ops->seek || whence == 2)
+            return -E_INVAL;
+        int64_t base = (whence == 1) ? (int64_t)f->pos : 0;
+        if (base + off < 0)
+            return -E_INVAL;
+        int64_t r = f->node.ops->seek(&f->node, base + off, 0);
+        if (r >= 0)
+            f->pos = (uint64_t)r;
+        return r;
+    }
     /* VFS_BLOCKDEV falls through on purpose: a disk is addressable, and
      * f->node.size holds its capacity, so SEEK_END is meaningful too. */
 

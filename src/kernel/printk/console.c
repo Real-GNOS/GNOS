@@ -11,9 +11,9 @@
  * stops echoing to it.
  */
 #include <stdint.h>
-#include "console.h"
-#include "fbcon.h"
-#include "serial8250.h"
+#include <gnos/console.h>
+#include <gnos/fbcon.h>
+#include <gnos/serial8250.h>
 
 enum kernel_console g_console = CONSOLE_TTY0;
 

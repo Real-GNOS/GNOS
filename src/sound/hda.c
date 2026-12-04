@@ -19,14 +19,14 @@
  * the ring, and once to the converter so it knows how to interpret what
  * arrives.  Same 16-bit encoding both times.
  */
-#include "hda.h"
-#include "pci.h"
-#include "io.h"
-#include "vmm.h"
-#include "pmm.h"
-#include "kstring.h"
-#include "timer.h"
-#include "debugcon.h"
+#include <gnos/hda.h>
+#include <gnos/pci.h>
+#include <gnos/io.h>
+#include <gnos/vmm.h>
+#include <gnos/pmm.h>
+#include <gnos/kstring.h>
+#include <gnos/timer.h>
+#include <gnos/debugcon.h>
 
 /* ---- controller registers (from BAR0) -------------------------------- */
 #define HDA_GCAP     0x00 /* 16-bit: how many streams of each kind */
