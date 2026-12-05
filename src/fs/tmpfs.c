@@ -618,6 +618,33 @@ int tmpfs_create_file(tmpfs_t *fs, const char *rel, uint32_t mode)
     return 0;
 }
 
+/* A bound AF_UNIX pathname socket needs a real directory entry so that
+ * chmod(2)/stat(2)/unlink(2) can see it.  Identical to a regular file create
+ * but tagged VFS_SOCKET and world-accessible by default (0777). */
+int tmpfs_create_socket(tmpfs_t *fs, const char *rel, uint32_t mode)
+{
+    char leaf[VFS_NAME_MAX];
+    if (is_fs_root(rel))
+        return -E_ISDIR; /* O_CREAT on a directory */
+    struct tmpfs_node *parent = split_parent(fs->root, rel, leaf, sizeof leaf);
+    if (!parent || parent->kind != VFS_DIR)
+        return -E_NOENT;
+    if (find_child(parent, leaf, strlen(leaf)))
+        return -E_EXIST;
+    struct tmpfs_node *n = node_alloc();
+    if (!n)
+        return -E_NOSPC;
+    n->kind = VFS_SOCKET;
+    n->mode = (mode & 07777) ? (mode & 07777) : 0777;
+    n->ino  = fs->next_ino++;
+    strncpy(n->name, leaf, VFS_NAME_MAX - 1);
+    n->name[VFS_NAME_MAX - 1] = 0;
+    n->parent                 = parent;
+    n->next                   = parent->children;
+    parent->children          = n;
+    return 0;
+}
+
 int tmpfs_unlink(tmpfs_t *fs, const char *rel)
 {
     char leaf[VFS_NAME_MAX];

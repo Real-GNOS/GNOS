@@ -131,6 +131,7 @@
 #define E_HOSTUNREACH    113
 #define E_ALREADY        114
 #define E_INPROGRESS     115
+#define E_CANCELED       125
 
 /* Internal-only (not a real Linux errno): returned by seccomp_check when
  * the filter decides the process should be killed.  Never seen by user
@@ -259,6 +260,13 @@ int vfs_unregister_dev(const char *name);
 int vfs_stat(const char *path, uint64_t *size, int *kind);
 int vfs_truncate(const char *path, uint64_t len);
 int vfs_unlink(const char *path);
+/* AF_UNIX bind()/close() hooks: materialise / remove a VFS_SOCKET node in
+ * tmpfs so chmod(2), stat(2) and unlink(2) work on bound socket pathnames.
+ * vfs_socket_bind() returns 1 when a node was created, 0 when the path has
+ * no tmpfs home (in-kernel bind still valid), or a negative errno for a
+ * name collision.  Only a positive return needs vfs_socket_unbind(). */
+int  vfs_socket_bind(const char *path, uint32_t mode);
+void vfs_socket_unbind(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_mkdir(const char *path);
 int vfs_link(const char *oldpath, const char *newpath);

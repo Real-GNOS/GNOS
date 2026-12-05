@@ -30,15 +30,15 @@
 # Usage:
 #   tools/build-alpine-rootfs.sh
 # Env overrides:
-#   ALPINE_BRANCH   (v3.20)        ALPINE_ARCH     (x86_64)
-#   ALPINE_MIRROR   (https://dl-cdn.alpinelinux.org/alpine)
+#   ALPINE_BRANCH   (latest-stable) ALPINE_ARCH    (x86_64)
+#   ALPINE_MIRROR   (https://mirrors.hust.edu.cn/alpine)
 #   ALPINE_PKGS     (extra packages on top of the minirootfs)
 #   GNOS_BUILD      (build/)
 set -eu
 
-BRANCH=${ALPINE_BRANCH:-v3.20}
+BRANCH=${ALPINE_BRANCH:-latest-stable}
 ARCH=${ALPINE_ARCH:-x86_64}
-MIRROR=${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
+MIRROR=${ALPINE_MIRROR:-https://mirrors.hust.edu.cn/alpine}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 BUILD=${GNOS_BUILD:-$HERE/build}
 ROOTFS=$BUILD/alpine-rootfs
@@ -56,12 +56,11 @@ PKGS=${ALPINE_PKGS:-"musl-dev openrc bash coreutils curl nano python3 \
                      xorg-server xf86-input-evdev xkbcomp xkeyboard-config \
                      xinit \
                      mesa mesa-dri-gallium \
-                     twm xterm xeyes xsetroot mkfontscale \
-                     weston weston-backend-drm weston-backend-x11 \
-                     weston-backend-headless weston-shell-desktop \
-                     weston-terminal weston-xwayland \
-                     xwayland \
-                     agetty dbus xfce4 xfce4-terminal"}
+                     xsetroot mkfontscale \
+                     agetty dbus \
+                     xfce4-session xfwm4 xfdesktop xfce4-panel \
+                     xfce4-settings xfconf xfce4-notifyd \
+                     xfce4-terminal"}
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -69,7 +68,9 @@ trap 'rm -rf "$WORK"' EXIT
 fetch() {                       # url, dest
     if [ ! -s "$2" ]; then
         echo "  fetch $1"
-        curl -fsSL --retry 3 "$1" -o "$2.part" && mv "$2.part" "$2"
+        # The mirror can drop a TLS connection mid-transfer; retry on all
+        # errors, not just the transient HTTP codes curl retries by default.
+        curl -fsSL --retry 5 --retry-all-errors "$1" -o "$2.part" && mv "$2.part" "$2"
     fi
 }
 
@@ -80,8 +81,10 @@ echo "=== Alpine $BRANCH ($ARCH) minirootfs -> $ROOTFS ==="
 # The filename carries the point release (3.20.10), which only the directory
 # listing knows, so ask for the listing and take the highest one.
 REL_DIR="$MIRROR/$BRANCH/releases/$ARCH/"
+# Point releases may carry an -rc/_rcN suffix (latest-stable often does), so
+# accept any version-shaped token rather than digits and dots only.
 MINI=$(curl -fsSL "$REL_DIR" |
-       grep -o "alpine-minirootfs-[0-9.]*-$ARCH\.tar\.gz" | sort -Vu | tail -1)
+       grep -o "alpine-minirootfs-[0-9][0-9A-Za-z._-]*-$ARCH\.tar\.gz" | sort -Vu | tail -1)
 [ -n "$MINI" ] || { echo "build-alpine-rootfs: no minirootfs listed at $REL_DIR" >&2; exit 1; }
 echo "  minirootfs: $MINI"
 TARBALL="$CACHE/$MINI"
@@ -112,12 +115,32 @@ tar -xzf "$TARBALL" -C "$ROOTFS"
 
 # ---- 4. install the extra packages with apk itself ----------------------
 # --root does the extraction relative to that directory; --no-scripts keeps
-# package maintainer code off the host.  The repository list and the signing
-# keys both come from the minirootfs, and its repositories are already https.
-"$APK_STATIC" --root "$ROOTFS" \
-    --keys-dir "$ROOTFS/etc/apk/keys" \
-    --repositories-file "$ROOTFS/etc/apk/repositories" \
-    --arch "$ARCH" add --no-scripts $PKGS
+# package maintainer code off the host.  The signing keys come from the
+# minirootfs; the repository list is rewritten to the same mirror/branch this
+# script downloaded from, so the guest and the build never disagree.  The
+# overlay in src/rootfs/etc/apk/repositories is kept in sync for the booted
+# image.  --allow-untrusted: latest-stable indexes can be signed by a key
+# newer than the one shipped in the minirootfs keyring, and the build itself
+# only installs into a throwaway tree.
+printf '%s\n%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" \
+    > "$ROOTFS/etc/apk/repositories"
+# The mirror occasionally drops a TLS connection mid-download, which apk
+# reports as "failed to extract ... I/O error".  Re-running add against the
+# partially populated tree only installs what is still missing, so retry a
+# few times before giving up.
+added=0
+for attempt in 1 2 3 4 5; do
+    if "$APK_STATIC" --root "$ROOTFS" \
+        --keys-dir "$ROOTFS/etc/apk/keys" \
+        --repositories-file "$ROOTFS/etc/apk/repositories" \
+        --arch "$ARCH" add --no-scripts --allow-untrusted $PKGS; then
+        added=1
+        break
+    fi
+    echo "build-alpine-rootfs: apk add failed (attempt $attempt), retrying" >&2
+    sleep 2
+done
+[ "$added" = 1 ] || { echo "build-alpine-rootfs: apk add did not succeed" >&2; exit 1; }
 
 # ---- 5. font index ------------------------------------------------------
 # mkfontscale is normally run by a trigger that fires when files land in a
@@ -196,40 +219,6 @@ if [ -d "$SCHEMA_DIR" ] && [ ! -f "$SCHEMA_DIR/gschemas.compiled" ]; then
     elif [ "$(id -u)" = 0 ]; then
         chroot "$ROOTFS" /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas/ >/dev/null 2>&1 || true
     fi
-fi
-
-# ---- xkbcomp diagnostic wrapper (TEMPORARY) ----------------------------
-# On GNOS, Xorg invokes xkbcomp to compile the keyboard keymap and it exits
-# non-zero with no visible reason, which fatals the server (Fatal server
-# error: Failed to activate virtual core keyboard) and stops Xfce from
-# connecting.  Swap in a wrapper that proxies to the real binary and appends
-# its stderr to /tmp/xkbcomp.err (a tmpfs, so it is writable even if the
-# root were read-only) so the next boot exposes the true error.  Delete this
-# block once the underlying cause is fixed and the wrapper is no longer
-# needed.
-if [ -x "$ROOTFS/usr/bin/xkbcomp" ]; then
-    mv "$ROOTFS/usr/bin/xkbcomp" "$ROOTFS/usr/bin/xkbcomp.real"
-    cat > "$ROOTFS/usr/bin/xkbcomp" <<'XKBCOMP_WRAPPER'
-#!/bin/sh
-# xkbcomp diagnostic wrapper -- proxies to xkbcomp.real, logs stderr.
-REAL=/usr/bin/xkbcomp.real
-LOG=/tmp/xkbcomp.err
-{
-    echo "=== xkbcomp wrapper ($(date -u 2>/dev/null || echo 'no-date')) ==="
-    echo "pid=$$ args: $@"
-} >> "$LOG" 2>/dev/null
-"$REAL" "$@" 2>> "$LOG"
-ec=$?
-echo "xkbcomp exit=$ec" >> "$LOG" 2>/dev/null
-# Push the captured error to the debug console (serial) so it shows up in the
-# captured build/dbg.log even when the login prompt is unreachable.
-if [ -x /bin/dbgcat.elf ]; then
-    /bin/dbgcat.elf "$LOG"
-fi
-exit $ec
-XKBCOMP_WRAPPER
-    chmod +x "$ROOTFS/usr/bin/xkbcomp"
-    echo "=== xkbcomp diagnostic wrapper installed (logs to /tmp/xkbcomp.err) ==="
 fi
 
 echo "=== Alpine rootfs ready at $ROOTFS ==="

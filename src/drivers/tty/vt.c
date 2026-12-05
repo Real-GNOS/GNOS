@@ -29,6 +29,58 @@
 #include <gnos/kstring.h>
 #include <gnos/vcs.h>
 
+/* Find the process that owns a VT_PROCESS terminal.  A dead owner (the X
+ * server logging out or crashing) must not wedge future switches forever, so
+ * callers treat "no live owner" as "fall back to VT_AUTO". */
+static proc_t *vt_owner_proc(vt_t *v)
+{
+    proc_t *p;
+
+    if (v->vt_mode != VT_PROCESS || v->vt_owner <= 0)
+        return NULL;
+    p = proc_by_pid(v->vt_owner);
+    if (!p || p->state == PROC_UNUSED || p->state == PROC_ZOMBIE)
+        return NULL;
+    return p;
+}
+
+/* The actual switch -- no negotiation.  Called either directly for VT_AUTO
+ * terminals or from the VT_RELDISP(1) acknowledgement. */
+static void vt_do_switch(int n)
+{
+    vt_t *incoming;
+    proc_t *owner;
+
+    if (n < 0 || n >= NR_VT || n == g_active)
+        return;
+
+    /* The Ctrl-Alt that triggered the switch is, by definition, still held:
+     * its release scancodes belong to the *new* terminal's key stream and may
+     * never arrive (the user let go while another VT was up, or the release
+     * was dropped).  Clearing the modifier state here means a switch can never
+     * leave Ctrl/Alt latched on -- which would otherwise turn the next F-key
+     * into another silent switch, or the next letter into a control char. */
+    tty_kbd_reset_modifiers();
+
+    g_active = n;
+    fbcon_activate(g_vt[n].con);
+    sched_wake_poll_channels();
+
+    /* Announce the acquisition to the incoming terminal's owner.  Xorg uses
+     * SIGUSR2 here and later clears the pending flag with VT_RELDISP(2). */
+    incoming = &g_vt[n];
+    if (incoming->vt_mode == VT_PROCESS) {
+        owner = vt_owner_proc(incoming);
+        if (owner && incoming->vt_acqsig > 0) {
+            incoming->vt_acq_pending = 1;
+            /* waitv delays the acquisition signal until the owner has
+             * finished its own switch-back work and called VT_RELDISP(2). */
+            if (!incoming->vt_waitv)
+                proc_signal(owner, incoming->vt_acqsig);
+        }
+    }
+}
+
 int tty_vt_active(void)
 {
     return g_active;
@@ -57,23 +109,38 @@ void tty_console_select(const char *opt)
  * blocked, but VT_WAITACTIVE sleepers are waiting on precisely this event, so
  * everyone parked on WAIT_TTY gets a look.  They re-check their own condition
  * and go back to sleep if it has not been met.
+ *
+ * A terminal in VT_PROCESS mode does not switch here: the owner gets relsig
+ * and the switch is completed by its VT_RELDISP(1) acknowledgement (see
+ * vt_do_switch()).  This is the handshake Xorg requires.
  */
 void tty_vt_switch(int n)
 {
+    vt_t *current;
+    proc_t *owner;
+
     if (n < 0 || n >= NR_VT || n == g_active)
         return;
 
-    /* The Ctrl-Alt that triggered the switch is, by definition, still held:
-     * its release scancodes belong to the *new* terminal's key stream and may
-     * never arrive (the user let go while another VT was up, or the release
-     * was dropped).  Clearing the modifier state here means a switch can never
-     * leave Ctrl/Alt latched on -- which would otherwise turn the next F-key
-     * into another silent switch, or the next letter into a control char. */
-    tty_kbd_reset_modifiers();
+    current = &g_vt[g_active];
+    if (current->vt_mode == VT_PROCESS) {
+        /* Already waiting for this terminal's owner to let go: ignore new
+         * requests instead of starting a second handshake. */
+        if (current->vt_newvt >= 0)
+            return;
+        owner = vt_owner_proc(current);
+        if (owner && current->vt_relsig > 0) {
+            current->vt_newvt = n;
+            proc_signal(owner, current->vt_relsig);
+            return;
+        }
+        /* The owner is gone: nobody will ever acknowledge, so drop the mode
+         * and switch immediately. */
+        current->vt_mode = VT_AUTO;
+        current->vt_owner = 0;
+    }
 
-    g_active = n;
-    fbcon_activate(g_vt[n].con);
-    sched_wake_poll_channels();
+    vt_do_switch(n);
 }
 
 void tty_vt_release_session(int sid)
@@ -117,6 +184,36 @@ int32_t vt_ioctl(vt_t *v, uint64_t cmd, uint64_t arg)
         return 0;
     }
 
+    case VT_RELDISP: {
+        /* VT_PROCESS acknowledgement from the owner of this terminal:
+         * 0 = refuse a pending release, 1 = allow it (perform the switch),
+         * 2 = acknowledge a pending acquisition. */
+        if (v->vt_mode != VT_PROCESS)
+            return -E_INVAL;
+        if (arg == 0) {
+            v->vt_newvt = -1;
+            return 0;
+        }
+        if (arg == 1) {
+            int target = v->vt_newvt;
+            if (v != &g_vt[g_active] || target < 0)
+                return -E_INVAL;
+            v->vt_newvt = -1;
+            vt_do_switch(target);
+            return 0;
+        }
+        if (arg == 2) {
+            if (v->vt_acq_pending && v->vt_waitv && v->vt_acqsig > 0) {
+                proc_t *owner = vt_owner_proc(v);
+                if (owner)
+                    proc_signal(owner, v->vt_acqsig);
+            }
+            v->vt_acq_pending = 0;
+            return 0;
+        }
+        return -E_INVAL;
+    }
+
     case VT_ACTIVATE:
         if (arg < 1 || arg > NR_VT)
             return -E_INVAL;
@@ -138,24 +235,66 @@ int32_t vt_ioctl(vt_t *v, uint64_t cmd, uint64_t arg)
         return 0;
 
     case VT_GETMODE: {
-        if (!user_ptr_ok(arg, sizeof(vt_mode_t)))
+        vt_mode_t m;
+        if (!user_ptr_ok(arg, sizeof(m)))
             return -E_FAULT;
-        vt_mode_t *m = (vt_mode_t *)(uintptr_t)arg;
-        m->mode      = VT_AUTO;
-        m->waitv     = 0;
-        m->relsig = m->acqsig = m->frsig = 0;
+        m.mode    = v->vt_mode;
+        m.waitv   = v->vt_waitv;
+        m.relsig  = v->vt_relsig;
+        m.acqsig  = v->vt_acqsig;
+        m.frsig   = v->vt_frsig;
+        memcpy((vt_mode_t *)(uintptr_t)arg, &m, sizeof(m));
         return 0;
     }
 
-    case VT_SETMODE:
-        /* The kernel always switches on its own authority; there is no
-         * process to negotiate with, so VT_AUTO is the only honest answer
-         * and asking for VT_PROCESS is refused rather than quietly ignored. */
-        if (!user_ptr_ok(arg, sizeof(vt_mode_t)))
+    case VT_SETMODE: {
+        vt_mode_t m;
+        proc_t *p;
+        if (!user_ptr_ok(arg, sizeof(m)))
             return -E_FAULT;
-        if (((const vt_mode_t *)(uintptr_t)arg)->mode != VT_AUTO)
+        memcpy(&m, (const vt_mode_t *)(uintptr_t)arg, sizeof(m));
+
+        if (m.mode == VT_AUTO) {
+            /* Releasing control: any pending handshake on this terminal is
+             * no longer meaningful, so let it finish immediately. */
+            int target = v->vt_newvt;
+            v->vt_mode = VT_AUTO;
+            v->vt_owner = 0;
+            v->vt_waitv = 0;
+            v->vt_relsig = v->vt_acqsig = v->vt_frsig = 0;
+            v->vt_acq_pending = 0;
+            if (v == &g_vt[g_active] && target >= 0) {
+                v->vt_newvt = -1;
+                vt_do_switch(target);
+            } else {
+                v->vt_newvt = -1;
+            }
+            return 0;
+        }
+
+        if (m.mode != VT_PROCESS)
             return -E_INVAL;
+        /* A process-mode terminal needs a release signal; acquisition and
+         * frame-buffer signals are optional.  Distributions use SIGUSR1/SIGUSR2. */
+        if (m.relsig <= 0 || m.relsig >= NSIG)
+            return -E_INVAL;
+        if ((m.acqsig < 0 || m.acqsig >= NSIG) ||
+            (m.frsig < 0 || m.frsig >= NSIG))
+            return -E_INVAL;
+        p = proc_current();
+        if (!p)
+            return -E_PERM;
+
+        v->vt_mode    = VT_PROCESS;
+        v->vt_waitv   = (uint8_t)(m.waitv ? 1 : 0);
+        v->vt_relsig  = m.relsig;
+        v->vt_acqsig  = m.acqsig;
+        v->vt_frsig   = m.frsig;
+        v->vt_owner   = p->pid;
+        v->vt_newvt   = -1;
+        v->vt_acq_pending = 0;
         return 0;
+    }
 
     case VT_DISALLOCATE:
         /* Terminals are static.  Clearing the session is the only part of
@@ -185,6 +324,10 @@ void tty_init(void)
          * and the kernel has been logging to since boot -- so the boot
          * messages stay on screen and the first shell continues below them. */
         g_vt[i].con = (i == 0) ? 0 : fbcon_alloc();
+        g_vt[i].vt_mode = VT_AUTO;
+        g_vt[i].vt_newvt = -1;
+        g_vt[i].kd_mode = KD_TEXT;
+        g_vt[i].kbd_mode = K_XLATE;
         tty_termios_defaults(&g_vt[i].tio);
     }
 

@@ -1,0 +1,11 @@
+# dsh-lower-model is a profile-wide bundle: the row below is inserted into the
+# composed profile and stays editable from the user patch layer.
+- insert:
+    - id: dsh-lower-model
+      name: dsh-lower-model
+      config:
+        enabled: true
+        # 中文用户默认使用中文手册；改成 auto/en 即可切换。
+        manualLanguage: zh
+        cardLanguage: auto
+        maxTools: 6

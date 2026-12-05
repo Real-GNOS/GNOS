@@ -64,6 +64,7 @@ enum {
     F_FREEZE,
     F_STAT,
     F_CPU_WEIGHT,
+    F_CPU_LATENCY,
     F_CPU_MAX,
     F_CPU_STAT,
     F_PIDS_MAX,
@@ -88,6 +89,7 @@ static const cgfile_t g_files[] = {
     {"cgroup.freeze", F_FREEZE, CG_NCTRLS},
     {"cgroup.stat", F_STAT, CG_NCTRLS},
     {"cpu.weight", F_CPU_WEIGHT, CG_CTRL_CPU},
+    {"cpu.latency", F_CPU_LATENCY, CG_CTRL_CPU},
     {"cpu.max", F_CPU_MAX, CG_CTRL_CPU},
     {"cpu.stat", F_CPU_STAT, CG_CTRL_CPU},
     {"pids.max", F_PIDS_MAX, CG_CTRL_PIDS},
@@ -176,6 +178,10 @@ static void render_file(int cg, int f, cgbuf_t *b)
         break;
     case F_CPU_WEIGHT:
         cg_u64(b, g->weight);
+        cg_char(b, '\n');
+        break;
+    case F_CPU_LATENCY:
+        cg_u64(b, (uint64_t)g->latency);
         cg_char(b, '\n');
         break;
     case F_CPU_MAX:
@@ -380,6 +386,17 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
             return -E_RANGE;
         g->weight = (uint32_t)w;
         cg_refresh_weights_locked();
+        return (int)len;
+    }
+    case F_CPU_LATENCY: {
+        int v;
+        if (parse_s32(&p, &v) < 0)
+            return -E_INVAL;
+        if (v < CG_LATENCY_MIN || v > CG_LATENCY_MAX)
+            return -E_RANGE;
+        /* No cached state to refresh: rq_enqueue() derives the slice from
+         * the effective cpu.latency at every scheduling point. */
+        g->latency = (int32_t)v;
         return (int)len;
     }
     case F_CPU_MAX: {
@@ -710,6 +727,7 @@ int cgfs_mkdir(const char *rel)
     g->next_sibling       = g_cgs[cg].first_child;
     g_cgs[cg].first_child = slot;
     g->weight             = CG_WEIGHT_DEFAULT;
+    g->latency            = CG_LATENCY_DEFAULT;
     g->period_ticks       = CG_PERIOD_DEFAULT_TICKS;
     g->quota_ticks        = 0;
     g->pids_max           = -1;

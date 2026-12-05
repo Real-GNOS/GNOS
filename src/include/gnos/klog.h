@@ -8,11 +8,11 @@
 
 #include <stdint.h>
 
-/* Append raw bytes into the ring (called from debugcon.c). */
+/* Compatibility append into the printk() record ring. */
 void klog_append(const char *s, uint32_t len);
 void klog_dbg_line(const char *s);
 
-/* Allocate the ring early (before the first dbg output). */
+/* No-op: the record ring is static .bss (printk_init() applies loglevels). */
 void klog_init(void);
 
 /* sys_klog(443): op 0 read+drain, 2 read, 3 clear tail, 6 clear all,

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Lower model",
+    "description": "Compacts the system prompt, trims the tool set, and adds a per-turn task card for 0.5B-6B models."
+  }
+}

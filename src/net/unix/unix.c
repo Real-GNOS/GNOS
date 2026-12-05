@@ -47,6 +47,7 @@ typedef struct unix_sock {
     char bound[UNIX_NAME_MAX]; /* pathname we are bound to */
     int  has_path;             /* bound to a pathname (vs socketpair) */
     int  abstract;             /* name lives in the abstract namespace */
+    int  has_vfs_node;         /* a tmpfs VFS_SOCKET node backs this path */
 
     int               listening;
     struct unix_sock *peer; /* connected stream peer */
@@ -162,6 +163,14 @@ void unix_close(int u)
     }
     for (int i = 0; i < s->n_fds; i++)
         vfs_file_unref(s->fds[i]);
+    /* A pathname bind materialised a tmpfs VFS_SOCKET node; remove it when
+     * the socket goes away.  Only the bound (listening) socket owns the node
+     * -- accepted children never called bind() and carry no vfs node -- and
+     * clearing has_vfs_node here makes a repeated close idempotent. */
+    if (s->has_vfs_node) {
+        vfs_socket_unbind(s->bound);
+        s->has_vfs_node = 0;
+    }
     kfree(s->rx);
     s->used = 0;
 }
@@ -183,10 +192,28 @@ static int unix_bind(int u, const char *path, uint32_t len, int abstract)
             !memcmp(g_unix[i].bound, path, len + 1) && i != u)
             return -E_ADDRINUSE;
 
-    memcpy(s->bound, path, len);
-    s->bound[len] = 0;
-    s->has_path   = 1;
-    s->abstract   = abstract;
+    /* Build the NUL-terminated pathname first.  Abstract sockets (Xorg's
+     * @/tmp/.X11-unix/X0) have no filesystem name and stay entirely in the
+     * in-kernel table.  Pathname sockets also get a real tmpfs VFS_SOCKET
+     * node so chmod(2)/stat(2)/unlink(2) work -- dbus and libICE insist on
+     * it.  Nothing is committed to s->bound until the create succeeds, so a
+     * failed bind leaves no half-bound slot. */
+    char pbuf[UNIX_NAME_MAX];
+    memcpy(pbuf, path, len);
+    pbuf[len] = 0;
+    int created = 0;
+    if (!abstract) {
+        int r = vfs_socket_bind(pbuf, 0777);
+        if (r < 0)
+            return r;
+        created = r; /* 1 == node created, 0 == no tmpfs home / skipped */
+    }
+
+    memcpy(s->bound, pbuf, len);
+    s->bound[len]   = 0;
+    s->has_path     = 1;
+    s->abstract     = abstract;
+    s->has_vfs_node = created;
     return 0;
 }
 

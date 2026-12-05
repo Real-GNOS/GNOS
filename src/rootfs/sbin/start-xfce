@@ -18,6 +18,9 @@
 # workaround -- orphaned them from the session: they never received
 # SESSION_MANAGER, xfdesktop bailed on "No window manager registered on
 # screen 0", and the screen stayed an empty root window.  Do not do that.
+# The guarded last-resort fallback near the end is the sole exception: it
+# fires only when xfce4-session failed to spawn xfwm4 at all, and exists so the
+# session still has a window manager while that blocker is being diagnosed.
 X11RUN=/tmp/run
 DBUS_DAEMON=/usr/bin/dbus-daemon
 
@@ -78,8 +81,25 @@ export XDG_DATA_HOME=/tmp/xdg/data
 export XDG_CACHE_HOME=/tmp/xdg/cache
 export FONTCONFIG_FILE=/etc/fonts/fonts.conf
 export XKB_CONFIG_ROOT=/usr/share/X11/xkb
+# GDK must not probe Wayland (/tmp/run/wayland-0 is ECONNREFUSED here) and these
+# desktop/menu/session ids are the ones the stock /etc/xdg/xfce4/xinitrc exports;
+# without them xfce4-session and the XDG autostart entries mis-detect the desktop.
+# ICEAUTHORITY is redirected off read-only /root onto writable tmpfs because
+# setup_environment() opens it O_RDWR|O_CREAT and exits on failure.
+export GDK_BACKEND=x11
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=XFCE
+export XDG_MENU_PREFIX=xfce-
+export DESKTOP_SESSION=xfce
+export ICEAUTHORITY=/tmp/run/ICEauthority
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
+# IceListenForConnections() drops its sockets in /tmp/.ICE-unix; pre-create the
+# sticky dir and the ICEauthority file on tmpfs so setup_environment()/init_display()
+# cannot fail on the read-only ext2 /root.
+mkdir -p /tmp/.ICE-unix
+chmod 1777 /tmp/.ICE-unix
+: > "$ICEAUTHORITY"
 
 # DIAGNOSTIC trace: record every step of start-xfce with a wall-clock stamp so
 # the host can see exactly how far the launch got (and where it died) even when
@@ -115,10 +135,34 @@ trace "pre-xsetroot"
     >/tmp/xsetroot.out 2>&1
 trace "post-xsetroot rc=$?"
 
+# System bus: libxfce4util grabs a ConsoleKit proxy on the system bus at
+# startup; with /run/dbus/system_bus_socket absent the connect gets
+# ECONNREFUSED and the proxy lookup stalls ~100 s.  Bringing up a system bus is
+# best-effort -- any failure here must NOT abort the session.
+mkdir -p /run/dbus
+/usr/bin/timeout 5 $DBUS_DAEMON --system --fork >/dev/null 2>&1
+trace "system bus start attempted rc=$?"
+
 # Session bus: the address lands in a file and in the environment of
-# everything we start afterwards.
+# everything we start afterwards.  xfce-desktop is ::respawn:, so a cached
+# address can point at a bus that died with the previous session; validate it
+# with a bounded Peer.Ping before reusing it and start a fresh daemon if the
+# ping fails, otherwise every client would talk to a ghost bus.
+if [ -f $X11RUN/session-bus ]; then
+    DBUS_SESSION_BUS_ADDRESS=$(cat $X11RUN/session-bus)
+    export DBUS_SESSION_BUS_ADDRESS
+    if /usr/bin/timeout 3 gdbus call --session \
+            --dest org.freedesktop.DBus \
+            --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1; then
+        trace "session-bus cached address still live; reusing"
+    else
+        trace "session-bus cached address stale; removing and starting a fresh bus"
+        rm -f $X11RUN/session-bus
+    fi
+fi
 if [ ! -f $X11RUN/session-bus ]; then
-    $DBUS_DAEMON --session --fork \
+    /usr/bin/timeout 5 $DBUS_DAEMON --session --fork \
         --print-address > $X11RUN/session-bus 2>/dev/null
 fi
 DBUS_SESSION_BUS_ADDRESS=$(cat $X11RUN/session-bus)
@@ -135,8 +179,31 @@ trace "dbus addr=${DBUS_SESSION_BUS_ADDRESS:-<none>}"
 # exits, so launching unconditionally across respawn cycles is harmless; the
 # surviving instance keeps serving.
 /usr/lib/xfce4/xfconf/xfconfd >/tmp/xfconfd.out 2>&1 &
-sleep 1
 trace "xfconfd launched"
+# Give the daemon a moment to own org.xfce.Xfconf on the bus.  A bounded gdbus
+# readiness probe was tried here and wedged the boot: on this kernel a
+# long-lived GDBus client does not reliably exit under timeout(1), so the
+# script hung before xfce4-session was ever launched.  Stage-1 diagnostics
+# already proved the name is owned BEFORE xfce4-session starts, so no probe is
+# needed.  Do not re-add one.
+sleep 1
+
+# gdbusrepro — optional minimal GDBus reproducer for the xfconf peer-call
+# lost-wakeup hang.  Gated by /etc/gdbusrepro.enable (absent by default) so a
+# normal boot is unaffected.  Run it in the BACKGROUND and dump after a fixed
+# sleep: on this kernel a wedged GDBus client cannot be killed by timeout(1),
+# so we never wait on it.  Its step markers go to /tmp/gdbusrepro.out and are
+# shipped to the debugcon by dbgcat below.
+if [ -f /etc/gdbusrepro.enable ]; then
+    /bin/gdbusrepro.elf >/tmp/gdbusrepro.out 2>&1 &
+    REPRO_PID=$!
+    trace "gdbusrepro launched pid=$REPRO_PID"
+    # wait past the 15 s SIGALRM watchdog so the "WEDGED after" line is captured
+    sleep 18
+    /bin/dbgcat.elf /tmp/gdbusrepro.out 2>/dev/null
+    trace "gdbusrepro dumped"
+    kill -9 $REPRO_PID 2>/dev/null || true
+fi
 
 # XFCE session leader.  xfce4-session brings up xfwm4 / xfsettingsd /
 # xfce4-panel / Thunar / xfdesktop from its Failsafe session (in the correct
@@ -147,13 +214,41 @@ trace "xfconfd launched"
 # ourselves: doing so orphans them from the session and reproduces the blank
 # screen.  We simply wait on the session leader and report its exit.
 trace "pre-xfce4-session"
-/usr/bin/xfce4-session >/tmp/xfce.out 2>&1 &
+# XFSM_VERBOSE=1 makes xfce4-session print its startup phase strings into
+# /tmp/xfce.out: a cheap permanent marker for which init phase wedges, without
+# enabling the verbose GLib debug domains (those would flood the file).
+XFSM_VERBOSE=1 /usr/bin/xfce4-session >/tmp/xfce.out 2>&1 &
 SESS_PID=$!
 trace "xfce4-session launched pid=$SESS_PID"
 
 # Hand the session manager's lifetime to the scheduler; when it exits we
-# record that and let xinit tear the server down.
+# record that and let xinit tear the server down.  Meanwhile, capture the
+# session's own output + trace to the debug console so a host can see how far
+# it got without reaching the post-mortem at the end.
 trace "waiting on xfce4-session pid=$SESS_PID"
+sleep 5
+
+# Fallback: on this kernel xfce4-session can stay alive without spawning its
+# Failsafe children.  If no window manager appeared, start the core components
+# directly; this still runs under the same session bus and DISPLAY.  Harmless
+# if xfce4-session already started them (a second instance would just fail to
+# own its name and exit), so it only fires when pgrep finds no xfwm4.
+if ! pgrep -x xfwm4 >/dev/null 2>&1; then
+    trace "xfce4-session did not spawn xfwm4; starting Xfce components directly"
+    /usr/bin/xfwm4            >/tmp/xfwm4.out     2>&1 &
+    /usr/bin/xfsettingsd      >/tmp/xfsettingsd.out 2>&1 &
+    /usr/bin/xfce4-panel      >/tmp/xfce4-panel.out 2>&1 &
+    /usr/bin/xfdesktop        >/tmp/xfdesktop.out   2>&1 &
+    /usr/lib/xfce4/notifyd/xfce4-notifyd >/tmp/xfce4-notifyd.out 2>&1 &
+    sleep 3
+fi
+
+/bin/dbgcat.elf /tmp/xfwm4.out 2>/dev/null
+/bin/dbgcat.elf /tmp/xfdesktop.out 2>/dev/null
+/bin/dbgcat.elf /tmp/xfce4-panel.out 2>/dev/null
+/bin/dbgcat.elf /tmp/xfce.out
+/bin/dbgcat.elf /tmp/xfconfd.out 2>/dev/null
+/bin/dbgcat.elf /tmp/xfce-trace.out 2>/dev/null
 
 wait $SESS_PID
 trace "xfce4-session exited rc=$?"

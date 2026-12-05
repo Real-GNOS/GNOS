@@ -270,6 +270,21 @@ int proc_pick_cpu(proc_t *p)
  * virtual-time units everywhere below. */
 #define EEVDF_SLICE_TICKS 5
 
+/* cpu.latency (0..19, effective = max over the cgroup ancestor chain)
+ * scales the EEVDF slice: every 5 levels halves it, from the 5-tick default
+ * down to a 1-tick floor.  A shorter slice means an earlier virtual
+ * deadline (vruntime + slice), so a latency-sensitive task becomes eligible
+ * and is picked sooner after a wake; the cost is more preemption and less
+ * throughput.  VIRT_UNIT is one real tick in virtual-time units. */
+static uint64_t slice_for_latency(int32_t eff)
+{
+    if (eff < 0)
+        eff = 0;
+    unsigned shift = (unsigned)eff / 5;
+    uint64_t slice = (uint64_t)(EEVDF_SLICE_TICKS * VIRT_UNIT) >> shift;
+    return slice < VIRT_UNIT ? VIRT_UNIT : slice;
+}
+
 /* Virtual-time advance for `used` real ticks at effective weight `w`
  * (CG_NICE0 == 1024 is one default task): dvr = used * 2^20 / w. */
 static uint64_t virt_delta(uint64_t used, uint32_t w)
@@ -2563,6 +2578,11 @@ static void tr_pick(proc_t *root, rq_t *q, proc_t **elig, proc_t **fb, int64_t *
 
 static void rq_enqueue(rq_t *q, proc_t *p)
 {
+    /* Refresh the granted slice from the cgroup's effective cpu.latency on
+     * every (re)enqueue, so a cpu.latency write takes effect at the very
+     * next scheduling point.  g_proc_lock is held here and also protects the
+     * cgroup tree, so cg_eff_latency_locked() needs no lock of its own. */
+    p->slice = slice_for_latency(cg_eff_latency_locked(p->cg));
     /* EEVDF placement: the task re-enters with its remembered vlag,
      * positioned relative to this queue's virtual clock.  Clamped to the
      * placement floor so a task cannot buy its way ahead of its debt. */
@@ -2707,6 +2727,32 @@ void sched_enqueue(proc_t *p)
         return;
     }
     enqueue_fresh(p);
+}
+
+/* Best-effort wake for the [klogd] deferred-console thread (printk.c).
+ * printk() can be entered while this CPU already holds g_proc_lock, so a
+ * blocking spin_lock() would deadlock and schedule() is forbidden from that
+ * context.  A non-blocking acquire keeps the wake safe: a lost race is
+ * harmless because printk_tick() retries on the next timer tick. */
+int proc_try_wake_klogd(void *p)
+{
+    proc_t       *k = (proc_t *)p;
+    uint32_t      expected = 0;
+    unsigned long f;
+
+    if (!k)
+        return -1;
+    local_irq_save(f);
+    if (!__atomic_compare_exchange_n(&g_proc_lock.v, &expected, 1u, 0,
+                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+        local_irq_restore(f);
+        return -1;
+    }
+    if (k->state == PROC_BLOCKED)
+        sched_enqueue(k); /* caller holds g_proc_lock */
+    spin_unlock(&g_proc_lock);
+    local_irq_restore(f);
+    return 0;
 }
 
 /*

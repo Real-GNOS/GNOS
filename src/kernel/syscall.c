@@ -742,7 +742,8 @@ static int64_t sys_fcntl(int fd, int cmd, uint64_t arg)
         /* Access mode (the low two bits) plus, for sockets, the O_NONBLOCK
          * bit that lives in the socket itself.  musl and BusyBox read this to
          * decide whether a connect()/accept()/recv() will block. */
-        int fl = vfs_file_flags(h) & 3;
+        int fl = vfs_file_flags(h);
+        fl     = (fl & 3) | (fl & O_NONBLOCK); /* Linux reports settable flags */
         int s  = vfs_file_sock(h);
         if (s >= 0 && sock_is_nonblock(s))
             fl |= O_NONBLOCK;
@@ -3113,7 +3114,7 @@ static int64_t sys_ioctl(int fd, uint64_t cmd, uint64_t arg)
      * generic "not a terminal" answer still flows through. */
     const vfs_ops_t *ops  = vfs_file_ops(h);
     uint8_t          kind = vfs_file_kind(h);
-    if ((kind == VFS_CHARDEV || kind == VFS_BLOCKDEV) && ops && ops->ioctl) {
+    if ((kind == VFS_CHARDEV || kind == VFS_BLOCKDEV || kind == VFS_ANON) && ops && ops->ioctl) {
         const vfs_node_t *n = vfs_file_node(h);
         int64_t           r = ops->ioctl((vfs_node_t *)n, cmd, arg);
         if (r != -E_NOTTY)

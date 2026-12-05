@@ -33,13 +33,6 @@ set(_objcopy_keep_sections
     -j .data
     -j .rodata
     -j .sdata
-    -j .dynamic
-    -j .dynstr
-    -j .dynsym
-    -j .rel
-    -j .rela
-    -j .rel.*
-    -j .rela.*
     -j .reloc
 )
 

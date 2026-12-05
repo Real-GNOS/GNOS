@@ -1396,6 +1396,28 @@ $(BUILD)/dynhello.elf: src/usr/dynhello.c $(MUSL_GCC)
 	file $@
 endif
 
+# gdbusrepro — ET_DYN GDBus client that step-logs the xfconf peer-call wakeup
+# fd lifecycle (the lost-wakeup that wedges xfce4-session).  Built with the
+# host gcc against host glib headers (2.84, ABI-stable with the rootfs's 2.90)
+# and the rootfs's own musl crt/libc.so/.so.0 files.  musl-gcc is not needed:
+# -nostdlib keeps the host glibc crt out and we link the rootfs's ET_DYN
+# directly, the same PT_INTERP path dynhello proves.  Not in MUSLPROGS: the
+# static rule at 1376 cannot link libgio.
+GDBUSREPRO_SOLIBS := $(MUSL_LIB)/libgio-2.0.so.0 $(MUSL_LIB)/libgobject-2.0.so.0 \
+                     $(MUSL_LIB)/libglib-2.0.so.0 $(MUSL_LIB)/libgmodule-2.0.so.0 \
+                     $(MUSL_LIB)/libz.so.1 $(MUSL_LIB)/libmount.so.1 \
+                     $(MUSL_LIB)/libintl.so.8 $(MUSL_LIB)/libpcre2-8.so.0 \
+                     $(MUSL_LIB)/libffi.so.8
+$(BUILD)/gdbusrepro.elf: src/usr/gdbusrepro.c $(MUSL_CRT)/crt1.o \
+    $(MUSL_CRT)/crti.o $(MUSL_CRT)/crtn.o $(MUSL_LIB)/libc.so $(GDBUSREPRO_SOLIBS) | $(BUILD)/user
+	$(CC) -O0 -g -fPIC -fPIE $(shell pkg-config --cflags gio-2.0) \
+	    -isystem $(abspath $(MUSL_INC)) -I$(USER_DIR) -c -o $(BUILD)/user/gdbusrepro.o $<
+	$(CC) -nostdlib -pie -Wl,-dynamic-linker,/lib/ld-musl-x86_64.so.1 \
+	    -Wl,-z,max-page-size=0x1000 -o $@ $(BUILD)/user/gdbusrepro.o \
+	    $(MUSL_CRT)/crt1.o $(MUSL_CRT)/crti.o $(GDBUSREPRO_SOLIBS) \
+	    $(MUSL_LIB)/libc.so $(MUSL_CRT)/crtn.o
+	file $@
+
 # ---------- initrd (ext2 image holding the user programs) ----------
 # mke2fs -d fills the image straight from a staging directory, so this needs
 # neither a loopback mount nor root.  The feature set is trimmed on purpose:
@@ -1426,7 +1448,7 @@ endif
 ROOTFS_FILES := $(shell find src/rootfs -type f)
 
 $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
-           $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs | $(BUILD)
+           $(BUILD)/gdbusrepro.elf $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs | $(BUILD)
 	rm -rf $(BUILD)/initrd-root
 	mkdir -p $(BUILD)/initrd-root
 	# ---- FHS skeleton (empty dirs are harmless placeholders for now) ----
@@ -1511,6 +1533,10 @@ ifeq ($(USERLAND),src)
 	# way, so USERLAND=alpine gets the same file from the musl package.
 	cp $(BUILD)/dynhello.elf $(BUILD)/initrd-root/bin/dynhello.elf
 endif
+	# gdbusrepro is ET_DYN too; its glib .so dependencies are already in the
+	# tree from the alpine-rootfs copy below.  Copy it after that layer so it
+	# cannot be hidden (alpine-rootfs has no file of this name).
+	cp $(BUILD)/gdbusrepro.elf $(BUILD)/initrd-root/bin/gdbusrepro.elf
 	cp $(MUSL_LIB)/libc.so $(BUILD)/initrd-root/lib/ld-musl-x86_64.so.1
 	cp $(MUSL_LIB)/libc.so $(BUILD)/initrd-root/lib/libc.so
 	# Alpine packages staged by `make autoinstall` ride along on every image
@@ -1770,9 +1796,15 @@ endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/pytho
 	# wedges forever on this kernel, hanging openrc sysinit before any
 	# service runs.  The cosmetic font/keymap setup is not worth the boot;
 	# a plain exit-0 keeps the boot going while the tty path gets fixed.
+	# Alpine 3.25 moved OpenRC's sh tree to /usr/libexec/rc/sh; keep the old
+	# /lib/rc/sh copy too for the hand-built OpenRC (USERLAND=src) layout.
+	mkdir -p $(BUILD)/initrd-root/usr/libexec/rc/sh $(BUILD)/initrd-root/lib/rc/sh
 	printf '#!/bin/sh\n# stub: upstream console font/keymap ioctls wedge (see Makefile)\nexit 0\n' \
-	    > $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
-	chmod 755 $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
+	    > $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh
+	cp $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh \
+	   $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
+	chmod 755 $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh \
+	           $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
 	# Standard Alpine runlevel set: hostname/sysctl/bootmisc/localmount in the
 	# boot runlevel, the local(8) script dir at default.  Without the runlevel
 	# symlinks the openrc runlevels stay empty and "openrc boot/default"
@@ -1798,10 +1830,13 @@ endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/pytho
 	# C resolver actually work: ping/wget do DNS via /etc/resolv.conf, getent
 	# reads /etc/passwd, and `hostname` uses /etc/hostname.
 	cp -a src/rootfs/etc/. $(BUILD)/initrd-root/etc/
-	# Pre-compiled XKB keymap cache: Xorg loads /var/lib/xkb/server-0.xkm
-	# directly instead of forking/exec'ing xkbcomp, which currently fails at
-	# runtime and fatals the server ("Could not invoke xkbcomp").
-	cp -a src/rootfs/var/lib/xkb/. $(BUILD)/initrd-root/var/lib/xkb/
+	# XKB keymap: at startup Xorg pipes the keymap source into xkbcomp
+	# (Popen -> pipe + fork + execl("/bin/sh","sh","-c",...)), which writes
+	# /var/lib/xkb/server-0.xkm; the server then reads and unlinks that file.
+	# xkbcomp ALWAYS runs first, so a pre-compiled .xkm cannot bypass it --
+	# the only requirement is a writable directory for its output.  The
+	# directory ships with the xorg-server package; keep it present.
+	mkdir -p $(BUILD)/initrd-root/var/lib/xkb
 	# Guest-side helper scripts (start-xfce, ...).
 	cp -a src/rootfs/sbin/. $(BUILD)/initrd-root/sbin/
 	cp -a src/rootfs/bin/. $(BUILD)/initrd-root/bin/

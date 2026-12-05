@@ -142,11 +142,38 @@ void tty_kbd_reset_modifiers(void)
  * state).  Pulled out of kbd_irq so the IRQ handler can drain every byte the
  * 8042 has queued without re-reading the data port.
  */
+/* Which keyboard mode the active terminal is in. */
+static int kbd_raw(void)
+{
+    int m = g_vt[g_active].kbd_mode;
+    return m == K_RAW || m == K_MEDIUMRAW;
+}
+
+static int kbd_off(void)
+{
+    return g_vt[g_active].kbd_mode == K_OFF;
+}
+
+/* Translated keyboards emit decoded bytes; raw/off modes must not also inject
+ * translated text. */
+static void kbd_emit(uint8_t c)
+{
+    if (kbd_raw() || kbd_off())
+        return;
+    tty_input_char(c);
+}
+
 static void kbd_feed(uint8_t sc)
 {
     /* The evdev decoder runs first: it wants every byte, prefix included,
      * and keeps its own 0xE0 state -- see drivers/input/ps2/keyboard.c. */
     input_kbd_scancode(sc);
+
+    /* K_RAW/K_MEDIUMRAW (Xorg uses this) wants every scancode verbatim on
+     * the active terminal; translation below still tracks modifiers and VT
+     * hotkeys, but emits no text. */
+    if (kbd_raw())
+        vt_input_raw(&g_vt[g_active], sc);
 
     /* Pause/Break: the whole six-byte sequence is swallowed.  The evdev
      * decoder above has already been given all of it. */
@@ -194,7 +221,7 @@ static void kbd_feed(uint8_t sc)
         const char *seq = kbd_ext_map[code];
         if (seq) {
             while (*seq)
-                tty_input_char((uint8_t)*seq++);
+                kbd_emit((uint8_t)*seq++);
         }
         return;
     }
@@ -236,7 +263,7 @@ static void kbd_feed(uint8_t sc)
     else if (g_ctrl && c == '\\')
         c = 0x1C; /* Ctrl-\ */
 
-    tty_input_char((uint8_t)c);
+    kbd_emit((uint8_t)c);
 }
 
 static void kbd_irq(regs_t *r)

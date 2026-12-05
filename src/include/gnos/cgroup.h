@@ -14,6 +14,8 @@
  *     cgroup.freeze           rw   1 freezes the subtree, 0 thaws it
  *     cgroup.stat             ro   nr_descendants / nr_dying_descendants
  *     cpu.weight              rw   hierarchical share weight (1..10000)
+ *     cpu.latency             rw   latency priority (0..19, default 0;
+ *                                 higher = lower scheduling latency)
  *     cpu.max                 rw   quota/period bandwidth cap in usec
  *     cpu.stat                ro   usage_usec throttled_usec nr_throttled
  *     pids.max                rw   task-count cap ("max" = unlimited)
@@ -68,6 +70,15 @@
 #define CG_WEIGHT_MAX     10000
 #define CG_WEIGHT_DEFAULT 100
 
+/* cpu.latency is a latency *priority* (0..19), not a latency budget: a
+ * higher value requests a shorter EEVDF slice and therefore lower
+ * scheduling latency.  A task's effective value is the maximum along its
+ * cgroup ancestor chain, so a latency-sensitive parent protects its whole
+ * subtree (children may only become more sensitive). */
+#define CG_LATENCY_MIN     0
+#define CG_LATENCY_MAX     19
+#define CG_LATENCY_DEFAULT 0
+
 /* Effective weight of a default (weight 100) task, the NICE_0 anchor every
  * virtual-time accounting rate is scaled against. */
 #define CG_NICE0 1024
@@ -108,6 +119,12 @@ uint32_t cg_subtree(int cg);
  * used by the scheduler's charge hook.  Caller holds the sched lock. */
 uint32_t cg_weight(int cg);
 uint32_t cg_eff_weight(int cg);
+
+/* Effective (hierarchical) cpu.latency of a task in this cgroup: the
+ * maximum (most latency-sensitive) value along the ancestor chain.  The
+ * _locked form is for the scheduler, which already holds g_proc_lock. */
+int32_t cg_eff_latency(int cg);
+int32_t cg_eff_latency_locked(int cg);
 
 /* ---- lifecycle ---------------------------------------------------------- */
 

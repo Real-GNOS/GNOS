@@ -136,10 +136,48 @@ static int32_t tty_node_ioctl(vfs_node_t *n, uint64_t cmd, uint64_t arg)
     case VT_GETMODE:
     case VT_SETMODE:
     case VT_GETSTATE:
+    case VT_RELDISP:
     case VT_ACTIVATE:
     case VT_WAITACTIVE:
     case VT_DISALLOCATE:
         return vt_ioctl(v, cmd, arg);
+
+    /* ---- KD console ioctls (Linux <linux/kd.h>) ---------------------- */
+    case KDGETMODE:
+        if (!user_ptr_ok(arg, sizeof(int)))
+            return -E_FAULT;
+        *(int *)(uintptr_t)arg = v->kd_mode;
+        return 0;
+    case KDSETMODE:
+        if (arg != KD_TEXT && arg != KD_GRAPHICS)
+            return -E_INVAL;
+        v->kd_mode = (uint8_t)arg;
+        return 0;
+    case KDGKBMODE:
+        if (!user_ptr_ok(arg, sizeof(int)))
+            return -E_FAULT;
+        *(int *)(uintptr_t)arg = v->kbd_mode;
+        return 0;
+    case KDSKBMODE:
+        if (arg > K_OFF)
+            return -E_INVAL;
+        v->kbd_mode = (uint8_t)arg;
+        return 0;
+    case KDGKBTYPE:
+        if (!user_ptr_ok(arg, sizeof(int)))
+            return -E_FAULT;
+        *(int *)(uintptr_t)arg = KB_101;
+        return 0;
+    case KDGETLED:
+        if (!user_ptr_ok(arg, sizeof(int)))
+            return -E_FAULT;
+        *(int *)(uintptr_t)arg = 0;
+        return 0;
+    case KDSETLED:
+        return 0;
+    case KDENABIO:
+    case KDDISABIO:
+        return 0;
 
     default:
         return -E_NOTTY;

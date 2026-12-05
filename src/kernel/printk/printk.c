@@ -21,12 +21,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "printk.h"
-#include "smp.h"
-#include "kstring.h"
-#include "drm_vsnprintf.h"
-#include "timer.h"
-#include "vfs.h"
+#include <gnos/printk.h>
+#include <gnos/smp.h>
+#include <gnos/kstring.h>
+#include <drm/drm_vsnprintf.h>
+#include <gnos/timer.h>
+#include <gnos/vfs.h>
+#include <gnos/vmm.h> /* user_ptr_ok() */
 
 #define LOG_BUF_MAX  (256u * 1024u)
 #define LOG_ALIGN    8u

@@ -1598,6 +1598,48 @@ int vfs_unlink(const char *path)
     return r;
 }
 
+/* AF_UNIX bind() materialises a VFS_SOCKET node in tmpfs so that chmod(2),
+ * stat(2) and unlink(2) work on bound pathname sockets (/tmp/dbus-*, libICE's
+ * /tmp/.ICE-unix/NNNN, ...).  Mirrors the O_CREAT path in vfs_file_open().
+ *
+ * Returns 1 when a node was actually created, 0 when there is no tmpfs home
+ * for the path (or the create could not be completed) and the in-kernel bind
+ * is still valid, or a negative errno for a genuine name collision.  Only a
+ * positive return means unix_close() has a node to remove. */
+int vfs_socket_bind(const char *path, uint32_t mode)
+{
+    dcache_flush(); /* namespace or metadata is about to change */
+    char     rel[GNUOS_PATH_MAX];
+    tmpfs_t *fs = vfs_route_tmpfs(path, rel);
+    if (!fs)
+        return 0; /* no tmpfs mount for this path -- no VFS node to create */
+    int c = tmpfs_create_socket(fs, rel, mode);
+    if (c == -E_EXIST)
+        return -E_ADDRINUSE; /* the name is taken: Linux fails bind() */
+    if (c < 0)
+        return 0; /* missing parent / pool full: keep the in-kernel bind */
+    inotify_event_fire(path, IN_CREATE, 0);
+    inotify_event_fire(dirname_of(path), IN_CREATE, 0);
+    return 1;
+}
+
+void vfs_socket_unbind(const char *path)
+{
+    uint64_t size;
+    int      kind;
+    /* Only remove the exact VFS_SOCKET node we created.  User space may have
+     * unlink(2)'d it already, or replaced the name with a regular file or a
+     * directory -- neither should be deleted by a socket close(). */
+    if (vfs_stat(path, &size, &kind) < 0 || kind != VFS_SOCKET)
+        return;
+    if (vfs_unlink(path) == 0) {
+        /* tmpfs_unlink() does not emit IN_DELETE (the ext2 branch does);
+         * mirror the IN_CREATE fired by vfs_socket_bind(). */
+        inotify_event_fire(path, IN_DELETE, 0);
+        inotify_event_fire(dirname_of(path), IN_DELETE, 0);
+    }
+}
+
 /*
  * rmdir(84).  The ext2 layer already knows how to remove a directory (see
  * ext2_unlink's isdir branch: it refuses a non-empty one with ENOTEMPTY and

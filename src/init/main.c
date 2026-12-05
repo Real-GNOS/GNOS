@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+}/* SPDX-License-Identifier: GPL-2.0 */
 /*
  * main.c — GNOS 64-bit kernel (GNOSKr.elf), booted by Limine. (GPLv2)
  *
@@ -54,6 +54,7 @@
 #include <gnos/pty.h>
 #include <gnos/audiodev.h>
 #include <gnos/klog.h>
+#include <gnos/printk.h>
 #include <gnos/cpuid.h>
 #include <gnos/pagecache.h>
 #include <gnos/slab.h>
@@ -367,6 +368,10 @@ void kernel_main(void)
      * Read the Limine command line and act on init=/console= before we print
      * the first boot message, so the chosen sink is in effect immediately. */
     parse_boot_cmdline();
+    /* The record ring is valid from the first instruction (static .bss), but
+     * the loglevels, registered consoles and boot params (loglevel=/quiet/
+     * log_buf_len=) are only applied once the command line has been parsed. */
+    printk_init(g_boot_cmdline);
     fbcon_init(&g_bi);
     console_puts("GNOS (x86-64) booted via Limine\n");
 

@@ -3237,6 +3237,26 @@ def sniff_video_source(page, video_select: dict, logger: logging.Logger,
                                            skip_hash_like, min_real_bytes,
                                            real_hosts)]
         skipped = len(raw_items) - len(items)
+
+        def is_playlist(u, ctype):
+            return bool(PLAYLIST_EXT.search(u)) or "mpegurl" in safe_text(ctype).lower()
+
+        def is_real_video(u, ctype):
+            """真实视频文件：URL 带 .mp4 等扩展名，或响应明确是 video/*。
+            抖音真实 CDN（douyinvod.com）常完全没有扩展名，只能靠 MIME 认。"""
+            if is_playlist(u, ctype):
+                return False
+            return bool(VIDEO_FILE_EXT.search(u)) or \
+                "video/" in safe_text(ctype).lower()
+
+        def pick_best(lst):
+            """同一批合格候选里，优先真实作品 CDN（douyinvod.com），再挑体积最大。"""
+            if not lst:
+                return None
+            cdn = [x for x in lst if is_real_cdn_host(x[0], real_hosts)]
+            pool = cdn or lst
+            return max(pool, key=lambda x: x[1])
+
         # P2：把本轮合格候选 URL 收集起来，供多 CDN 镜像抽样校验
         if collector is not None:
             for u, (sz, ct) in items:
@@ -3261,25 +3281,6 @@ def sniff_video_source(page, video_select: dict, logger: logging.Logger,
             mb = size / 1024 / 1024 if size else 0
             logger.info(f"[嗅探]     {short_url_for_log(url)}  "
                         f"{mb:.2f}MB  [{safe_text(ctype)}]")
-
-        def is_playlist(u, ctype):
-            return bool(PLAYLIST_EXT.search(u)) or "mpegurl" in safe_text(ctype).lower()
-
-        def is_real_video(u, ctype):
-            """真实视频文件：URL 带 .mp4 等扩展名，或响应明确是 video/*。
-            抖音真实 CDN（douyinvod.com）常完全没有扩展名，只能靠 MIME 认。"""
-            if is_playlist(u, ctype):
-                return False
-            return bool(VIDEO_FILE_EXT.search(u)) or \
-                "video/" in safe_text(ctype).lower()
-
-        def pick_best(lst):
-            """同一批合格候选里，优先真实作品 CDN（douyinvod.com），再挑体积最大。"""
-            if not lst:
-                return None
-            cdn = [x for x in lst if is_real_cdn_host(x[0], real_hosts)]
-            pool = cdn or lst
-            return max(pool, key=lambda x: x[1])
 
         # 只认真实视频文件；m3u8 是纯文本播放列表，绝不当 mp4
         qualified = [(u, s, c) for u, (s, c) in items

@@ -39,6 +39,7 @@ int tmpfs_readdir(tmpfs_t *fs, const char *rel, uint32_t index, char *name, uint
 /* Mutating operations; return 0 or a negative errno. */
 int tmpfs_mkdir(tmpfs_t *fs, const char *rel, uint32_t mode);
 int tmpfs_create_file(tmpfs_t *fs, const char *rel, uint32_t mode);
+int tmpfs_create_socket(tmpfs_t *fs, const char *rel, uint32_t mode);
 int tmpfs_unlink(tmpfs_t *fs, const char *rel);
 int tmpfs_rmdir(tmpfs_t *fs, const char *rel);
 int tmpfs_symlink(tmpfs_t *fs, const char *target, const char *rel);

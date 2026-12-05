@@ -56,9 +56,9 @@ panic() ─> printk_zap_locks() ─> console_flush_on_panic() (sync, ignore logl
 ## Files
 
 **New**
-- `src/kernel/printk/printk.h` — public API. Guard `GNUCOS_PRINTK_H` (basename unique →
-  `check-hdrs` safe). Co-located with the other printk headers, following `klog.h`/
-  `console.h`/`debugcon.h` convention. SPDX + explanatory paragraph (CONTRIBUTING.md.en).
+- `src/include/gnos/printk.h` — public API. Guard `GNUCOS_PRINTK_H` (basename unique →
+  `check-hdrs` safe). Lives with the other first-party headers under `include/gnos/`,
+  following upstream's header unification. SPDX + explanatory paragraph (CONTRIBUTING.md.en).
 - `src/kernel/printk/printk.c` — core: ring, records, cont, levels, console registry,
   deferred state, per-CPU contexts, panic flush, syslog ops.
 

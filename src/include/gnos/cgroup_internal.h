@@ -18,6 +18,7 @@ typedef struct cgroup {
     char name[CG_NAME_MAX + 1];
 
     uint32_t weight;      /* cpu.weight, 1..10000 */
+    int32_t  latency;     /* cpu.latency, CG_LATENCY_MIN..CG_LATENCY_MAX */
     uint32_t subtree_ctl; /* controllers enabled for our children */
 
     /* ---- cpu accounting (real ticks; SCHED_HZ = 100) ----------------- */

@@ -296,6 +296,9 @@ static void hw_sched_bringup(const vibeos_boot_info_t *boot_info) {
                                    * through the C library. */
                                   "sh /corpus/progs5.sh\n"
                                   "sh /corpus/run.sh\n"
+                                  /* Autostart OpenRC (no patch) via busybox sh. */
+                                  "echo OPENRC_AUTOSTART\n"
+                                  "EFI/BOOT/BUSYBOX.ELF sh -c '/sbin/openrc sysinit; /sbin/openrc boot; /sbin/openrc default'\n"
                                   /* The last thing the self-test says. The boot
                                    * harness waits for this before driving the
                                    * kernel CLI, so a slower build cannot have

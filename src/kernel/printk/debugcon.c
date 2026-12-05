@@ -16,7 +16,7 @@
  */
 #include <stdint.h>
 #include <gnos/debugcon.h>
-#include "printk.h"
+#include <gnos/printk.h>
 #include <gnos/console.h>
 #include <gnos/kstring.h>
 #include <gnos/serial8250.h>

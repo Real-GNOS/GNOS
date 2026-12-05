@@ -380,11 +380,16 @@ typedef struct {
 #define SIGHUP  1
 #define SIGINT  2
 #define SIGQUIT 3
+#define SIGILL  4
 /* SIGTRAP is only produced by ptrace: the tracer's wait status after a
  * PTRACE_SYSCALL/PTRACE_CONT stop. */
 #define SIGTRAP 5
+#define SIGABRT 6
+#define SIGFPE  8
 #define SIGKILL 9
+#define SIGUSR1 10 /* VT_PROCESS release signal used by Xorg */
 #define SIGSEGV 11
+#define SIGUSR2 12 /* VT_PROCESS acquire signal used by Xorg */
 #define SIGPIPE 13
 #define SIGALRM 14
 #define SIGTERM 15
@@ -503,9 +508,38 @@ typedef struct {
 #define VT_GETMODE     0x5601 /* struct vt_mode *                         */
 #define VT_SETMODE     0x5602 /* struct vt_mode *                         */
 #define VT_GETSTATE    0x5603 /* struct vt_stat *                         */
+#define VT_RELDISP     0x5605 /* int: VT_PROCESS release/acquire ack      */
 #define VT_ACTIVATE    0x5606 /* int: switch to this terminal             */
 #define VT_WAITACTIVE  0x5607 /* int: block until it is the one on screen */
 #define VT_DISALLOCATE 0x5608 /* int: release a terminal                  */
+
+/* Console display/keyboard modes (Linux <linux/kd.h>).  Xorg uses
+ * KDSETMODE(KD_GRAPHICS) to own the framebuffer and KDSKBMODE(K_RAW) to get
+ * raw scancodes from the keyboard instead of translated text. */
+#define KDGETMODE      0x4B3B
+#define KDSETMODE      0x4B3A
+#define KD_TEXT        0x00
+#define KD_GRAPHICS    0x01
+
+#define KDGKBMODE      0x4B44
+#define KDSKBMODE      0x4B45
+#define KDGKBTYPE      0x4B33
+#define KDGETLED       0x4B31
+#define KDSETLED       0x4B32
+#define KDENABIO       0x4B36
+#define KDDISABIO      0x4B37
+
+#define K_RAW          0x00 /* raw scancodes                  */
+#define K_XLATE        0x01 /* translated text (default)      */
+#define K_MEDIUMRAW    0x02 /* raw keycodes with E0/E1 flags  */
+#define K_UNICODE      0x03 /* UTF-8 translated text          */
+#define K_OFF          0x04 /* no input at all                */
+#define KB_84          0x01
+#define KB_101         0x02
+#define KB_OTHER       0x03
+#define KB_LED_SCROLL  0x01
+#define KB_LED_NUM     0x02
+#define KB_LED_CAPS    0x04
 
 /* VT_GETSTATE payload.  v_state is a bitmap of terminals in use, bit N for
  * terminal N, with bit 0 set for historical reasons. */
@@ -515,8 +549,10 @@ typedef struct {
     uint16_t v_state;  /* bitmap of allocated terminals */
 } vt_stat_t;
 
-/* VT_GETMODE/VT_SETMODE payload.  Only VT_AUTO is supported: the kernel
- * switches terminals by itself and never asks a process for permission. */
+/* VT_GETMODE/VT_SETMODE payload.  VT_AUTO lets the kernel switch on its own
+ * authority; VT_PROCESS hands control to the process that set the mode: a
+ * switch away sends relsig and waits for VT_RELDISP(1), a switch back sends
+ * acqsig.  This is the handshake Xorg needs. */
 #define VT_AUTO    0x00
 #define VT_PROCESS 0x01
 
@@ -906,6 +942,8 @@ typedef struct {
 #define CLOCK_REALTIME_COARSE    5
 #define CLOCK_MONOTONIC_COARSE   6
 #define CLOCK_BOOTTIME           7
+#define CLOCK_REALTIME_ALARM     8
+#define CLOCK_BOOTTIME_ALARM     9
 
 /*
  * statfs(137)/fstatfs(138).  Linux's x86-64 struct statfs, byte for byte as

@@ -2884,3 +2884,96 @@
 2026-11-08 11:38:05 [INFO] [Cookie] 清理掉 1 条无效/过期 Cookie
 2026-11-08 11:38:05 [INFO] [Cookie] 已注入 46 条登录态 Cookie: IsDouyinActive, UIFID, UIFID_TEMP, __ac_signature, __security_mc_1_s_sdk_crypt_sdk, architecture, bd_ticket_guard_client_data, bd_ticket_guard_client_web_domain, bd_ticket_guard_core_version, bd_ticket_guard_regenerate_keys_time, bd_ticket_guard_server_data, bd_ticket_guard_web_domain, biz_trace_id, device_web_cpu_core, device_web_memory_size, dy_sheight, dy_swidth, enter_pc_once, fg_uid, fpk1, fpk2, has_biz_token, home_can_add_dy_2_desktop, is_staff_user, is_support_rtm_web_ts, login_time, n_mh, odin_tt, passport_assist_user, passport_csrf_token, passport_csrf_token_default, s_v_web_id, session_tlb_tag, sessionid, sessionid_ss, sid_guard, sid_tt, sid_ucp_v1, ssid_ucp_v1, strategyABtestKey, stream_recommend_feed_params, ttwid, uid_tt, uid_tt_ss, web_sign_token, x-web-secsdk-uid （值已隐藏；保存于 2026-11-08T11:33:02）
 2026-11-08 11:38:06 [ERROR] [刷新] 新 Cookie 实测无法访问登录数据（疑似被风控/会话被换），保持原有 Cookie 不变
+2026-11-22 20:37:26 [INFO] [伪装] 版本链自洽：douyin/8.7.0 Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | Windows 11 24H2
+2026-11-22 20:37:26 [ERROR] 当前输出端是终端，如果想要强制输出，请用 -f；若要下载到文件，请用 -d DIR 或 -o PATH
+2026-11-22 20:37:57 [INFO] [伪装] 版本链自洽：douyin/8.7.0 Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | Windows 11 24H2
+2026-11-22 20:37:57 [INFO] 共识别到 1 个链接（已按出现顺序去重）
+2026-11-22 20:37:57 [INFO] 标准输出模式：日志固定写入 stderr / 日志文件，不会混入视频流
+2026-11-22 20:37:57 [INFO] 标准输出模式：日志固定写入 stderr / 日志文件；并行度强制为 1，避免多段二进制交错
+2026-11-22 20:37:57 [INFO] 标准输出模式：已自动关闭失败重试，避免重复写出污染数据流
+2026-11-22 20:37:57 [INFO] [1/1] 处理: https://v.douyin.com/FAEZ5M5nwwo/
+2026-11-22 20:37:57 [INFO] [伪装] douyin/8.7.0 awemePcClient Windows PC 客户端 | Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | 操作系统: Windows 11 24H2 (navigator.platform=Win32, UA-CH=Windows 15.0.0)
+2026-11-22 20:37:57 [INFO] [伪装] 注入 Electron 运行时变量: window.process / require / ipcRenderer / electron / DouyinBridge / TTElectron / __douyin_pc_client__
+2026-11-22 20:37:57 [INFO] [Cookie] 清理掉 7 条无效/过期 Cookie
+2026-11-22 20:37:57 [INFO] [Cookie] 已注入 39 条登录态 Cookie: UIFID, UIFID_TEMP, __ac_signature, __security_mc_1_s_sdk_crypt_sdk, architecture, bd_ticket_guard_client_data, bd_ticket_guard_client_web_domain, bd_ticket_guard_regenerate_keys_time, bd_ticket_guard_server_data, bd_ticket_guard_web_domain, biz_trace_id, device_web_cpu_core, device_web_memory_size, enter_pc_once, fg_uid, fpk1, fpk2, has_biz_token, is_staff_user, is_support_rtm_web_ts, login_time, n_mh, odin_tt, passport_assist_user, passport_csrf_token, passport_csrf_token_default, s_v_web_id, session_tlb_tag, sessionid, sessionid_ss, sid_guard, sid_tt, sid_ucp_v1, ssid_ucp_v1, ttwid, uid_tt, uid_tt_ss, web_sign_token, x-web-secsdk-uid （值已隐藏；保存于 2026-11-08T11:33:02）
+2026-11-22 20:37:57 [INFO] 正在打开: https://v.douyin.com/FAEZ5M5nwwo/
+2026-11-22 20:38:17 [INFO] [重定向] 浏览器跳转链: https://v.douyin.com/FAEZ5M5nwwo/ -> https://www.iesdouyin.com/share/video/7698646308043339171/?region=CN&mid=7698646335033887529&u_code=3d44ahdm0hlg&did=MS4wLjABAAAAKCQ3ZJufzwv-0f-_fVvYROQ_Zlff_XuASC5GA0WlBxr9DFo5e7zlttZE7cLwgoNO&iid=MS4wLjABAAAACh9iatON5xbZqflK9_K707TED38vXOJB96s95FID-DAIcyuBnbEjwn0FJxnkOAgi&with_sec_did=1&video_share_track_ver=&titleType=title&share_sign=wEB82q2j9zJY2a0IqYrzssc1a1jvf_bF5yi7iafsqZ0-&share_version=410000&ts=1795350865&from_aid=1128&from_ssr=1&share_track_info=%7B%22link_description_type%22%3A%22%22%7D&utm_source=copy&utm_campaign=client_share&utm_medium=android&app=aweme&ug_share_id=cca6ae52c029c_1795350881900&activity_info=%7B%22social_author_id%22%3A%221159301216876336%22%2C%22social_share_id%22%3A%223404528428809230_1795350881899%22%2C%22social_share_time%22%3A%221795350881%22%2C%22social_share_user_id%22%3A%223404528428809230%22%7D&share_extra_params=%7B%22schema_type%22%3A%221%22%7D -> https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link -> https://www.douyin.com/video/7698646308043339171
+2026-11-22 20:38:17 [INFO] [重定向] 最终页面: https://www.douyin.com/video/7698646308043339171
+2026-11-22 20:38:17 [INFO] [嗅探] 第 1/8 次刷新 https://www.douyin.com/video/7698646308043339171
+2026-11-22 20:38:27 [INFO] [嗅探]   视频已就绪/已触发播放，开始结算本轮响应
+2026-11-22 20:38:33 [INFO] [嗅探]   本轮无有效候选，继续刷新
+2026-11-22 20:38:35 [INFO] [嗅探] 第 2/8 次刷新 https://www.douyin.com/video/7698646308043339171
+2026-11-22 20:38:38 [INFO] [交互] 已点击播放目标 video
+2026-11-22 20:38:43 [INFO] [交互] 检测到登录浮层(#login-panel-new) 「登录后免费畅享高清视频
+扫码登录
+如何扫码
+
+打开「抖音APP」点击左上角
+
+扫一扫
+
+验证码登录
+」，正在关闭 (第 1 次)
+2026-11-22 20:38:43 [INFO] [交互]   已点击关闭按钮 #douyin_login_comp_flat_panel_header > div:last-child
+2026-11-22 20:38:43 [INFO] [交互]   兜底移除 3 个浮层节点并解锁页面滚动
+2026-11-22 20:38:44 [INFO] [交互] 登录浮层已处理，播放器可以继续触发
+2026-11-22 20:38:44 [INFO] [交互] 已点击播放目标 video
+2026-11-22 20:38:45 [INFO] [嗅探]   视频已就绪/已触发播放，开始结算本轮响应
+2026-11-22 20:38:51 [ERROR] 解析失败 https://v.douyin.com/FAEZ5M5nwwo/: cannot access local variable 'is_real_video' where it is not associated with a value
+2026-11-22 20:38:51 [ERROR] 最终失败: https://v.douyin.com/FAEZ5M5nwwo/；该链接未向 stdout 写出任何字节（校验不通过的文件一律丢弃），此前已写出的链接不受影响
+2026-11-22 20:38:51 [INFO] 完成: 成功 0/1
+2026-11-22 20:39:49 [INFO] [伪装] 版本链自洽：douyin/8.7.0 Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | Windows 11 24H2
+2026-11-22 20:39:49 [INFO] 共识别到 1 个链接（已按出现顺序去重）
+2026-11-22 20:39:49 [INFO] 标准输出模式：日志固定写入 stderr / 日志文件，不会混入视频流
+2026-11-22 20:39:49 [INFO] 标准输出模式：日志固定写入 stderr / 日志文件；并行度强制为 1，避免多段二进制交错
+2026-11-22 20:39:49 [INFO] 标准输出模式：已自动关闭失败重试，避免重复写出污染数据流
+2026-11-22 20:39:49 [INFO] [1/1] 处理: https://v.douyin.com/FAEZ5M5nwwo/
+2026-11-22 20:39:49 [INFO] [伪装] douyin/8.7.0 awemePcClient Windows PC 客户端 | Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | 操作系统: Windows 11 24H2 (navigator.platform=Win32, UA-CH=Windows 15.0.0)
+2026-11-22 20:39:49 [INFO] [伪装] 注入 Electron 运行时变量: window.process / require / ipcRenderer / electron / DouyinBridge / TTElectron / __douyin_pc_client__
+2026-11-22 20:39:49 [INFO] [Cookie] 清理掉 7 条无效/过期 Cookie
+2026-11-22 20:39:49 [INFO] [Cookie] 已注入 39 条登录态 Cookie: UIFID, UIFID_TEMP, __ac_signature, __security_mc_1_s_sdk_crypt_sdk, architecture, bd_ticket_guard_client_data, bd_ticket_guard_client_web_domain, bd_ticket_guard_regenerate_keys_time, bd_ticket_guard_server_data, bd_ticket_guard_web_domain, biz_trace_id, device_web_cpu_core, device_web_memory_size, enter_pc_once, fg_uid, fpk1, fpk2, has_biz_token, is_staff_user, is_support_rtm_web_ts, login_time, n_mh, odin_tt, passport_assist_user, passport_csrf_token, passport_csrf_token_default, s_v_web_id, session_tlb_tag, sessionid, sessionid_ss, sid_guard, sid_tt, sid_ucp_v1, ssid_ucp_v1, ttwid, uid_tt, uid_tt_ss, web_sign_token, x-web-secsdk-uid （值已隐藏；保存于 2026-11-08T11:33:02）
+2026-11-22 20:39:49 [INFO] 正在打开: https://v.douyin.com/FAEZ5M5nwwo/
+2026-11-22 20:40:03 [INFO] [重定向] 浏览器跳转链: https://v.douyin.com/FAEZ5M5nwwo/ -> https://www.iesdouyin.com/share/video/7698646308043339171/?region=CN&mid=7698646335033887529&u_code=3d44ahdm0hlg&did=MS4wLjABAAAAKCQ3ZJufzwv-0f-_fVvYROQ_Zlff_XuASC5GA0WlBxr9DFo5e7zlttZE7cLwgoNO&iid=MS4wLjABAAAACh9iatON5xbZqflK9_K707TED38vXOJB96s95FID-DAIcyuBnbEjwn0FJxnkOAgi&with_sec_did=1&video_share_track_ver=&titleType=title&share_sign=wEB82q2j9zJY2a0IqYrzssc1a1jvf_bF5yi7iafsqZ0-&share_version=410000&ts=1795350865&from_aid=1128&from_ssr=1&share_track_info=%7B%22link_description_type%22%3A%22%22%7D&utm_source=copy&utm_campaign=client_share&utm_medium=android&app=aweme&ug_share_id=cca6ae52c029c_1795350881900&activity_info=%7B%22social_author_id%22%3A%221159301216876336%22%2C%22social_share_id%22%3A%223404528428809230_1795350881899%22%2C%22social_share_time%22%3A%221795350881%22%2C%22social_share_user_id%22%3A%223404528428809230%22%7D&share_extra_params=%7B%22schema_type%22%3A%221%22%7D -> https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link
+2026-11-22 20:40:03 [INFO] [重定向] 最终页面: https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link
+2026-11-22 20:40:03 [INFO] [嗅探] 第 1/8 次刷新 https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link
+2026-11-22 20:40:06 [INFO] [嗅探]   视频已就绪/已触发播放，开始结算本轮响应
+2026-11-22 20:40:12 [INFO] [嗅探]   本轮候选(1):
+2026-11-22 20:40:12 [INFO] [嗅探]     https://v26-web.douyinvod.com/e59f972c32cc2ccba8343bf9f634…BB900F98&__vid=7698646308043339171  4.29MB  [video/mp4]
+2026-11-22 20:40:12 [INFO] [时长] 从播放器 DOM 读到总时长: 00:21 = 21s（用作 --minutes 的下限）
+2026-11-22 20:40:12 [WARNING] --minutes 的重封装只在落盘模式生效；stdout 流模式始终输出完整文件（不低于视频时长）
+2026-11-22 20:40:12 [INFO] 选定视频源: https://v26-web.douyinvod.com/e59f972c32cc2ccba8343bf9f634…BB900F98&__vid=7698646308043339171  (4.29MB / video/mp4)
+2026-11-22 20:40:12 [INFO] [极速][P1] 4496575 字节 / 4 块并发 (1 个 CDN 出口) / 起点 0 / 每块约 1.07MB
+2026-11-22 20:40:13 [INFO] [极速][P1] 全部 4 块写入完成，覆盖 4496575/4496575 字节，4.1 MB/s
+2026-11-22 20:40:13 [INFO] [完整性] MP4 顶层 box 完整: ftyp,moov,free,mdat
+2026-11-22 20:40:13 [INFO] [完整性] 校验通过: 4496575 字节 / 期望 4496575
+2026-11-22 20:40:13 [INFO] 已向标准输出写出 4.29 MB（完整性校验通过）
+2026-11-22 20:40:13 [INFO] 完成: 成功 1/1
+2026-11-22 20:40:51 [INFO] [伪装] 版本链自洽：douyin/8.7.0 Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | Windows 11 24H2
+2026-11-22 20:40:51 [ERROR] -o 需要文件路径；若要输出到目录，请用 -d DIR
+2026-11-22 20:40:56 [INFO] [伪装] 版本链自洽：douyin/8.7.0 Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | Windows 11 24H2
+2026-11-22 20:40:56 [INFO] 共识别到 1 个链接（已按出现顺序去重）
+2026-11-22 20:40:56 [INFO] [极速] P0 连接复用/大块读(512KB) / P1 单文件 6 块 Range 并发 / P2 多CDN分流=开 / P3 sendfile+轻量ffprobe
+2026-11-22 20:40:56 [INFO] [并行] 落盘模式，4 个工作线程；已完整文件直接跳过、不完整文件断点续传；固定短延迟重试，不做指数退避
+2026-11-22 20:40:56 [INFO] [1/1] 处理: https://v.douyin.com/FAEZ5M5nwwo/
+2026-11-22 20:40:56 [INFO] [伪装] douyin/8.7.0 awemePcClient Windows PC 客户端 | Electron/36.4.0 Chrome/136.0.7103.149 Node/22.14.0 | 操作系统: Windows 11 24H2 (navigator.platform=Win32, UA-CH=Windows 15.0.0)
+2026-11-22 20:40:56 [INFO] [伪装] 注入 Electron 运行时变量: window.process / require / ipcRenderer / electron / DouyinBridge / TTElectron / __douyin_pc_client__
+2026-11-22 20:40:56 [INFO] [Cookie] 清理掉 7 条无效/过期 Cookie
+2026-11-22 20:40:56 [INFO] [Cookie] 已注入 39 条登录态 Cookie: UIFID, UIFID_TEMP, __ac_signature, __security_mc_1_s_sdk_crypt_sdk, architecture, bd_ticket_guard_client_data, bd_ticket_guard_client_web_domain, bd_ticket_guard_regenerate_keys_time, bd_ticket_guard_server_data, bd_ticket_guard_web_domain, biz_trace_id, device_web_cpu_core, device_web_memory_size, enter_pc_once, fg_uid, fpk1, fpk2, has_biz_token, is_staff_user, is_support_rtm_web_ts, login_time, n_mh, odin_tt, passport_assist_user, passport_csrf_token, passport_csrf_token_default, s_v_web_id, session_tlb_tag, sessionid, sessionid_ss, sid_guard, sid_tt, sid_ucp_v1, ssid_ucp_v1, ttwid, uid_tt, uid_tt_ss, web_sign_token, x-web-secsdk-uid （值已隐藏；保存于 2026-11-08T11:33:02）
+2026-11-22 20:40:56 [INFO] 正在打开: https://v.douyin.com/FAEZ5M5nwwo/
+2026-11-22 20:40:59 [INFO] [重定向] 浏览器跳转链: https://v.douyin.com/FAEZ5M5nwwo/ -> https://www.iesdouyin.com/share/video/7698646308043339171/?region=CN&mid=7698646335033887529&u_code=3d44ahdm0hlg&did=MS4wLjABAAAAKCQ3ZJufzwv-0f-_fVvYROQ_Zlff_XuASC5GA0WlBxr9DFo5e7zlttZE7cLwgoNO&iid=MS4wLjABAAAACh9iatON5xbZqflK9_K707TED38vXOJB96s95FID-DAIcyuBnbEjwn0FJxnkOAgi&with_sec_did=1&video_share_track_ver=&titleType=title&share_sign=wEB82q2j9zJY2a0IqYrzssc1a1jvf_bF5yi7iafsqZ0-&share_version=410000&ts=1795350865&from_aid=1128&from_ssr=1&share_track_info=%7B%22link_description_type%22%3A%22%22%7D&utm_source=copy&utm_campaign=client_share&utm_medium=android&app=aweme&ug_share_id=cca6ae52c029c_1795350881900&activity_info=%7B%22social_author_id%22%3A%221159301216876336%22%2C%22social_share_id%22%3A%223404528428809230_1795350881899%22%2C%22social_share_time%22%3A%221795350881%22%2C%22social_share_user_id%22%3A%223404528428809230%22%7D&share_extra_params=%7B%22schema_type%22%3A%221%22%7D -> https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link
+2026-11-22 20:40:59 [INFO] [重定向] 最终页面: https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link
+2026-11-22 20:40:59 [INFO] [嗅探] 第 1/8 次刷新 https://www.douyin.com/video/7698646308043339171?previous_page=app_code_link
+2026-11-22 20:41:03 [INFO] [嗅探]   视频已就绪/已触发播放，开始结算本轮响应
+2026-11-22 20:41:09 [INFO] [嗅探]   本轮候选(2):
+2026-11-22 20:41:09 [INFO] [嗅探]     https://v26-web.douyinvod.com/2daea122708acf1e9bb6139be77b…E3321C94&__vid=7698646308043339171  4.29MB  [video/mp4]
+2026-11-22 20:41:09 [INFO] [嗅探]     https://v26-web.douyinvod.com/2daea122708acf1e9bb6139be77b…68143E3321C94&testst=1795351268689  4.29MB  [video/mp4]
+2026-11-22 20:41:09 [INFO] [时长] 从播放器 DOM 读到总时长: 00:21 = 21s（用作 --minutes 的下限）
+2026-11-22 20:41:09 [INFO] 选定视频源: https://v26-web.douyinvod.com/2daea122708acf1e9bb6139be77b…E3321C94&__vid=7698646308043339171  (4.29MB / video/mp4)
+2026-11-22 20:41:09 [INFO] 命名: 小心肝小心肝，都说了小心杆#恋爱日常 #情侣 #抽象 #抖音精选app征稿中 - 抖音_7698646308043339171
+2026-11-22 20:41:09 [INFO] [极速][P2] CDN 镜像校验通过，加入分流: v26-web.douyinvod.com
+2026-11-22 20:41:09 [INFO] [极速][P1] 4496575 字节 / 4 块并发 (2 个 CDN 出口) / 起点 0 / 每块约 1.07MB
+2026-11-22 20:41:10 [INFO] [极速][P1] 全部 4 块写入完成，覆盖 4496575/4496575 字节，3.5 MB/s
+2026-11-22 20:41:10 [INFO] [完整性] MP4 顶层 box 完整: ftyp,moov,free,mdat
+2026-11-22 20:41:10 [INFO] [完整性] 校验通过: 4496575 字节 / 期望 4496575
+2026-11-22 20:41:10 [INFO] 已下载: out/小心肝小心肝，都说了小心杆#恋爱日常 #情侣 #抽象 #抖音精选app征稿中 - 抖音_7698646308043339171.mp4 (4.29 MB)
+2026-11-22 20:41:10 [INFO] 完成: 成功 1/1

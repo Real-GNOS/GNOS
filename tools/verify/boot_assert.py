@@ -11,6 +11,10 @@ FAIL_RE = re.compile(r"FAIL")
 INITTAB_RE = re.compile(r"p=1 .*name=inittab")
 OPENRC_RE = re.compile(r"^EXEC p=\d+ path=/sbin/openrc", re.MULTILINE)
 AGETTY_RE = re.compile(r"^EXEC p=\d+ path=/sbin/agetty", re.MULTILINE)
+# A positive EXEC from any pid > 1 proves init forked and ran a child.
+# The old "NEW pid=3" marker was temporary Xorg stack-slot debugging,
+# removed from proc_alloc in 20f10218; it was never a kernel invariant.
+CHILD_EXEC_RE = re.compile(r"^EXEC p=(?!1\b)\d+", re.MULTILINE)
 FORBIDDEN = (
     re.compile(r"Kernel panic - not syncing:"),
     re.compile(r"GNOS: DOUBLE FAULT"),
@@ -39,12 +43,15 @@ def main() -> int:
         for line in fail_lines[:10]:
             failures.append(f"  {line}")
 
-    if "init is pid 1" not in text:
-        failures.append("real init never became pid 1")
+    # INITTAB_RE ("p=1 ... name=inittab") is the reliable proof that the real
+    # init became pid 1.  The "PROC: init is pid 1" line and "NEW pid=3" were
+    # multi-call dbg_puts sequences that SMP debug-port interleaving can
+    # garble, so they are intentionally NOT asserted on: the anchored READ/
+    # EXEC records below prove init started and forked children instead.
     if not INITTAB_RE.search(text):
-        failures.append("pid 1 never read /etc/inittab")
-    if "NEW pid=3" not in text:
-        failures.append("init never forked its first child")
+        failures.append("pid 1 never read /etc/inittab (real init did not start)")
+    if not CHILD_EXEC_RE.search(text):
+        failures.append("init never ran a child process")
 
     openrc = len(OPENRC_RE.findall(text))
     agetty = len(AGETTY_RE.findall(text))
@@ -66,12 +73,9 @@ def main() -> int:
         return 1
 
     print("test: PASS lines present, no FAIL")
-    init_markers = sum(
-        marker in text for marker in ("init is pid 1", "name=inittab", "NEW pid=3")
-    )
     print(
         "NOTICE: real Alpine init started correctly "
-        f"(pid 1 + inittab + child), {init_markers}/3 markers"
+        "(pid 1 read /etc/inittab; children via EXEC below)"
     )
     print(
         "NOTICE: OpenRC + real AGeTTy started correctly, "

@@ -35,6 +35,7 @@
 #define CAP_SYS_ADMIN        21
 #define CAP_SYS_BOOT         22
 #define CAP_SYS_NICE         23
+#define CAP_WAKE_ALARM       29
 
 #define CAP_TO_BIT(cap) ((uint64_t)1 << (cap))
 #define CAP_FULL        0xFFFFFFFFFFFFFFFFULL

@@ -303,6 +303,31 @@ uint32_t cg_eff_weight(int cg)
     return w;
 }
 
+/* Effective cpu.latency of cg: the most latency-sensitive (maximum) value
+ * on the path from cg up to and including the root.  CG_LATENCY_MIN (0, the
+ * default) is the neutral element, so an ancestor with no explicit setting
+ * never makes a descendant more sensitive than its own value.  Caller holds
+ * the sched lock. */
+int32_t cg_eff_latency_locked(int cg)
+{
+    if (!cg_live(cg))
+        return CG_LATENCY_DEFAULT;
+    int32_t eff = CG_LATENCY_MIN;
+    for (int c = cg; c != -1 && cg_live(c); c = g_cgs[c].parent) {
+        if (g_cgs[c].latency > eff)
+            eff = g_cgs[c].latency;
+    }
+    return eff;
+}
+
+int32_t cg_eff_latency(int cg)
+{
+    sched_lock();
+    int32_t v = cg_eff_latency_locked(cg);
+    sched_unlock();
+    return v;
+}
+
 /* Recompute the cached scheduler weight of every live task.  Cheap enough
  * to run after any topology/weight change: one pass over the proc table,
  * each entry a short walk up its cgroup chain.  Caller holds the lock. */
@@ -532,6 +557,7 @@ int cgroup_init(void)
     root->next_sibling = -1;
     root->name[0]      = 0;
     root->weight       = CG_WEIGHT_DEFAULT;
+    root->latency      = CG_LATENCY_DEFAULT;
     /* The root starts with every controller enabled for its children so the
      * hierarchy is usable immediately (see the file header). */
     root->subtree_ctl  = CG_ALL_CTRLS;

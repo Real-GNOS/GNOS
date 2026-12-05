@@ -102,6 +102,14 @@ static void ring_flush(vt_t *v)
     v->head = v->tail = 0;
 }
 
+/* K_RAW/K_MEDIUMRAW keyboards want scancodes unmodified; no echo, no canonical
+ * assembly, no signal generation. */
+void vt_input_raw(vt_t *v, uint8_t c)
+{
+    ring_put(v, c);
+    sched_wake_poll_channels();
+}
+
 /* ---- canonical line buffer --------------------------------------------- */
 static void line_flush(vt_t *v, int with_newline)
 {

@@ -1,0 +1,24 @@
+{
+  "name": "dsh-lower-model",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Compact prompts, a smaller tool set, and per-turn task cards for 0.5B-6B models in DeepSeek Harness.",
+  "type": "module",
+  "exports": {
+    ".": "./lib/index.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
