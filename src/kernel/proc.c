@@ -3082,6 +3082,15 @@ void sched_tick(void)
     spin_unlock_irq(&g_proc_lock);
 
     if (preempt) {
+        /* A timer interrupt does NOT take the BKL itself: it runs inside the
+         * preempted ring-3 task's kernel execution, whose bkl_held records
+         * whether that task still owns it.  schedule() only drops the BKL on
+         * paths that actually park a context -- on a self-repick (next == prev)
+         * or when nothing else is runnable it returns without releasing it.
+         * Re-taking unconditionally would then deadlock on our own lock, so
+         * release explicitly here (as sched_yield/sched_block already do) and
+         * let bkl_return_from_switch() re-acquire it on resume. */
+        bkl_leave_for_switch(cur);
         schedule();
         bkl_return_from_switch();
     }
