@@ -25,14 +25,20 @@
 直接写 `q->vtime` 的路径仍只受 `g_proc_lock` 保护，**当前没有真正的并行收益**，
 互斥仍由全局锁提供。真正的拆分必须完成阶段 2/3。
 
-## 阶段 2：cgroup 锁独立
+## 阶段 2（已完成）：cgroup 独立锁（双锁过渡态）
 
-1. 在 `cgroup.c` 引入 `g_cg_lock` + `cg_lock()`/`cg_unlock()`。
-2. 把 `cgroup.c` / `cgroup_fs.c` 的 58 处 `sched_lock()`/`sched_unlock()` 换成 `cg_*`。
-3. 调度器调用 `cg_charge_runtime()` / `cg_chain_frozen()` / `cg_park()` 时改为持 `g_cg_lock`。
+1. `cgroup.c` 引入 `g_cg_lock` + `cg_lock()`/`cg_unlock()`（`spin_lock_irq`）。
+2. `cgroup.c` / `cgroup_fs.c` 的 20 处入口锁改为 `sched_lock(); cg_lock();`
+   与反向解锁，顺序全局统一为 **`g_proc_lock` → `g_cg_lock`**。
+3. cgroupfs 入口必须同时持两把锁：`cg_set_frozen()` 的 thaw 路径会调
+   `cg_release_parked()` → `sched_enqueue()`，而 `cgfile_write()` 还会调
+   `sched_wake_poll_channels_locked()`（明确要求 `g_proc_lock`）。
 
-**难点**：`rq_enqueue()` 里调用 `cg_eff_latency_locked()`，`rq_pick_dispatch()` 里
-调用 `cg_chain_frozen()` / `cg_park()`——锁顺序必须全局一致，否则会出现
+**边界（重要）**：此时 cgroup 数据仍同时受两把锁保护，调度器侧（`proc.c`）
+只持 `g_proc_lock`，所以**没有减少锁竞争**。真正移除 `g_proc_lock` 之前，
+必须先解决 `sched_enqueue()` 的双重锁需求：它内部调 `cg_chain_frozen()` /
+`cg_park()`（需要 `g_cg_lock`），又调 `enqueue_fresh()`（需要 `g_proc_lock`）。
+阶段 3 应拆出 `sched_enqueue_locked()` 变体并审计全部调用点，否则会出现
 `g_proc_lock → g_cg_lock` 与 `g_cg_lock → g_proc_lock` 的反转死锁。
 
 ## 阶段 3：调度器只拿每核队列锁

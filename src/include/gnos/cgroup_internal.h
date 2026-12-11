@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include <gnos/cgroup.h>
+#include <gnos/smp.h> /* spinlock_t for the cgroup lock (stage 2) */
 
 typedef struct cgroup {
     int  parent;      /* cg slot; -1 for the root */
@@ -77,5 +78,12 @@ int cg_frozen_effective(int cg);
 /* Set this cgroup's freezer state and notify cgroup.events readers.  Caller
  * holds the sched lock. */
 void cg_set_frozen(int cg, int frozen);
+
+/* Stage 2 of the scheduler-lock split.  cgroup state has its own lock;
+ * the order is ALWAYS sched_lock() (g_proc_lock) THEN cg_lock().  Both are
+ * held on every cgroupfs entry point, so behaviour is unchanged for now --
+ * stage 3 drops the outer lock from the scheduler's cgroup paths. */
+void cg_lock(void);
+void cg_unlock(void);
 
 #endif /* GNOS_CGROUP_INTERNAL_H */

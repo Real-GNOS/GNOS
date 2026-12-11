@@ -52,6 +52,21 @@
 cgroup_t g_cgs[MAX_CGS];
 int      g_nlive; /* live cgroups, for /proc/cgroups */
 
+/* Stage 2: cgroup's own lock.  Every cgroupfs entry takes g_proc_lock first
+ * and cg_lock second, so the order is uniform and no existing caller's
+ * behaviour changes.  Stage 3 will remove g_proc_lock from these paths. */
+spinlock_t g_cg_lock;
+
+void cg_lock(void)
+{
+    spin_lock_irq(&g_cg_lock);
+}
+
+void cg_unlock(void)
+{
+    spin_unlock_irq(&g_cg_lock);
+}
+
 /* ------------------------------------------------------------------ */
 /* Raw tree walks (caller holds the sched lock)                       */
 /* ------------------------------------------------------------------ */
@@ -207,7 +222,9 @@ static int render_path(int cg, char *buf, int cap)
 int cg_path(int cg, char *buf, int cap)
 {
     sched_lock();
+    cg_lock();
     int r = (cg_live(cg) || cg == CG_ROOT) ? render_path(cg, buf, cap) : -E_NOENT;
+    cg_unlock();
     sched_unlock();
     return r;
 }
@@ -234,12 +251,14 @@ int cg_ctrl_usable(int cg, uint32_t bit)
 uint32_t cg_controllers(int cg)
 {
     sched_lock();
+    cg_lock();
     uint32_t m = 0;
     if (cg_live(cg)) {
         for (int k = 0; k < CG_NCTRLS; k++)
             if (cg_ctrl_usable(cg, CG_CTRL_BIT(k)))
                 m |= CG_CTRL_BIT(k);
     }
+    cg_unlock();
     sched_unlock();
     return m;
 }
@@ -247,7 +266,9 @@ uint32_t cg_controllers(int cg)
 uint32_t cg_subtree(int cg)
 {
     sched_lock();
+    cg_lock();
     uint32_t m = cg_live(cg) ? g_cgs[cg].subtree_ctl : 0;
+    cg_unlock();
     sched_unlock();
     return m;
 }
@@ -255,7 +276,9 @@ uint32_t cg_subtree(int cg)
 uint32_t cg_weight(int cg)
 {
     sched_lock();
+    cg_lock();
     uint32_t w = (cg_live(cg) && cg != CG_ROOT) ? g_cgs[cg].weight : CG_WEIGHT_DEFAULT;
+    cg_unlock();
     sched_unlock();
     return w;
 }
@@ -298,7 +321,9 @@ static uint32_t eff_weight(int cg)
 uint32_t cg_eff_weight(int cg)
 {
     sched_lock();
+    cg_lock();
     uint32_t w = eff_weight(cg);
+    cg_unlock();
     sched_unlock();
     return w;
 }
@@ -323,7 +348,9 @@ int32_t cg_eff_latency_locked(int cg)
 int32_t cg_eff_latency(int cg)
 {
     sched_lock();
+    cg_lock();
     int32_t v = cg_eff_latency_locked(cg);
+    cg_unlock();
     sched_unlock();
     return v;
 }
@@ -344,7 +371,9 @@ void cg_refresh_weights_locked(void)
 void cg_refresh_weights(void)
 {
     sched_lock();
+    cg_lock();
     cg_refresh_weights_locked();
+    cg_unlock();
     sched_unlock();
 }
 /* ------------------------------------------------------------------ */
@@ -378,6 +407,7 @@ static int pids_allow_one(int cg)
 int cg_attach_new(proc_t *p, int cg)
 {
     sched_lock();
+    cg_lock();
     int r;
     if (!p || p->cg != -1 || !cg_live(cg)) {
         r = -E_INVAL;
@@ -394,6 +424,7 @@ int cg_attach_new(proc_t *p, int cg)
             p->as->cg = cg;
         r = 0;
     }
+    cg_unlock();
     sched_unlock();
     return r;
 }
@@ -403,6 +434,7 @@ void cg_detach(proc_t *p)
     if (!p)
         return;
     sched_lock();
+    cg_lock();
     if (p->cg >= 0 && p->cg < MAX_CGS && g_cgs[p->cg].live) {
         if (g_cgs[p->cg].nprocs > 0)
             g_cgs[p->cg].nprocs--;
@@ -410,6 +442,7 @@ void cg_detach(proc_t *p)
     }
     p->cg           = -1;
     p->cg_park_next = -1;
+    cg_unlock();
     sched_unlock();
 }
 
@@ -477,7 +510,9 @@ int cg_move_tgid_locked(int pid, int cg)
 int cg_move_tgid(int pid, int cg)
 {
     sched_lock();
+    cg_lock();
     int r = cg_move_tgid_locked(pid, cg);
+    cg_unlock();
     sched_unlock();
     return r;
 }
@@ -485,6 +520,7 @@ int cg_move_tgid(int pid, int cg)
 int cg_member_pid(int cg, int i)
 {
     sched_lock();
+    cg_lock();
     int found = -1;
     if (cg_live(cg)) {
         for (int k = 0; k < proc_capacity(); k++) {
@@ -497,6 +533,7 @@ int cg_member_pid(int cg, int i)
             }
         }
     }
+    cg_unlock();
     sched_unlock();
     return found;
 }
@@ -504,7 +541,9 @@ int cg_member_pid(int cg, int i)
 int cg_subtree_tasks(int cg)
 {
     sched_lock();
+    cg_lock();
     int n = cg_live(cg) ? cg_subtree_tasks_locked(cg) : 0;
+    cg_unlock();
     sched_unlock();
     return n;
 }
@@ -515,17 +554,20 @@ int cg_proc_cgroup_line(proc_t *p, char *buf, int cap)
     if (!p || cap <= 0)
         return -E_INVAL;
     sched_lock();
+    cg_lock();
     int len;
     if (p->cg >= 0 && cg_live(p->cg)) {
         char path[GNUOS_PATH_MAX];
         int  plen = render_path(p->cg, path, (int)sizeof(path));
         if (plen < 0) {
+            cg_unlock();
             sched_unlock();
             return plen;
         }
         const char *prefix = "0::";
         int         need   = 3 + plen + 2; /* "0::" + path + '\n' + NUL */
         if (need > cap) {
+            cg_unlock();
             sched_unlock();
             return -E_NOSPC;
         }
@@ -537,12 +579,14 @@ int cg_proc_cgroup_line(proc_t *p, char *buf, int cap)
     } else {
         /* unattached (zombie): report the root */
         if (cap < 4) {
+            cg_unlock();
             sched_unlock();
             return -E_NOSPC;
         }
         memcpy(buf, "0::/\n", 5);
         len = 4;
     }
+    cg_unlock();
     sched_unlock();
     return len;
 }

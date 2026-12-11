@@ -251,7 +251,9 @@ static int32_t cgfile_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
     /* The scratch buffer is shared, so the render and the copy out both
      * happen under the sched lock. */
     sched_lock();
+    cg_lock();
     if (!cg_live(cg)) {
+        cg_unlock();
         sched_unlock();
         return -E_NOENT;
     }
@@ -270,6 +272,7 @@ static int32_t cgfile_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
      * that comes back after the read only sees the next state transition. */
     if (f == F_EVENTS && off == 0 && copied > 0)
         g_cgs[cg].events_pending = 0;
+    cg_unlock();
     sched_unlock();
     return (int32_t)copied;
 }
@@ -463,7 +466,9 @@ static int32_t cgfile_write(vfs_node_t *n, uint64_t off, const void *buf, uint32
     tmp[len] = 0;
 
     sched_lock();
+    cg_lock();
     int r = apply_write(cg, f, tmp, len);
+    cg_unlock();
     sched_unlock();
     return (r < 0) ? r : (int32_t)len;
 }
@@ -479,13 +484,16 @@ static int cgfile_poll(vfs_node_t *n, int16_t events, int16_t *revents)
 
     int16_t r = 0;
     sched_lock();
+    cg_lock();
     if (!cg_live(cg)) {
+        cg_unlock();
         sched_unlock();
         return -E_NOENT;
     }
     if (f == F_EVENTS && g_cgs[cg].events_pending)
         r = (int16_t)(events & POLLPRI);
     *revents = r;
+    cg_unlock();
     sched_unlock();
     return 0;
 }
@@ -581,10 +589,12 @@ int cgfs_resolve(const char *rel, vfs_node_t *out)
     memset(out, 0, sizeof(*out));
 
     sched_lock();
+    cg_lock();
     char leaf[CG_NAME_MAX + 1];
     int  file = -1;
     int  cg   = walk_rel(rel, leaf, (int)sizeof(leaf), &file);
     if (cg < 0 || !cg_live(cg)) {
+        cg_unlock();
         sched_unlock();
         return -E_NOENT;
     }
@@ -599,6 +609,7 @@ int cgfs_resolve(const char *rel, vfs_node_t *out)
         out->kind = VFS_DIR;
         out->ops  = &g_cgdir_ops;
     }
+    cg_unlock();
     sched_unlock();
     return 0;
 }
@@ -606,8 +617,10 @@ int cgfs_resolve(const char *rel, vfs_node_t *out)
 int cgfs_readdir(const char *rel, uint32_t index, char *name, uint8_t *type)
 {
     sched_lock();
+    cg_lock();
     int cg = walk_rel(rel, NULL, 0, NULL);
     if (cg < 0 || !cg_live(cg)) {
+        cg_unlock();
         sched_unlock();
         return -E_NOTDIR;
     }
@@ -616,12 +629,14 @@ int cgfs_readdir(const char *rel, uint32_t index, char *name, uint8_t *type)
     if (index == n++) {
         strncpy(name, ".", VFS_NAME_MAX - 1);
         *type = DT_DIR;
+        cg_unlock();
         sched_unlock();
         return 0;
     }
     if (index == n++) {
         strncpy(name, "..", VFS_NAME_MAX - 1);
         *type = DT_DIR;
+        cg_unlock();
         sched_unlock();
         return 0;
     }
@@ -633,6 +648,7 @@ int cgfs_readdir(const char *rel, uint32_t index, char *name, uint8_t *type)
         if (index == n++) {
             strncpy(name, g_cgs[c].name, VFS_NAME_MAX - 1);
             *type = DT_DIR;
+            cg_unlock();
             sched_unlock();
             return 0;
         }
@@ -643,10 +659,12 @@ int cgfs_readdir(const char *rel, uint32_t index, char *name, uint8_t *type)
         if (index == n++) {
             strncpy(name, g_files[i].name, VFS_NAME_MAX - 1);
             *type = DT_REG;
+            cg_unlock();
             sched_unlock();
             return 0;
         }
     }
+    cg_unlock();
     sched_unlock();
     return -E_NOENT;
 }
@@ -695,13 +713,16 @@ int cgfs_mkdir(const char *rel)
         return -E_INVAL;
 
     sched_lock();
+    cg_lock();
     int cg = walk_rel(parent_rel, NULL, 0, NULL);
     if (cg < 0 || !cg_live(cg)) {
+        cg_unlock();
         sched_unlock();
         return -E_NOENT;
     }
     for (int c = g_cgs[cg].first_child; c != -1; c = g_cgs[c].next_sibling)
         if (g_cgs[c].live && strcmp(g_cgs[c].name, name) == 0) {
+            cg_unlock();
             sched_unlock();
             return -E_EXIST;
         }
@@ -714,6 +735,7 @@ int cgfs_mkdir(const char *rel)
             break;
         }
     if (slot == -1) {
+        cg_unlock();
         sched_unlock();
         return -E_NOSPC; /* static pool exhausted (never reused) */
     }
@@ -735,6 +757,7 @@ int cgfs_mkdir(const char *rel)
     g->park_head          = -1;
     g_nlive++;
     cg_refresh_weights_locked();
+    cg_unlock();
     sched_unlock();
     return 0;
 }
@@ -745,17 +768,21 @@ int cgfs_rmdir(const char *rel)
         return -E_INVAL;
 
     sched_lock();
+    cg_lock();
     int cg = walk_rel(rel, NULL, 0, NULL);
     if (cg < 0 || !cg_live(cg)) {
+        cg_unlock();
         sched_unlock();
         return -E_NOENT;
     }
     if (cg == CG_ROOT) {
+        cg_unlock();
         sched_unlock();
         return -E_BUSY;
     }
     if (cg_member_count(cg) > 0 || g_cgs[cg].first_child != -1 || g_cgs[cg].subtree_ctl != 0 ||
         g_cgs[cg].park_head != -1) {
+        cg_unlock();
         sched_unlock();
         return -E_BUSY; /* not empty (tasks/children/controllers) */
     }
@@ -773,6 +800,7 @@ int cgfs_rmdir(const char *rel)
         link = &g_cgs[*link].next_sibling;
     }
     cg_refresh_weights_locked();
+    cg_unlock();
     sched_unlock();
     return 0;
 }
