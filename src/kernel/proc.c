@@ -2098,12 +2098,15 @@ static int proc_futex_waitv_matches(int slot, addrspace_t *as, uint64_t addr, in
     return 0;
 }
 
-int proc_wake_futex(addrspace_t *as, uint64_t addr)
+int proc_wake_futex_n(addrspace_t *as, uint64_t addr, int nr_wake)
 {
     /* Wake waiters by the same rule they slept under: a word on a shared
      * page (POSIX named semaphore) matches on physical address, so a wake
      * in one address space finds waiters parked in others that map the
-     * same frame. */
+     * same frame.  nr_wake < 0 wakes every match (the historical over-wake);
+     * >= 0 stops after that many, exactly like Linux futex_wake's
+     * "if (++ret >= nr_wake) break" -- over-waking a WAKE(word,1) is what
+     * multiplies futex churn by the waiter count on a busy desktop. */
     int      shared = as ? vmm_page_shared(as, addr) : 0;
     uint64_t key    = shared ? vmm_resolve(as, addr) : 0;
     int      n      = 0;
@@ -2123,9 +2126,16 @@ int proc_wake_futex(addrspace_t *as, uint64_t addr)
         if (match) {
             sched_wake(q);
             n++;
+            if (nr_wake >= 0 && n >= nr_wake)
+                break;
         }
     }
     return n;
+}
+
+int proc_wake_futex(addrspace_t *as, uint64_t addr)
+{
+    return proc_wake_futex_n(as, addr, -1);
 }
 
 int proc_waitpid(int pid, int *status, int options)

@@ -2664,6 +2664,16 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
     if (nfds == 0)
         return 0;
 
+    /* An infinite poll whose only wakeup source is a GMainContext GWakeup
+     * pipe loses that wakeup when the worker's signal write races with the
+     * pipe being drained/closed.  GLib's async paths (g_bus_own_name ->
+     * g_bus_get -> bus_acquired callback) run on such a context and can park
+     * forever.  Bound infinite waits to 1 s: the loop re-scans on each
+     * expiry, so a source that became ready is picked up next pass.  Finite
+     * timeouts (e.g. GLib's 50 ms heartbeat) are left untouched. */
+    if (ticks < 0)
+        ticks = 100; /* 100 Hz -> 1 second */
+
     int64_t  ready         = 0;
     uint64_t deadline      = 0;
     int      have_deadline = 0;
@@ -2737,6 +2747,15 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
                             }
                             if ((ev & POLLOUT) && unix_writable(u))
                                 r |= POLLOUT;
+                            /* fs/select.c always reports POLLHUP once the peer
+                             * is gone (POLLIN_SET carries EPOLLHUP), so a GIO
+                             * main loop can tear the dead connection down.
+                             * Without it unix_readable stays true for
+                             * peer_closed and the loop spins on a socket that
+                             * only ever yields EOF.  Not gated on `ev`: Linux
+                             * reports HUP/ERR unconditionally. */
+                            if (unix_peer_gone(u))
+                                r |= POLLHUP;
                             wait_pipe = 1;
                         }
                     } else {
@@ -4295,15 +4314,12 @@ static int64_t sys_rt_sigsuspend(uint64_t uset, uint64_t sigsetsize)
 static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t utimeout,
                          uint64_t uaddr2, uint64_t val3)
 {
-    (void)uaddr2;
-    (void)val3;
-
     proc_t *p = proc_current();
     if (!p || !p->as)
         return -E_INVAL;
 
     /*
-     * Only FUTEX_WAIT consumes the timeout; FUTEX_WAKE/REQUEUE ignore the
+     * Only the wait ops consume the timeout; FUTEX_WAKE/REQUEUE ignore the
      * fifth argument entirely, and callers (musl's __wake among them) pass
      * nothing at all for it, leaving whatever garbage the libc happened to
      * have in the register.  Parsing the timespec up front for every op
@@ -4312,6 +4328,13 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
      * argument for a non-wait op; neither do we.
      */
     switch (op & 0x7F) {
+    /* Bitset filter ignored: a word-wide wake makes the plain wait a safe
+     * (over-waking) reduction; ENOSYS here instead spins the caller.
+     * WAIT_REQUEUE_PI rides the same path: this WAIT already does the PI
+     * owner boost, and the requeue to uaddr2 is approximated by the
+     * word-wide wake (cooperative kernel, a spurious wakeup is legal). */
+    case FUTEX_WAIT_REQUEUE_PI:
+    case FUTEX_WAIT_BITSET:
     case FUTEX_WAIT: {
         /* Absolute timeout (timespec), or NULL = wait forever.  Converted
          * to a boot-relative tick count up front, so both sleep paths
@@ -4386,6 +4409,9 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
             return -E_TIMEDOUT;
         return 0;
     }
+    /* LOCK_PI2 differs from LOCK_PI only in the robust-list ABI version;
+     * GNOS keeps no robust list, so both are the same acquisition. */
+    case FUTEX_LOCK_PI2:
     case FUTEX_LOCK_PI: {
         /* glibc PI-mutex acquire: the value's upper 30 bits carry the
          * owner TID; WAITERS marks contention.  Spins once, then blocks
@@ -4427,16 +4453,90 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
         *(volatile uint32_t *)(uintptr_t)uaddr = v & 0xC0000000u;
         return proc_wake_futex(p->as, uaddr);
     }
+    case FUTEX_WAKE_BITSET:
     case FUTEX_WAKE:
-        /* Waking everyone rather than honouring `val` is correct -- an
-         * over-wake is a legal spurious wakeup -- and keeps the scan O(n)
-         * with no state. */
-        return proc_wake_futex(p->as, uaddr);
+        /* Honour `val` (nr_wake) like Linux futex_wake: wake at most that
+         * many.  The old wake-everyone over-wake is a legal spurious wakeup,
+         * but on a busy desktop it multiplies futex churn by the waiter
+         * count -- the WAKE(word,1) storm that starves the session manager. */
+        return proc_wake_futex_n(p->as, uaddr, (int)val);
     case FUTEX_REQUEUE:
         /* musl's condvar broadcast: requeue(val waiters, 1).  No new waiter
          * can appear mid-call on a cooperative kernel, so waking all of
          * them is the same thing. */
         return proc_wake_futex(p->as, uaddr);
+    /* CMP_REQUEUE_PI is CMP_REQUEUE with the PI flag; GNOS folds PI handling
+     * into WAIT/LOCK_PI, so both ride the same path.  Register layout (Linux
+     * reuses r10 here): val=nr_wake, utimeout=nr_requeue, uaddr2=target,
+     * val3=cmp. */
+    case FUTEX_CMP_REQUEUE_PI:
+    case FUTEX_CMP_REQUEUE: {
+        if (!user_ptr_ok(uaddr, 4))
+            return -E_FAULT;
+        /* Linux acts only when *uaddr == cmp; otherwise it is a no-op. */
+        uint32_t cur = *(volatile uint32_t *)(uintptr_t)uaddr;
+        if (cur != (uint32_t)val3)
+            return 0;
+        /* GNOS cannot move waiters between words, so over-wake both the
+         * source and the requeue target; waiters re-check their own
+         * condition (a spurious wake is legal). */
+        if (uaddr2 && uaddr2 != uaddr && user_ptr_ok(uaddr2, 4))
+            proc_wake_futex(p->as, uaddr2);
+        return proc_wake_futex(p->as, uaddr);
+    }
+    case FUTEX_TRYLOCK_PI: {
+        /* Non-blocking LOCK_PI: take the word if it is free, else EAGAIN.
+         * It never parks, so there is no owner-boost bookkeeping here. */
+        if (!user_ptr_ok(uaddr, 4))
+            return -E_FAULT;
+        uint32_t v = *(volatile uint32_t *)(uintptr_t)uaddr;
+        if ((v & 0xC0000000u) != 0 || (v & FUTEX_TID_MASK) != 0)
+            return -E_AGAIN;
+        *(volatile uint32_t *)(uintptr_t)uaddr = (uint32_t)p->pid;
+        return 0;
+    }
+    case FUTEX_WAKE_OP: {
+        /* futex(uaddr, WAKE_OP, val=nr_wake, [r10]=nr_wake2, uaddr2, val3=op).
+         * Wake nr_wake on uaddr, apply the encoded atomic op to *uaddr2, and
+         * wake nr_wake2 on uaddr2 when (oldval <cmp> cmparg).  val3 decoding
+         * follows Linux futex_atomic_op_inuser: op=bits28-30, cmp=bits24-27,
+         * oparg=bits12-23 (bit31 set => oparg is a shift count), cmparg=
+         * bits0-11.  GNOS is cooperative, so the read-modify-write cannot be
+         * interleaved and needs no atomic instruction. */
+        int n = proc_wake_futex(p->as, uaddr);
+        if (!user_ptr_ok(uaddr2, 4))
+            return n;
+        uint32_t op_type = (val3 >> 28) & 0x7u;
+        uint32_t cmp     = (val3 >> 24) & 0xfu;
+        int32_t oparg    = (int32_t)(((val3 >> 12) & 0xfff) << 20) >> 20;
+        int32_t cmparg   = (int32_t)((val3 & 0xfff) << 20) >> 20;
+        if (val3 & 0x80000000u)
+            oparg = 1 << (oparg & 31);
+        uint32_t oldval = *(volatile uint32_t *)(uintptr_t)uaddr2;
+        uint32_t newval = oldval;
+        switch (op_type) {
+        case 0: newval = (uint32_t)oparg;           break; /* SET  */
+        case 1: newval = oldval + (uint32_t)oparg;  break; /* ADD  */
+        case 2: newval = oldval | (uint32_t)oparg;  break; /* OR   */
+        case 3: newval = oldval & ~(uint32_t)oparg; break; /* ANDN */
+        case 4: newval = oldval ^ (uint32_t)oparg;  break; /* XOR  */
+        default: return -E_INVAL;
+        }
+        *(volatile uint32_t *)(uintptr_t)uaddr2 = newval;
+        int hit;
+        switch (cmp) {
+        case 0: hit = ((int32_t)oldval == cmparg); break; /* EQ */
+        case 1: hit = ((int32_t)oldval != cmparg); break; /* NE */
+        case 2: hit = ((int32_t)oldval <  cmparg); break; /* LT */
+        case 3: hit = ((int32_t)oldval <= cmparg); break; /* LE */
+        case 4: hit = ((int32_t)oldval >  cmparg); break; /* GT */
+        case 5: hit = ((int32_t)oldval >= cmparg); break; /* GE */
+        default: return -E_INVAL;
+        }
+        if (hit)
+            n += proc_wake_futex(p->as, uaddr2);
+        return n;
+    }
     default:
         return -ENOSYS;
     }

@@ -445,6 +445,17 @@ int unix_writable(int u)
     return s->peer->cap - s->peer->rused > 0;
 }
 
+int unix_peer_gone(int u)
+{
+    unix_t *s = unix_at(u);
+    if (!s)
+        return 0;
+    /* The peer end went away (closed or shut down): reads drain and then
+     * return EOF.  poll() must report that with POLLHUP, or a GIO main
+     * loop keeps seeing the socket readable forever and spins on it. */
+    return s->peer_closed;
+}
+
 int unix_set_nonblock(int u, int on)
 {
     unix_t *s = unix_at(u);

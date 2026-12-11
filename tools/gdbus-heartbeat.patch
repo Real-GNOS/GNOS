@@ -1,0 +1,68 @@
+--- a/gio/gdbusconnection.c
++++ b/gio/gdbusconnection.c
+@@ -2267,6 +2267,16 @@
+   g_main_loop_quit (data->loop);
+ }
+ 
++/* GNOS workaround: wake the private context periodically so the main loop
++ * re-runs prepare/check/dispatch even if the GWakeup pipe signal is missed.
++ * Without this a sync D-Bus call can park forever in g_main_loop_run(). */
++static gboolean
++send_message_sync_heartbeat (gpointer user_data)
++{
++  g_main_context_wakeup ((GMainContext *) user_data);
++  return TRUE; /* keep firing */
++}
++
+ /**
+  * g_dbus_connection_send_message_with_reply_sync:
+  * @connection: a #GDBusConnection
+@@ -2338,6 +2348,17 @@
+   data.context = g_main_context_new ();
+   data.loop = g_main_loop_new (data.context, FALSE);
+ 
++  /* GNOS workaround: attach a periodic heartbeat to the private context.
++   * The timeout source also forces GLib to compute a FINITE poll timeout, so
++   * g_main_context_poll_unlocked() cannot sleep with an infinite deadline
++   * when a GWakeup wakeup is lost. */
++  {
++    GSource *hb = g_timeout_source_new (50);
++    g_source_set_callback (hb, send_message_sync_heartbeat, data.context, NULL);
++    g_source_attach (hb, data.context);
++    g_source_unref (hb);
++  }
++
+   g_main_context_push_thread_default (data.context);
+ 
+   g_dbus_connection_send_message_with_reply (connection,
+--- a/gio/gdbusproxy.c
++++ b/gio/gdbusproxy.c
+@@ -1853,6 +1853,14 @@
+   g_main_loop_quit (data->loop);
+ }
+ 
++/* GNOS workaround: periodic wakeup for the private sync-init context. */
++static gboolean
++proxy_init_heartbeat (gpointer user_data)
++{
++  g_main_context_wakeup ((GMainContext *) user_data);
++  return TRUE;
++}
++
+ /* Simply reuse the GAsyncInitable implementation but run the first
+  * part (that is non-blocking and requires the callers GMainContext)
+  * with the callers GMainContext.. and the second with a private
+@@ -1890,6 +1898,13 @@
+ 
+   g_main_context_push_thread_default (data->context);
+ 
++  {
++    GSource *hb = g_timeout_source_new (50);
++    g_source_set_callback (hb, proxy_init_heartbeat, data->context, NULL);
++    g_source_attach (hb, data->context);
++    g_source_unref (hb);
++  }
++
+   async_initable_init_second_async (G_ASYNC_INITABLE (initable),
+                                     G_PRIORITY_DEFAULT,
+                                     cancellable,

@@ -32,6 +32,7 @@ int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags)
 
 int unix_readable(int u);
 int unix_writable(int u);
+int unix_peer_gone(int u); /* peer end gone: poll() reports POLLHUP */
 int unix_set_nonblock(int u, int on);
 int unix_is_nonblock(int u);
 int unix_shutdown(int u, int how);

@@ -1,4 +1,4 @@
-}/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0 */
 /*
  * main.c — GNOS 64-bit kernel (GNOSKr.elf), booted by Limine. (GPLv2)
  *
@@ -63,6 +63,7 @@
 #include <gnos/module.h>
 #include <gnos/acpi_drv.h>
 #include <gnos/crypto.h>
+#include <drm/virtio_gpu.h>
 /* ACPICA entry points: declared by hand because including the vendored
  * acpi.h here would drag the platform selection into a file compiled
  * without ACPICA_CFLAGS.  ACPI_STATUS is UINT32. */
@@ -489,6 +490,13 @@ void kernel_main(void)
      * NIC loops a frame through its own PHY, the codec streams a tone past
      * the DMA engine.  Neither test needs a human, a network or a speaker. */
     pci_init();
+
+    /* P1 probe skeleton (VIRTIO-GPU-DESIGN.md §7): announce and prove the
+     * VirtIO GPU transport and the GET_DISPLAY_INFO round trip headlessly.  It
+     * claims no scanout and takes no subsys slot -- both land in P2 -- and with
+     * no device on the bus it logs one "skipping" line and returns, the same
+     * shape virtio_net_init() already uses. */
+    (void)virtio_gpu_init();
 
     /* The display device goes first: it claims the scanout target the DRM
      * pipeline will later size itself from, so it has to have answered

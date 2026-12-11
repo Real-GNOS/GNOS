@@ -147,7 +147,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/drm_gem.o $(BUILD)/drm_gem_dumb.o $(BUILD)/drm_prime.o \
          $(BUILD)/drm_framebuffer.o \
          $(BUILD)/drm_property.o $(BUILD)/drm_libc.o \
-         $(BUILD)/drm_vbe.o $(BUILD)/drm_svga.o $(BUILD)/simpledrm.o \
+         $(BUILD)/drm_vbe.o $(BUILD)/drm_svga.o $(BUILD)/simpledrm.o $(BUILD)/virtio_gpu.o \
     $(BUILD)/kaslr.o \
                   $(BUILD)/subsys.o $(BUILD)/acpi.o $(BUILD)/sysfs.o \
          $(BUILD)/kobject.o $(BUILD)/circular_list.o $(BUILD)/device.o \
@@ -165,7 +165,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/smp.o $(BUILD)/ap_trampoline.o \
         $(BUILD)/lapic.o \
         $(BUILD)/net.o $(BUILD)/tcp.o $(BUILD)/sock.o \
-         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/audio.o $(BUILD)/audiodev.o \
+         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/audio.o $(BUILD)/audiodev.o $(BUILD)/virtio_pci.o $(BUILD)/virtqueue.o \
         $(BUILD)/hda.o $(BUILD)/ide.o $(BUILD)/atapi.o $(BUILD)/ahci.o $(BUILD)/satapi.o $(BUILD)/ata_block.o $(BUILD)/nvme.o $(BUILD)/cjkfont.o \
         $(BUILD)/cjkfont_data.o \
         $(BUILD)/input_core.o $(BUILD)/evdev.o $(BUILD)/evdev_queue.o \
@@ -619,7 +619,16 @@ QEMU_MEM_ARG := -m $(QEMU_MEM)
 # and exercise the console-framebuffer scanout path instead.
 QEMU_SVGA ?= -device vmware-svga
 
-QEMU_DEVICES := $(QEMU_NET) $(QEMU_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_SVGA)
+# The virtio-gpu card is what the virtio_gpu driver probes for (1af4:1050 /
+# 1af4:1010).  Default empty: every existing configuration stays byte-identical,
+# and the P1 probe skeleton logs one "skipping" line when no device is present.
+# Override to exercise it, e.g.:
+#   make test QEMU_GPU='-device virtio-gpu-pci'
+# headless/guistart do NOT go through QEMU_DEVICES -- both carry $(QEMU_GPU)
+# explicitly on their own device lines (see the two targets near the bottom).
+QEMU_GPU ?=
+
+QEMU_DEVICES := $(QEMU_NET) $(QEMU_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_SVGA) $(QEMU_GPU)
 
 # Hardware acceleration.  KVM hands the guest the host's real CPU and runs it
 # at near-native speed; without it (or on a host where /dev/kvm is missing,
@@ -1993,7 +2002,7 @@ guistart: $(ISO) $(DISK)
 	@echo "      boot log is also being written to $(BUILD)/dbg.log"
 	qemu-system-x86_64 -cdrom $(ISO) $(QEMU_MEM_ARG) \
 	  $(QEMU_KVM) $(QEMU_CPU) \
-	  $(QEMU_NET) $(GUI_AUDIO) $(QEMU_DISK) $(QEMU_SMP) \
+	  $(QEMU_NET) $(GUI_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_GPU) \
 	  -device isa-debugcon,chardev=dbg -chardev file,id=dbg,path=$(BUILD)/dbg.log \
 	  -display gtk -no-reboot
 
@@ -2045,7 +2054,7 @@ headless: $(ISO) $(DISK)
 	@echo "GNOS: booting headless; log is $(BUILD)/dbg.log"
 	qemu-system-x86_64 -cdrom $(ISO) $(QEMU_MEM_ARG) \
 	  $(QEMU_KVM) $(QEMU_CPU) \
-	  $(QEMU_NET) $(QEMU_DISK) \
+	  $(QEMU_NET) $(QEMU_DISK) $(QEMU_GPU) \
 	  -device isa-debugcon,chardev=dbg -chardev file,id=dbg,path=$(BUILD)/dbg.log \
 	  -display none -no-reboot -smp 4
 

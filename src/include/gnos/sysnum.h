@@ -341,6 +341,21 @@ typedef struct {
 #define FUTEX_WAKE      1
 #define FUTEX_LOCK_PI   6
 #define FUTEX_UNLOCK_PI 7
+/* Bitset variants.  This kernel wakes every waiter on a word unconditionally,
+ * so both reduce safely to their plain counterparts (an over-wake is a legal
+ * spurious wakeup); refusing them with ENOSYS instead leaves callers such as
+ * xfdesktop spinning in a retry loop on the error. */
+#define FUTEX_WAIT_BITSET 9
+#define FUTEX_WAKE_BITSET  10
+/* Remaining Linux futex ops.  GNOS serves them with safe approximations
+ * (cooperative kernel => an over-wake is a legal spurious wakeup); see
+ * sys_futex for how each reduces. */
+#define FUTEX_CMP_REQUEUE     4
+#define FUTEX_WAKE_OP         5
+#define FUTEX_TRYLOCK_PI     8
+#define FUTEX_WAIT_REQUEUE_PI 11
+#define FUTEX_CMP_REQUEUE_PI  12
+#define FUTEX_LOCK_PI2        13
 /* PI futex value conventions (uapi/futex.h). */
 #define FUTEX_TID_MASK    0x3FFFFFFFu
 #define FUTEX_WAITERS_BIT 0x40000000u
