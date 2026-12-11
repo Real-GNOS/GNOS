@@ -860,6 +860,21 @@ static char *const g_init_env[] = {
 };
 #define INIT_ENVC ((int)(sizeof(g_init_env) / sizeof(g_init_env[0])) - 1)
 
+/* Kernel-consumed options must not leak into init's argv: a shell used as
+ * `init=/bin/bash` would try to open `console=ttyS0` as a script file.  Only
+ * genuine init arguments (e.g. `single`, or a program's own flags) go through. */
+static int init_arg_is_kernel_opt(const char *tok)
+{
+    static const char *const prefixes[] = {
+        "init=", "console=", "root=", "desktop=", "rootfstype=",
+        "mem=", "quiet", "splash", "ro", "rw",
+    };
+    for (unsigned i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
+        if (!strncmp(tok, prefixes[i], strlen(prefixes[i])))
+            return 1;
+    return 0;
+}
+
 int proc_spawn_init(const char *path)
 {
     /* Splice the boot command line into init's argv[1..], Linux style.
@@ -893,7 +908,8 @@ int proc_spawn_init(const char *path)
                 p++;
             if (!*p)
                 break;
-            argv[argc++] = p;
+            if (!init_arg_is_kernel_opt(p))
+                argv[argc++] = p;
             while (*p && *p != ' ' && *p != '\t')
                 p++;
             if (*p)

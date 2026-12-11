@@ -1895,6 +1895,11 @@ endif
 	# devices the kernel already provides (null, tty, ...); drop it from the
 	# sysinit runlevel so the rest of OpenRC can run headless.
 	rm -f $(BUILD)/initrd-root/etc/runlevels/sysinit/devfs
+	# GNOS's /dev is a kernel-managed registry, not a writable tmpfs: mknod
+	# succeeds but symlink(2) returns EPERM.  Drop devfs's convenience
+	# symlinks so the dev-mount service can finish and udev can start.
+	sed -i '/ln -snf \/proc\/self\/fd/d; /ln -snf \/proc\/kcore/d' \
+	    $(BUILD)/initrd-root/etc/init.d/devfs
 	# ---- the ordinary user's home ----------------------------------------
 	mkdir -p $(BUILD)/initrd-root/home/elaina
 	cp -a src/rootfs/home/elaina/. $(BUILD)/initrd-root/home/elaina/ 2>/dev/null || true
