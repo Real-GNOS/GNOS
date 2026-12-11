@@ -23,12 +23,11 @@
 #include <gnos/kstring.h>
 #include <gnos/syscall.h>
 #include <gnos/sock.h>
+#include <gnos/unix.h> /* UNIX_NAME_MAX + unix_info_next declaration */
 
 #define UNIX_MAX     128
 #define UNIX_RING    8192
 #define UNIX_BACKLOG 8
-
-#define UNIX_NAME_MAX 108
 
 /* SCM_RIGHTS queue depth, in file handles. */
 #define UNIX_FDS_MAX 16
@@ -626,4 +625,36 @@ int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags)
     }
 
     return unix_recv_data(s, buf, len, (flags & MSG_PEEK) != 0, (flags & MSG_DONTWAIT) != 0);
+}
+/* /proc/net/unix: walk the fixed socket table.  The index is used as the
+ * stable "inode" (Linux shows the socket object's inode; a slot number is
+ * just as stable for a single boot and avoids exposing kernel pointers). */
+int unix_info_next(int *iter, char *path, uint32_t path_cap, int *state, uint64_t *inode)
+{
+    while (*iter < UNIX_MAX) {
+        unix_t *u = &g_unix[(*iter)++];
+        if (!u->used)
+            continue;
+
+        if (path && path_cap) {
+            uint32_t i = 0;
+            if (u->abstract) {
+                /* Linux prints abstract addresses as @name. */
+                if (i + 1 < path_cap)
+                    path[i++] = '@';
+                for (uint32_t k = 0; k + 1 < path_cap && k < UNIX_NAME_MAX && u->bound[k]; k++)
+                    path[i++] = u->bound[k];
+            } else {
+                for (uint32_t k = 0; i + 1 < path_cap && k < UNIX_NAME_MAX && u->bound[k]; k++)
+                    path[i++] = u->bound[k];
+            }
+            path[i] = 0;
+        }
+        if (state)
+            *state = u->listening ? 2 : (u->peer ? 4 : 1);
+        if (inode)
+            *inode = (uint64_t)(uintptr_t)u;
+        return 0;
+    }
+    return -1;
 }
