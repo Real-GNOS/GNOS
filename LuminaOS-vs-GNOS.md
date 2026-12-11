@@ -31,7 +31,8 @@
 - 麻雀虽小五脏俱全：bootloader → pmm → paging → GDT/IDT/IRQ → 调度器
   → FAT16 → syscall → 窗口桌面，一条完整的教学闭环
 - 不依赖任何现成组件，连应用格式（LSP）都是自己定的——纯粹的 osdev 精神
-- 272 行写出一个带窗口的桌面，性价比之王；GNOS 光 libudev stub 都快 500 行了
+- 272 行写出一个带窗口的桌面，性价比之王；GNOS 的 `src/drivers/base` 有
+  1,136 行真实设备模型（device/bus/driver/class + uevent），不是 libudev stub
 
 **暴击点：**
 - 58 行的调度器和 2127 行的 proc.c 放在一起，像纸飞机停在机库旁边
@@ -49,7 +50,8 @@
 - vfs.c 的 /dev 设备注册与真实驱动一一对应，不是摆设
 
 **暴击点：**
-- 为了跑桌面手写假 libudev，设备表硬编码三个节点，热插拔是根死管道
+- BKL 串行化 syscall 派发，SMP 扩展性有天花板；capabilities 只覆盖 word 0；
+  桌面构建产物在 gitignore 里不可复现
 - 构建血泪史：`-isystem /usr/include/linux` 遮蔽 musl 头调一下午、
   meson 把 `-L dir` 拆参数、wayland-scanner.pc 版本号要手动伪造
 - 4.7k 行能画出窗口桌面 vs GNOS 搬运 159k 第三方代码才见到 labwc——

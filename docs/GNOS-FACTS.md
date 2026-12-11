@@ -78,8 +78,10 @@ signalfd、timerfd、eventfd、anonfd；磁盘配额 `quota.c`。
   `kobject_uevent`、`DEVPATH`/`DEVNAME`/`DRIVER` 等 uevent 环境与 udev hotplug
   契约；USB core 与 DRM 已实际使用（`device_register(&device->dev)`、
   `device_create(&drm_class, ...)`）。用户态有 `src/usr/coldplug.c`
-  （mdev/udev-trigger 语义）与 `GNOS_UDEV=y` 服务。限制：存在合成 uevent
-  的路径，热插拔深度未验证。
+  （mdev/udev-trigger 语义）。`gnos.cfg` 里的 `GNOS_UDEV=y` 是**死 flag**：
+  没有任何代码读取它，Alpine 包列表没有 udev/eudev，系统也没有 udevd 二进制；
+  `/dev` 由内核静态注册 + devtmpfs 提供（`init.d/dev` 自述 "GNOS has neither
+  udev nor mdev"）。限制：存在合成 uevent 的路径，热插拔深度未验证。
 
 ## 用户态与桌面
 
