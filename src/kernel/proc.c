@@ -143,6 +143,13 @@ static spinlock_t g_proc_lock;
  * Tasks are enqueued on the caller's CPU and stolen by an idle core when
  * its own queue runs dry.  All queue operations run under g_proc_lock. */
 typedef struct {
+    /* Stage 1 of the scheduler-lock split: each queue carries its own lock.
+     * It is taken *inside* g_proc_lock for now, so every existing caller is
+     * unchanged and the lock order is always g_proc_lock -> rq.lock.  Once
+     * cgroup and the process table have their own locks (stage 2), schedule()
+     * can drop the global lock and let different cores mutate different
+     * queues concurrently. */
+    spinlock_t lock;    /* protects this queue's treap and clocks      */
     proc_t  *root;      /* treap of runnable tasks                     */
     uint64_t vtime;     /* this queue's virtual clock, VIRT units      */
     uint64_t min_vtime; /* placement floor: monotonic                  */
@@ -169,12 +176,6 @@ static kthread_work_t *g_kthread_work_tail;
  */
 #define VIRT_SHIFT 10
 #define VIRT_UNIT  (1ULL << VIRT_SHIFT)
-
-/* The global virtual clock, in VIRT_UNITs.  Advances by the time a process
- * actually runs; an idle CPU advances nothing.  It anchors brand-new tasks
- * when the queue is empty; otherwise they join at the queue's minimum
- * vruntime so a lagging heavyweight cgroup cannot starve fresh tasks. */
-static uint64_t g_vtime;
 
 /* Effective scheduling weight: the cgroup weight, or the PI-boosted floor
  * when futex waiters demand more (see the FUTEX_LOCK_PI path). */
@@ -2588,6 +2589,7 @@ static void tr_pick(proc_t *root, rq_t *q, proc_t **elig, proc_t **fb, int64_t *
 
 static void rq_enqueue(rq_t *q, proc_t *p)
 {
+    spin_lock(&q->lock);
     /* Refresh the granted slice from the cgroup's effective cpu.latency on
      * every (re)enqueue, so a cpu.latency write takes effect at the very
      * next scheduling point.  g_proc_lock is held here and also protects the
@@ -2607,16 +2609,19 @@ static void rq_enqueue(rq_t *q, proc_t *p)
     proc_t *lm = tr_leftmost(q->root);
     if (lm && (int64_t)(lm->vruntime - q->min_vtime) > 0)
         q->min_vtime = lm->vruntime;
+    spin_unlock(&q->lock);
 }
 
 static void rq_dequeue(rq_t *q, proc_t *p)
 {
+    spin_lock(&q->lock);
     q->root = tr_delete(q->root, p);
     if (q->count)
         q->count--;
     proc_t *lm = tr_leftmost(q->root);
     if (lm && (int64_t)(lm->vruntime - q->min_vtime) > 0)
         q->min_vtime = lm->vruntime;
+    spin_unlock(&q->lock);
 }
 
 /* Pick the next task from one queue and take it off.  The task's vlag is
@@ -2624,12 +2629,15 @@ static void rq_dequeue(rq_t *q, proc_t *p)
  * path can re-base it onto another queue's clock if a steal moved it. */
 static proc_t *rq_pick_best(rq_t *q)
 {
+    spin_lock(&q->lock);
     proc_t *elig = NULL, *fb = NULL;
     int64_t fb_vlag = 0;
     tr_pick(q->root, q, &elig, &fb, &fb_vlag);
     proc_t *pick = elig ? elig : fb;
-    if (!pick)
+    if (!pick) {
+        spin_unlock(&q->lock);
         return NULL;
+    }
     pick->vlag = (int64_t)q->vtime - (int64_t)pick->vruntime;
     q->root    = tr_delete(q->root, pick);
     if (q->count)
@@ -2637,6 +2645,7 @@ static proc_t *rq_pick_best(rq_t *q)
     proc_t *lm = tr_leftmost(q->root);
     if (lm && (int64_t)(lm->vruntime - q->min_vtime) > 0)
         q->min_vtime = lm->vruntime;
+    spin_unlock(&q->lock);
     return pick;
 }
 

@@ -46,6 +46,7 @@ neorunst/
 *.swp
 *.md
 !docs/GNOS-FACTS.md
+!docs/SCHED-LOCK-SPLIT.md
 nohup.out
 output/
 HBOS/
