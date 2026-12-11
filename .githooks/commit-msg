@@ -1,0 +1,33 @@
+#!/bin/sh
+#
+# GNOS commit policy: every commit MUST carry a Co-Authored-By trailer.
+#
+# Install once per clone:
+#     git config core.hooksPath .githooks
+#
+# If you must bypass for a local experiment, use `git commit --no-verify`,
+# but never push such a commit — CI / review will reject it.
+
+msg_file="$1"
+
+if [ ! -f "$msg_file" ]; then
+    echo "[commit-msg] cannot read commit message file: $msg_file" >&2
+    exit 1
+fi
+
+if grep -qiE '^Co-Authored-By:[[:space:]]*.+[[:space:]]+<[^>]+>' "$msg_file"; then
+    exit 0
+fi
+
+cat >&2 <<'EOF'
+[commit-msg] REJECTED: missing Co-Authored-By trailer.
+
+Every GNOS commit must name its co-author(s). Add a trailer at the end of
+the commit message, for example:
+
+    Co-Authored-By: Hy4 flash Free <noreply@opencode.ai>
+
+`git commit --amend` is checked by the same rule. After fixing the message,
+commit again.
+EOF
+exit 1

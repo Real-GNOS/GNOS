@@ -45,6 +45,7 @@ fakeroot/
 neorunst/
 *.swp
 *.md
+!docs/GNOS-FACTS.md
 nohup.out
 output/
 HBOS/
