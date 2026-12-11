@@ -14,6 +14,7 @@
 #include <gnos/debugcon.h>
 #include <gnos/lapic.h>
 #include <gnos/usb_hid.h>
+#include <gnos/serial8250.h> /* serial8250_poll: polled RX for console=ttyS0 */
 
 #define PIT_CH0  0x40
 #define PIT_CH2  0x42
@@ -60,6 +61,12 @@ static void timer_irq(regs_t *r)
     }
 #endif
     g_ticks++;
+
+    /* Serial console RX: the 16550 has interrupts disabled, so drain its
+     * FIFO here and feed the bytes into the current terminal.  Poll on both
+     * ring-3 and ring-0 ticks -- a shell blocked in read() is often the
+     * only runnable task and would otherwise never see its input. */
+    serial8250_poll();
 
     /* Memory pressure: swap out a few anonymous pages when free frames dip
      * under the low-water mark.  Checked every 64 ticks (~0.6 s), well off
