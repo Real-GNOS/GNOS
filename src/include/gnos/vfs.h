@@ -293,6 +293,11 @@ int vfs_mount_devtmpfs(const char *path);
  * Several mounts of the same hierarchy are allowed at different paths. */
 int vfs_mount_cgroupfs(const char *path);
 
+/* Bind-mount the already-resolvable absolute path `src` at `tgt`: after this,
+ * resolving `tgt` (or anything below it) resolves `src` (+ the same suffix).
+ * Returns 0 or a negative errno.  This is the VFS side of mount(2) MS_BIND. */
+int vfs_mount_bind(const char *tgt, const char *src);
+
 /* Mount an ext2/ext4 volume from a block device (/dev node name, e.g.
  * "nvme0n1p1") at `path`.  Returns 0 or a negative errno. */
 int vfs_mount_bdev(const char *path, const char *devname);
@@ -311,6 +316,10 @@ const char *vfs_mount_path(int i);
  * can report what each entry actually is instead of calling everything tmpfs.
  * Returns NULL for an index outside the table. */
 const char *vfs_mount_fstype(int i);
+
+/* For an MT_BIND mount, the source path being aliased; NULL for other mount
+ * types or out-of-range indices.  Used by /proc/mounts. */
+const char *vfs_mount_source(int i);
 
 /* The absolute path a descriptor names (for fchdir / relative openat).
  * Returns NULL if the handle is not open.  The pointer is into the open-file

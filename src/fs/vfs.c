@@ -461,10 +461,12 @@ static vfs_node_t *dev_lookup(const char *name)
 #define MT_FAT     4 /* a FAT12/16/32 volume from a block device */
 #define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
 #define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
+#define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
 struct mount_entry {
     char     mnt[GNUOS_PATH_MAX];
     int      type;
     tmpfs_t *fs; /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
+    char     src[GNUOS_PATH_MAX]; /* MT_BIND: absolute source path */
 } g_mounts[MAX_MOUNTS];
 int g_mount_count = 0;
 
@@ -716,6 +718,36 @@ int vfs_mount_cgroupfs(const char *path)
     return 0;
 }
 
+/* MS_BIND: make `tgt` an alias for `src`.  Both are absolute, normalised
+ * paths supplied by the syscall layer.  The source must resolve to an
+ * existing node (Linux requires this for mount --bind); resolve() is
+ * defined below, hence the forward declaration. */
+static int resolve(const char *path, vfs_node_t *out, int follow);
+int vfs_mount_bind(const char *tgt, const char *src)
+{
+    if (g_mount_count >= MAX_MOUNTS)
+        return -E_NFILE;
+    if (!tgt || !src || tgt[0] != '/' || src[0] != '/')
+        return -E_INVAL;
+
+    vfs_node_t probe;
+    int        r = resolve(src, &probe, 1);
+    if (r < 0)
+        return r; /* source does not exist */
+
+    for (int i = 0; i < g_mount_count; i++)
+        if (strcmp(g_mounts[i].mnt, tgt) == 0)
+            return -E_EXIST;
+    strncpy(g_mounts[g_mount_count].mnt, tgt, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    strncpy(g_mounts[g_mount_count].src, src, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].src[GNUOS_PATH_MAX - 1] = 0;
+    g_mounts[g_mount_count].type = MT_BIND;
+    g_mounts[g_mount_count].fs   = NULL;
+    g_mount_count++;
+    return 0;
+}
+
 /*
  * Mount an ext2/ext4 volume from a block device at `path`.
  * `devname` is the /dev node (e.g. "nvme0n1p1"); its registered ops do
@@ -896,6 +928,29 @@ const char *vfs_mount_path(int i)
     return g_mounts[i].mnt;
 }
 
+const char *vfs_mount_source(int i)
+{
+    if (i < 0 || i >= g_mount_count || g_mounts[i].type != MT_BIND)
+        return 0;
+    return g_mounts[i].src;
+}
+
+const char *vfs_mount_fstype(int i)
+{
+    if (i < 0 || i >= g_mount_count)
+        return 0;
+    switch (g_mounts[i].type) {
+    case MT_TMPFS: return "tmpfs";
+    case MT_DEV:   return "devtmpfs";
+    case MT_CGROUP:return "cgroup2";
+    case MT_EXT2:  return "ext2";
+    case MT_FAT:   return "vfat";
+    case MT_ISO:   return "iso9660";
+    case MT_BIND:  return "none";
+    default:       return 0;
+    }
+}
+
 static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)
@@ -937,8 +992,60 @@ static int umount_rest(const char *path)
 }
 
 /* ---- path resolution -------------------------------------------------- */
+/* MS_BIND redirection: if `abs` falls under a bind mount, rewrite it to the
+ * source path plus the same suffix.  Longest matching mount wins, and we
+ * iterate to handle nested binds (bounded by the mount-table size so a bind
+ * cycle cannot hang).  Returns 1 and fills `out` when redirected.
+ * `scratch` must be GNUOS_PATH_MAX bytes and distinct from `abs`. */
+static int bind_redirect(const char *abs, char *out, char *scratch)
+{
+    const char *cur = abs;
+    for (int pass = 0; pass < MAX_MOUNTS; pass++) {
+        int   best = -1, bestlen = -1;
+        for (int i = 0; i < g_mount_count; i++) {
+            if (g_mounts[i].type != MT_BIND)
+                continue;
+            const char *m  = g_mounts[i].mnt;
+            int         ml = (int)strlen(m);
+            if ((strcmp(cur, m) == 0 || (strncmp(cur, m, ml) == 0 && cur[ml] == '/'))) {
+                if (ml > bestlen) {
+                    best    = i;
+                    bestlen = ml;
+                }
+            }
+        }
+        if (best < 0) {
+            if (cur != out)
+                strncpy(out, cur, GNUOS_PATH_MAX - 1), out[GNUOS_PATH_MAX - 1] = 0;
+            return pass > 0;
+        }
+        const char *m   = g_mounts[best].mnt;
+        int         ml  = (int)strlen(m);
+        const char *sfx = cur + ml; /* "" or "/..." */
+        /* Manual concat: this freestanding build has no snprintf declared. */
+        size_t sl = strlen(g_mounts[best].src);
+        size_t xl = strlen(sfx);
+        if (sl + xl >= GNUOS_PATH_MAX)
+            return 0; /* would overflow: leave path unchanged */
+        memcpy(scratch, g_mounts[best].src, sl);
+        memcpy(scratch + sl, sfx, xl + 1);
+        cur = scratch;
+    }
+    strncpy(out, cur, GNUOS_PATH_MAX - 1);
+    out[GNUOS_PATH_MAX - 1] = 0;
+    return 1;
+}
+
 static int resolve(const char *path, vfs_node_t *out, int follow)
 {
+    /* MS_BIND: redirect the lookup path before any cache/route lookup. */
+    static char bind_a[MAX_CPUS][GNUOS_PATH_MAX];
+    static char bind_b[MAX_CPUS][GNUOS_PATH_MAX];
+    char *redirect = bind_a[cpu_self()->id];
+    char *bscratch = bind_b[cpu_self()->id];
+    if (bind_redirect(path, redirect, bscratch))
+        path = redirect;
+
     /* The dentry cache serves static-tree lookups without re-walking the
      * ext2 directory blocks; dynamic pseudo-filesystems refuse to be
      * cached inside dcache itself. */

@@ -1408,11 +1408,11 @@ static int64_t sys_getrandom(uint64_t ubuf, uint64_t usize, uint64_t uflags)
  * "mount -o remount,ro" does not fail the boot.
  */
 #define MS_REMOUNT 0x20
+#define MS_BIND    0x1000 /* Linux MS_BIND value */
 
 static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uflags,
                          uint64_t udata)
 {
-    (void)usrc;
     (void)udata;
 
     if (!user_ptr_ok(utgt, 1))
@@ -1435,6 +1435,18 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
     int  r = path_norm("/", tgt, abs);
     if (r < 0)
         return r;
+
+    /* MS_BIND: `usrc` is the source path, `tgt` (`abs`) the mount point.
+     * The fstype is irrelevant for a bind mount (mount --bind ignores -t). */
+    if (uflags & MS_BIND) {
+        if (!user_ptr_ok(usrc, 1))
+            return -E_FAULT;
+        char src[GNUOS_PATH_MAX];
+        r = path_norm("/", (const char *)(uintptr_t)usrc, src);
+        if (r < 0)
+            return r;
+        return vfs_mount_bind(abs, src);
+    }
 
     if (uflags & MS_REMOUNT)
         return 0; /* ro/rw tracking is not implemented */

@@ -245,9 +245,24 @@ static void gen_mounts(sbuf_t *s)
         const char *m = vfs_mount_path(i);
         if (!m)
             continue;
-        sb_str(s, "tmpfs ");
+        const char *src = vfs_mount_source(i);
+        if (src) {
+            /* bind mount: report source and target separately, like Linux. */
+            sb_str(s, src);
+            sb_str(s, " ");
+            sb_str(s, m);
+            sb_str(s, " none bind,rw,relatime 0 0\n");
+            continue;
+        }
+        const char *fst = vfs_mount_fstype(i);
+        if (!fst)
+            fst = "tmpfs";
+        sb_str(s, fst);
+        sb_str(s, " ");
         sb_str(s, m);
-        sb_str(s, " tmpfs rw,nosuid,nodev,relatime 0 0\n");
+        sb_str(s, " ");
+        sb_str(s, fst);
+        sb_str(s, " rw,nosuid,nodev,relatime 0 0\n");
     }
 }
 
