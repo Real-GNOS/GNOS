@@ -1457,7 +1457,8 @@ endif
 ROOTFS_FILES := $(shell find src/rootfs -type f)
 
 $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
-           $(BUILD)/gdbusrepro.elf $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs | $(BUILD)
+           $(BUILD)/gdbusrepro.elf $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs \
+           src/usr/gdbus-fix/libgio-2.0.so.0.9000.2 | $(BUILD)
 	rm -rf $(BUILD)/initrd-root
 	mkdir -p $(BUILD)/initrd-root
 	# ---- FHS skeleton (empty dirs are harmless placeholders for now) ----
@@ -1559,6 +1560,13 @@ endif
 	if [ -d $(BUILD)/alpine-rootfs ]; then \
 	    cp -af $(BUILD)/alpine-rootfs/. $(BUILD)/initrd-root/; \
 	fi
+	# GDBus lost-wakeup fix: override Alpine's stock libgio with the
+	# musl-rebuilt copy carrying 50 ms heartbeat GSources in the two
+	# synchronous GDBus wait loops (see tools/build-gdbus-fix.sh).  Must
+	# run after the alpine-rootfs fold above, which would otherwise
+	# overwrite it with the unpatched upstream .so.
+	cp src/usr/gdbus-fix/libgio-2.0.so.0.9000.2 \
+	   $(BUILD)/initrd-root/usr/lib/libgio-2.0.so.0.9000.2
 	# ---- desktop selection ----------------------------------------------
 	# /sbin/desktop reads this at boot and dispatches to openbox-desktop,
 	# xfce-desktop or /usr/startxfce (labwc/Wayland).  GNOS_DESKTOP is the
