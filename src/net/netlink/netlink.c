@@ -54,7 +54,7 @@ typedef struct {
 static struct {
     nl_member_t m[NL_MCAST_MAX];
     uint32_t    count;
-} g_nl_mcast[8]; /* indexed by protocol, only 0 and 15 used */
+} g_nl_mcast[16]; /* indexed by Linux protocol number: ROUTE=0, KOBJECT_UEVENT=9 */
 
 static nl_sock_t *nl_at(int u)
 {
@@ -178,7 +178,7 @@ int nl_bind(int u, uint32_t pid, uint32_t groups)
     nl_sock_t *ns = nl_at(u);
     if (!ns || ns->nl_pid)
         return -E_INVAL;
-    if (ns->protocol >= 8)
+    if (ns->protocol != NETLINK_ROUTE && ns->protocol != NETLINK_KOBJECT_UEVENT)
         return -E_PROTONOSUPPORT;
 
     /* Port-id uniqueness across the protocol's registry. */

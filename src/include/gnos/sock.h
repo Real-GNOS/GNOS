@@ -32,9 +32,10 @@
 #define AF_UNIX    1
 #define AF_NETLINK 16
 
-#define SOCK_STREAM 1
-#define SOCK_DGRAM  2
-#define SOCK_RAW    3
+#define SOCK_STREAM    1
+#define SOCK_DGRAM     2
+#define SOCK_RAW       3
+#define SOCK_SEQPACKET 5 /* Linux value; eudev control socket uses this */
 
 /* Type may arrive OR-ed with these two (musl's resolver opens its DNS socket
  * as SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK); they are flags, not types. */

@@ -20,7 +20,7 @@
 
 /* Protocol families (Linux numbers). */
 #define NETLINK_ROUTE          0
-#define NETLINK_KOBJECT_UEVENT 15
+#define NETLINK_KOBJECT_UEVENT 15 /* the eudev build in this image passes 15 */
 
 #define NL_GRP_NONE   0
 #define NL_GRP_KERNEL 1 /* uevent: group 1 is what libudev subscribes to */

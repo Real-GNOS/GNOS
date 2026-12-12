@@ -78,15 +78,19 @@ signalfd、timerfd、eventfd、anonfd；磁盘配额 `quota.c`。
   `kobject_uevent`、`DEVPATH`/`DEVNAME`/`DRIVER` 等 uevent 环境与 udev hotplug
   契约；USB core 与 DRM 已实际使用（`device_register(&device->dev)`、
   `device_create(&drm_class, ...)`）。用户态有 `src/usr/coldplug.c`
-  （mdev/udev-trigger 语义）。`gnos.cfg` 里的 `GNOS_UDEV=y` 是**死 flag**：
-  没有任何代码读取它，系统也没有 udevd/eudev；`/dev` 由内核静态注册 +
-  devtmpfs 提供（`init.d/gnos-dev` 自述 kernel registers /dev statically；
-  `init.d/devfs` 自述 "GNOS has neither udev nor mdev"）。procfs 提供
-  `/proc/net/unix`，上游 udev init 脚本的 socket 探测也能过；但 udevd 仍起不来：
-  eudev 的 control socket 需要 **SOCK_SEQPACKET**，而 GNOS 的 AF_UNIX 只支持
-  SOCK_STREAM（`unix_create` 返回 `E_SOCKTNOSUPPORT`）。实测加了 eudev +
-  sysinit 服务会让 `make guistart` 提前退出，已撤回。限制：合成 uevent 路径，
-  热插拔深度未验证。
+  （mdev/udev-trigger 语义）。`/dev` 仍由内核静态注册 + devtmpfs 提供
+  （`init.d/gnos-dev` 自述 kernel registers /dev statically）。
+  **eudev 已可用**：Alpine 镜像装 eudev + udev-init-scripts，`udev` 服务进
+  sysinit runlevel；`make KVM=1 guistart` 实测同时启动 XFCE 桌面与
+  `udevd[186]: starting eudev-3.2.15`。为跑通它修了三处内核/用户态问题：
+  - AF_UNIX 接受 `SOCK_SEQPACKET`（eudev control socket 需要；固定大小报文
+    用现有字节环承载，不强制记录边界），`/proc/net/unix` 按真实 type 输出；
+  - AF_NETLINK：`g_nl_mcast` 数组按协议号索引扩到 16，`nl_bind()` 的
+    `protocol >= 8` 误拦（KOBJECT_UEVENT=15）改为精确协议判断；
+  - GNOS 专用 `init.d/udev` 去掉 Alpine `mountinfo` 预检（读 fstab/mounts
+    会触发内核 reset），保留 devtmpfs/控制 socket 路径。
+  限制：合成 uevent 路径，热插拔深度未验证；udevd 的若干 GROUP= 组名
+  （dialout/kmem/input/...）在 /etc/group 中缺失，仅告警。
 
 ## 用户态与桌面
 

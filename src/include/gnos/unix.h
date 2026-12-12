@@ -49,7 +49,10 @@ void unix_peer_creds(int u, int32_t *pid, uint32_t *uid, uint32_t *gid);
 /* /proc/net/unix support: iterate the used socket slots.  `*iter` starts at
  * 0 and advances past each slot; returns 0 with the fields filled, or -1
  * when there are no more.  `state` uses Linux's St codes (01 unconnected,
- * 02 listening, 04 connected); `inode` is a stable per-socket value. */
-int unix_info_next(int *iter, char *path, uint32_t path_cap, int *state, uint64_t *inode);
+ * 02 listening, 04 connected); `inode` is a stable per-socket value.
+ * `type` is the SOCK_* value.  Note: DGRAM/SEQPACKET share the byte-ring
+ * transport (no enforced record boundaries); fixed-size records such as
+ * eudev's control messages work correctly. */
+int unix_info_next(int *iter, char *path, uint32_t path_cap, int *state, uint64_t *inode, int *type);
 
 #endif

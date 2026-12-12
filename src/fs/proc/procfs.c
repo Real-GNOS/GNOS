@@ -508,10 +508,10 @@ static void gen_net_udp(sbuf_t *s)
 static void gen_net_unix(sbuf_t *s)
 {
     sb_str(s, "Num       RefCount Protocol Flags    Type St Inode Path\n");
-    int      it = 0, state = 0;
+    int      it = 0, state = 0, sock_type = SOCK_STREAM;
     uint64_t inode = 0;
     char     path[UNIX_NAME_MAX + 2];
-    while (unix_info_next(&it, path, sizeof(path), &state, &inode) == 0) {
+    while (unix_info_next(&it, path, sizeof(path), &state, &inode, &sock_type) == 0) {
         sb_hex(s, inode, 16, 0);
         sb_str(s, ": ");
         sb_dec(s, 2, 8);  /* RefCount */
@@ -520,7 +520,7 @@ static void gen_net_unix(sbuf_t *s)
         sb_str(s, " ");
         sb_hex(s, 0x10000, 8, 0); /* Flags */
         sb_str(s, " ");
-        sb_hex(s, 1, 4, 0); /* Type: 0001 = SOCK_STREAM */
+        sb_hex(s, (uint64_t)sock_type, 4, 0); /* 0001 STREAM, 0005 SEQPACKET */
         sb_str(s, " ");
         sb_dec(s, (uint64_t)state, 2);
         sb_str(s, " ");
