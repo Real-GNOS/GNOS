@@ -156,7 +156,94 @@ new_push = '''  g_main_context_push_thread_default (data->context);
 assert old_push in s, "gdbusproxy.c push anchor not found"
 s = s.replace(old_push, new_push, 1)
 open(p, 'w').write(s)
-print("heartbeat patches applied")
+
+# --- patch 3: gio/gdbusnameowning.c ---------------------------------------
+# g_bus_own_name() dispatches bus_acquired_handler on the thread-default
+# GMainContext via the ASYNC g_bus_get() callback.  xfce4-session calls it on
+# the GTK main context, which has no heartbeat, so its Hello reply wakeup is
+# lost and bus_acquired() never fires.  Add a heartbeat to client->main_context.
+p = os.path.join(src, 'gio/gdbusnameowning.c')
+s = open(p).read()
+anchor_fn = '''static void
+connection_get_cb (GObject      *source_object,
+'''
+hb_fn = '''/* GNOS workaround: periodic wakeup for the async own-name context. */
+static gboolean
+name_owning_heartbeat (gpointer user_data)
+{
+  g_main_context_wakeup ((GMainContext *) user_data);
+  return TRUE;
+}
+
+''' + anchor_fn
+assert anchor_fn in s, "gdbusnameowning.c connection_get_cb anchor not found"
+s = s.replace(anchor_fn, hb_fn, 1)
+old_ctx = '''  client->main_context = g_main_context_ref_thread_default ();
+'''
+new_ctx = '''  client->main_context = g_main_context_ref_thread_default ();
+
+  /* GNOS: finite poll timeout + periodic wakeup on the context that
+   * dispatches connection_get_cb/bus_get_cb -> bus_acquired_handler. */
+  {
+    GSource *hb = g_timeout_source_new (50);
+    g_source_set_callback (hb, name_owning_heartbeat, client->main_context, NULL);
+    g_source_attach (hb, client->main_context);
+    g_source_unref (hb);
+  }
+'''
+assert s.count(old_ctx) == 2, "expected 2 main_context anchors in gdbusnameowning.c"
+s = s.replace(old_ctx, new_ctx)  # both g_bus_own_name_on_connection and g_bus_own_name
+open(p, 'w').write(s)
+
+# --- patch 4: gio/gdbusconnection.c g_bus_get() ----------------------------
+# The ASYNC g_bus_get() (used by g_bus_own_name) does AUTH+Hello via
+# g_async_initable_init_async, whose wakeup is lost on GNOS just like the
+# sync paths were -- but that private worker context has no heartbeat, so
+# g_task_return is never called and cb (bus_acquired) never dispatches.
+# Replace the async init with the proven SYNC init + g_task_return_pointer;
+# the GTask callback then fires on the caller's (heartbeated) context.
+p = os.path.join(src, 'gio/gdbusconnection.c')
+s = open(p).read()
+old_get = '''  connection = get_uninitialized_connection (bus_type, cancellable, &error);
+  if (connection == NULL)
+    {
+      g_assert (error != NULL);
+      g_task_return_error (task, error);
+      g_object_unref (task);
+    }
+  else
+    {
+      g_async_initable_init_async (G_ASYNC_INITABLE (connection),
+                                   G_PRIORITY_DEFAULT,
+                                   cancellable,
+                                   bus_get_async_initable_cb,
+                                   task);
+    }
+'''
+new_get = '''  connection = get_uninitialized_connection (bus_type, cancellable, &error);
+  if (connection == NULL)
+    {
+      g_assert (error != NULL);
+      g_task_return_error (task, error);
+      g_object_unref (task);
+    }
+  else if (!g_initable_init (G_INITABLE (connection), cancellable, &error))
+    {
+      /* GNOS: synchronous AUTH+Hello (the async path loses its wakeup). */
+      g_task_return_error (task, error);
+      g_object_unref (connection);
+      g_object_unref (task);
+    }
+  else
+    {
+      g_task_return_pointer (task, connection, g_object_unref);
+      g_object_unref (task);
+    }
+'''
+assert old_get in s, "g_bus_get async init anchor not found"
+s = s.replace(old_get, new_get, 1)
+open(p, 'w').write(s)
+print("heartbeat patches applied (4 files incl. g_bus_get sync)")
 PY
 
 echo "==> 4. meson cross-configure + build"

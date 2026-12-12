@@ -211,6 +211,34 @@ static gboolean ctx_bail(gpointer d)
     return FALSE;
 }
 
+/* --own-name mode: reproduce xfce4-session's g_bus_own_name() path exactly,
+ * which uses the ASYNC g_bus_get() and dispatches bus_acquired on the
+ * thread-default GMainContext.  Mark each callback to see which one wedges. */
+static GMainLoop *own_loop;
+static void own_bus_acquired(GDBusConnection *c, const gchar *name, gpointer d)
+{
+    (void)c; (void)d;
+    emit("GDBUSREPRO OWN bus_acquired name=%s\n", name ? name : "-");
+}
+static void own_name_acquired(GDBusConnection *c, const gchar *name, gpointer d)
+{
+    (void)c; (void)d;
+    emit("GDBUSREPRO OWN name_acquired name=%s\n", name ? name : "-");
+    if (own_loop) g_main_loop_quit(own_loop);
+}
+static void own_name_lost(GDBusConnection *c, const gchar *name, gpointer d)
+{
+    (void)c; (void)d;
+    emit("GDBUSREPRO OWN name_lost name=%s\n", name ? name : "-");
+    if (own_loop) g_main_loop_quit(own_loop);
+}
+static gboolean own_bail(gpointer d)
+{
+    emit("GDBUSREPRO OWN TIMEOUT (no name_acquired)\n");
+    g_main_loop_quit((GMainLoop *)d);
+    return FALSE;
+}
+
 int main(int argc, char **argv)
 {
     GError *err = NULL;
@@ -234,6 +262,28 @@ int main(int argc, char **argv)
     if (!addr) {
         emit("GDBUSREPRO err: %s\n", err ? err->message : "?");
         return 1;
+    }
+
+    /* --own-name mode: reproduce xfce4-session's g_bus_own_name path BEFORE
+     * creating any independent connection (xfce4-session does not call M2). */
+    if (argc > 1 && strcmp(argv[1], "--own-name") == 0) {
+        GMainContext *ctx = g_main_context_new();
+        g_main_context_push_thread_default(ctx);
+        own_loop = g_main_loop_new(ctx, FALSE);
+        beginstep_s("OWN g_bus_own_name(org.xfce.SessionManager)", 7);
+        guint owner = g_bus_own_name(G_BUS_TYPE_SESSION,
+            "org.xfce.SessionManager", G_BUS_NAME_OWNER_FLAGS_NONE,
+            own_bus_acquired, own_name_acquired, own_name_lost, NULL, NULL);
+        (void)owner;
+        GSource *bail = g_timeout_source_new(5000);
+        g_source_set_callback(bail, own_bail, own_loop, NULL);
+        g_source_attach(bail, ctx);
+        g_source_unref(bail);
+        g_main_loop_run(own_loop);
+        endstep(1);
+        g_main_context_pop_thread_default(ctx);
+        emit("GDBUSREPRO OWN done\n");
+        return 0;
     }
 
     /* M2: connect + AUTH only.  OMIT MESSAGE_BUS_CONNECTION so GLib does not
