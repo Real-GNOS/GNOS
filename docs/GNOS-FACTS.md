@@ -79,9 +79,14 @@ signalfd、timerfd、eventfd、anonfd；磁盘配额 `quota.c`。
   契约；USB core 与 DRM 已实际使用（`device_register(&device->dev)`、
   `device_create(&drm_class, ...)`）。用户态有 `src/usr/coldplug.c`
   （mdev/udev-trigger 语义）。`gnos.cfg` 里的 `GNOS_UDEV=y` 是**死 flag**：
-  没有任何代码读取它，Alpine 包列表没有 udev/eudev，系统也没有 udevd 二进制；
-  `/dev` 由内核静态注册 + devtmpfs 提供（`init.d/dev` 自述 "GNOS has neither
-  udev nor mdev"）。限制：存在合成 uevent 的路径，热插拔深度未验证。
+  没有任何代码读取它，系统也没有 udevd/eudev；`/dev` 由内核静态注册 +
+  devtmpfs 提供（`init.d/gnos-dev` 自述 kernel registers /dev statically；
+  `init.d/devfs` 自述 "GNOS has neither udev nor mdev"）。procfs 提供
+  `/proc/net/unix`，上游 udev init 脚本的 socket 探测也能过；但 udevd 仍起不来：
+  eudev 的 control socket 需要 **SOCK_SEQPACKET**，而 GNOS 的 AF_UNIX 只支持
+  SOCK_STREAM（`unix_create` 返回 `E_SOCKTNOSUPPORT`）。实测加了 eudev +
+  sysinit 服务会让 `make guistart` 提前退出，已撤回。限制：合成 uevent 路径，
+  热插拔深度未验证。
 
 ## 用户态与桌面
 

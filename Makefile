@@ -731,7 +731,7 @@ ALPINE_ROOT := $(BUILD)/alpine-root
 GNOS_DESKTOP ?= openbox
 export GNOS_DESKTOP
 ALPINE_PKGS ?= musl musl-dev busybox busybox-binsh bash coreutils binutils \
-               curl nano python3 fastfetch openrc eudev ncurses-terminfo \
+               curl nano python3 fastfetch openrc ncurses-terminfo \
                xorg-server xf86-input-evdev xkbcomp xkeyboard-config xinit \
                openbox st xeyes xsetroot mkfontscale \
                font-liberation font-dejavu font-terminus
@@ -1830,11 +1830,6 @@ endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/pytho
 	  ln -sf /etc/init.d/$$s $(BUILD)/initrd-root/etc/runlevels/boot/$$s; \
 	done
 	ln -sf /etc/init.d/local $(BUILD)/initrd-root/etc/runlevels/default/local
-	# eudev: start udevd in sysinit, the Alpine/OpenRC (non-systemd) way.
-	# The kernel already publishes /dev via devtmpfs, so udev mainly handles
-	# hotplug uevents arriving on AF_NETLINK; no udev-trigger here (GNOS's
-	# sysfs is synthetic and already populated at boot).
-	ln -sf /etc/init.d/udev $(BUILD)/initrd-root/etc/runlevels/sysinit/udev
 	# startxfce: labwc desktop launcher (desktop=labwc).  Installed
 	# executable because the kernel honours the #! line only on a real exec.
 	cp src/usr/startxfce $(BUILD)/initrd-root/usr/bin/startxfce

@@ -57,7 +57,7 @@ PKGS=${ALPINE_PKGS:-"musl-dev openrc bash coreutils curl nano python3 \
                      xinit \
                      mesa mesa-dri-gallium \
                      xsetroot mkfontscale \
-                     agetty dbus eudev udev-init-scripts \
+                     agetty dbus \
                      xfce4-session xfwm4 xfdesktop xfce4-panel \
                      xfce4-settings xfconf xfce4-notifyd \
                      xfce4-terminal"}
