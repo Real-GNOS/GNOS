@@ -31,7 +31,7 @@ int cdev_add(const char *dir, const char *name, uint32_t major, uint32_t minor, 
 }
 
 int cdev_add_vfs(const char *dir, const char *name, uint32_t major, uint32_t minor, uint32_t count,
-                 uint16_t mode, uint16_t uid, uint16_t gid, const vfs_ops_t *vops, void *vpriv)
+                 uint16_t mode, uint32_t uid, uint32_t gid, const vfs_ops_t *vops, void *vpriv)
 {
     if (!name || !vops) {
         plogk("chrdev: cdev_add_vfs: missing name or ops.\n");
@@ -61,7 +61,7 @@ int cdev_add_vfs(const char *dir, const char *name, uint32_t major, uint32_t min
 }
 
 int cdev_add_owned(const char *dir, const char *name, uint32_t major, uint32_t minor,
-                   uint32_t count, uint16_t node_type, uint16_t mode, uint16_t uid, uint16_t gid,
+                   uint32_t count, uint16_t node_type, uint16_t mode, uint32_t uid, uint32_t gid,
                    const tmpfs_device_ops_t *ops)
 {
     if (!name || !ops) {

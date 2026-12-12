@@ -22,8 +22,8 @@ typedef struct cdev {
     uint32_t           count;
     uint16_t           node_type; /* file_stream, ... */
     uint16_t           mode;      /* node mode; 0 selects the driver default */
-    uint16_t           uid;
-    uint16_t           gid;
+    uint32_t           uid;       /* uid_t is 32-bit on x86-64 */
+    uint32_t           gid;
     tmpfs_device_ops_t ops;   /* Uinxed bridge backend */
     const vfs_ops_t   *vops;  /* native GNOS backend; non-NULL wins */
     void              *vpriv; /* node priv for the native backend */
@@ -36,7 +36,7 @@ int cdev_add(const char *dir, const char *name, uint32_t major, uint32_t minor, 
 
 /* Register a static character device with explicit ownership. */
 int cdev_add_owned(const char *dir, const char *name, uint32_t major, uint32_t minor,
-                   uint32_t count, uint16_t node_type, uint16_t mode, uint16_t uid, uint16_t gid,
+                   uint32_t count, uint16_t node_type, uint16_t mode, uint32_t uid, uint32_t gid,
                    const tmpfs_device_ops_t *ops);
 
 /* Remove a static character device by its full /dev path. */
@@ -46,7 +46,7 @@ int cdev_del(const char *path);
  * TTY path).  The entry joins the same registry the Uinxed-bridge devices
  * use; the /dev node is created by chrdev_publish_path / cdev_publish. */
 int cdev_add_vfs(const char *dir, const char *name, uint32_t major, uint32_t minor, uint32_t count,
-                 uint16_t mode, uint16_t uid, uint16_t gid, const vfs_ops_t *vops, void *vpriv);
+                 uint16_t mode, uint32_t uid, uint32_t gid, const vfs_ops_t *vops, void *vpriv);
 
 /* Create the /dev node for one registry entry: (dir, name) addressed by
  * path, for devices that appear at runtime (pty slaves).  Returns 0 or a

@@ -383,7 +383,7 @@ int vfs_mknod(const char *path, uint32_t mode, uint64_t dev)
     return vfs_dev_set_perm(name, (uint16_t)(mode & 07777), src.uid, src.gid);
 }
 
-int vfs_dev_set_perm(const char *name, uint16_t mode, uint16_t uid, uint16_t gid)
+int vfs_dev_set_perm(const char *name, uint16_t mode, uint32_t uid, uint32_t gid)
 {
     for (unsigned i = 0; i < g_dev_count; i++) {
         if (strcmp(g_dev[i].name, name) != 0)
@@ -1250,18 +1250,18 @@ static void        fill_stat(const vfs_node_t *n, lstat_t *st)
         perms = n->e2.mode & 0x0FFF;
     /* Device nodes carry their mode/ownership in the node itself (from
      * the chrdev registry); the e2 snapshot only exists for ext2 files. */
-    if (n->mode != 0) {
-        perms      = n->mode & 0777;
-        st->st_uid = n->uid;
-        st->st_gid = n->gid;
-    }
+    if (n->mode != 0)
+        perms = n->mode & 0777;
 
     st->st_dev   = 1; /* one mounted volume */
     st->st_ino   = n->e2.ino;
     st->st_nlink = (n->kind == VFS_DIR) ? 2 : 1;
     st->st_mode  = type | perms;
-    st->st_uid   = n->e2.uid;
-    st->st_gid   = n->e2.gid;
+    /* Use the 32-bit node owner, not the e2 on-disk 16-bit snapshot: resolve()
+     * already zero-extends the ext2 low half into n->uid/n->gid, and device
+     * nodes carry their owner only in the node itself. */
+    st->st_uid   = n->uid;
+    st->st_gid   = n->gid;
     st->st_rdev  = (n->kind == VFS_CHARDEV || n->kind == VFS_BLOCKDEV) ? n->rdev : 0;
     /* tmpfs files report their live size: the vfs_node copy is frozen at
      * open time but ftruncate moves the real one (see tmpfs_file_size). */
