@@ -1407,14 +1407,41 @@ static int64_t sys_getrandom(uint64_t ubuf, uint64_t usize, uint64_t uflags)
  * device nodes).  MS_REMOUNT is accepted as a no-op so shutdown-style
  * "mount -o remount,ro" does not fail the boot.
  */
-#define MS_REMOUNT 0x20
-#define MS_BIND    0x1000 /* Linux MS_BIND value */
+/* Parse a comma-separated mount data string for the flag tokens we honour
+ * on remount, modifying *flags in place so text tokens (rw) can CLEAR bits
+ * set by the syscall flags.  Text options (tmpfs size=, ...) are ignored here
+ * and handled by the filesystem's own parser. */
+static void parse_mount_data_flags(uint32_t *flags, const char *data)
+{
+    if (!data)
+        return;
+    char buf[256];
+    strncpy(buf, data, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    char *p = buf;
+    while (*p) {
+        char *comma = strchr(p, ',');
+        if (comma)
+            *comma = 0;
+        if (strcmp(p, "ro") == 0)
+            *flags |= MS_RDONLY;
+        else if (strcmp(p, "rw") == 0)
+            *flags &= ~MS_RDONLY;
+        else if (strcmp(p, "nosuid") == 0)
+            *flags |= MS_NOSUID;
+        else if (strcmp(p, "nodev") == 0)
+            *flags |= MS_NODEV;
+        else if (strcmp(p, "noexec") == 0)
+            *flags |= MS_NOEXEC;
+        if (!comma)
+            break;
+        p = comma + 1;
+    }
+}
 
 static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uflags,
                          uint64_t udata)
 {
-    (void)udata;
-
     if (!user_ptr_ok(utgt, 1))
         return -E_FAULT;
     char tgt[GNUOS_PATH_MAX];
@@ -1448,8 +1475,20 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_bind(abs, src);
     }
 
-    if (uflags & MS_REMOUNT)
-        return 0; /* ro/rw tracking is not implemented */
+    if (uflags & MS_REMOUNT) {
+        /* Merge flag bits from both the syscall flags and the data string;
+         * the text tokens (ro/rw/nosuid/...) take precedence, matching how
+         * `mount -o remount,ro` builds both. */
+        uint32_t flags = (uint32_t)(uflags & (MS_RDONLY | MS_NOSUID | MS_NODEV |
+                                              MS_NOEXEC | MS_SYNCHRONOUS |
+                                              MS_NOATIME | MS_NODIRATIME));
+        if (udata) {
+            if (!user_ptr_ok(udata, 1))
+                return -E_FAULT;
+            parse_mount_data_flags(&flags, (const char *)(uintptr_t)udata);
+        }
+        return vfs_mount_remount(abs, flags);
+    }
 
     if (strcmp(fst, "tmpfs") == 0)
         return vfs_mount_tmpfs(abs);

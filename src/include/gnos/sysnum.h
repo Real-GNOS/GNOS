@@ -871,6 +871,21 @@ typedef struct {
 #define AT_EMPTY_PATH       0x1000
 #define AT_FDCWD            (-100)
 
+/* mount(2) MS_* flag bits (Linux UAPI). */
+#define MS_RDONLY     0x1
+#define MS_NOSUID     0x2
+#define MS_NODEV      0x4
+#define MS_NOEXEC     0x8
+#define MS_SYNCHRONOUS 0x10
+#define MS_REMOUNT    0x20
+#define MS_MANDLOCK   0x40
+#define MS_DIRSYNC    0x80
+#define MS_NOATIME    0x400
+#define MS_NODIRATIME 0x800
+#define MS_BIND       0x1000
+#define MS_REC        0x4000
+#define MS_SILENT     0x8000
+
 /* renameat2(316) flags.  Only NOREPLACE is implemented -- see the syscall. */
 #define RENAME_NOREPLACE (1u << 0)
 #define RENAME_EXCHANGE  (1u << 1)

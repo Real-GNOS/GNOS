@@ -1016,6 +1016,42 @@ const char *vfs_mount_fstype(int i)
     }
 }
 
+int vfs_path_is_ro(const char *abs)
+{
+    if (!abs || abs[0] != '/')
+        return 0;
+    return (mount_flags_for_path(abs) & MS_RDONLY) != 0;
+}
+
+/* Apply new flags to the mount covering `abs` (longest prefix), or to the
+ * synthetic root mount when abs == "/".  MS_REMOUNT only toggles the flag
+ * bits it is given; the caller has already merged them with the old flags. */
+int vfs_mount_remount(const char *abs, uint32_t flags)
+{
+    if (!abs || abs[0] != '/')
+        return -E_INVAL;
+    if (strcmp(abs, "/") == 0) {
+        g_root_flags = flags;
+        dcache_flush();
+        return 0;
+    }
+    int best = -1, bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        int ml = (int)strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            ml > bestlen) {
+            best = i;
+            bestlen = ml;
+        }
+    }
+    if (best < 0)
+        return -E_INVAL; /* no mount covers this path */
+    g_mounts[best].flags = flags;
+    dcache_flush();
+    return 0;
+}
+
 static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)
@@ -2628,6 +2664,10 @@ int32_t vfs_file_write(int h, const void *buf, uint32_t len)
         return -E_BADF;
     if ((f->flags & 3) == O_RDONLY)
         return -E_BADF;
+    /* MS_RDONLY remount: refuse writes to path-backed files on a ro mount.
+     * Pipes/sockets/anon nodes are streams and never path-mounted ro. */
+    if (f->node.kind == VFS_FILE && f->path[0] && vfs_path_is_ro(f->path))
+        return -E_ROFS;
     if (!f->node.ops || !f->node.ops->write)
         return -E_INVAL;
 
@@ -2687,6 +2727,8 @@ int32_t vfs_file_pwrite(int h, const void *buf, uint32_t len, uint64_t off)
         return e;
     if ((f->flags & 3) == O_RDONLY)
         return -E_BADF;
+    if (f->node.kind == VFS_FILE && f->path[0] && vfs_path_is_ro(f->path))
+        return -E_ROFS;
     if (!f->node.ops || !f->node.ops->write)
         return -E_INVAL;
 

@@ -325,6 +325,14 @@ const char *vfs_mount_fstype(int i);
  * types or out-of-range indices.  Used by /proc/mounts. */
 const char *vfs_mount_source(int i);
 
+/* MS_REMOUNT support: query and change the MS_RDONLY flag for the mount
+ * covering `abs` (longest prefix).  vfs_path_is_ro returns non-zero when the
+ * path lies on a read-only mount; vfs_mount_remount updates the mount's flags
+ * from `flags` (a set of MS_*), or the root mount for "/".  Both return 0 or
+ * a negative errno. */
+int vfs_path_is_ro(const char *abs);
+int vfs_mount_remount(const char *abs, uint32_t flags);
+
 /* The absolute path a descriptor names (for fchdir / relative openat).
  * Returns NULL if the handle is not open.  The pointer is into the open-file
  * table and only valid until the next VFS call. */
