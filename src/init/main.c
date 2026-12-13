@@ -374,6 +374,7 @@ void kernel_main(void)
      * log_buf_len=) are only applied once the command line has been parsed. */
     printk_init(g_boot_cmdline);
     fbcon_init(&g_bi);
+    printk_register_fbcon_console(); /* real, non-ANYTIME: gets [ts] prefixes */
     console_puts("GNOS (x86-64) booted via Limine\n");
 
     /* ---- memory ------------------------------------------------------- */

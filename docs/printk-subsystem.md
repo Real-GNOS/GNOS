@@ -253,12 +253,23 @@ by the tty0/ttyS0 console drain, never by debugcon.
    `loglevel=4 ignore_loglevel log_buf_len=64K quiet` to exercise params.
 8. Grep `build/dbg.log` for `** N printk messages dropped **` after a chatty boot, to
    confirm wrap/drop accounting.
+9. **A real console actually renders timestamps.** With a QEMU `-serial` capture (or
+   the framebuffer text console), kernel lines must show `[    0.000000] ` with
+   non-zero microsecond digits, e.g. `[    1.234567] TIMER: PIT at 100 Hz`. This is
+   the check that used to be missing: `format_ts()` had zero live consumers because
+   the only registered console was `CON_ANYTIME` and therefore skipped by the drain.
+   `dmesg` (klog op 2) must likewise show the `[ts] ` prefix; `/dev/kmsg` keeps its
+   machine-readable `level,seq,ts_nsec,flags;text` ABI.
+10. The `^EXEC p=\d+` anchors in `build/dbg.log` stay intact: adding a prefix to the
+    byte-transparent 0xE9 debug port is forbidden (`boot_assert.py:12-13`).
 
 ## Risks / deliberate deviations
 
 - **Debugcon stays synchronous + byte-transparent** (deviation from "defer every
-  console"): required by `boot_assert.py`'s `^EXEC` anchor and substring greps. All other
-  consoles are deferred via event-wake `[klogd]`. Justified above; flagged for approval.
+  console"): required by `boot_assert.py`'s `^EXEC` anchor and substring greps. The real
+  `ttyS0`/`tty0` consoles are registered without `CON_ANYTIME`, so `printk_tail()`'s
+  drain formats their records with `format_ts()`; they are drained synchronously while
+  `g_deferred == 0` and via `[klogd]` once `printk_deferred_enable()` is called.
 - `vsnprintf` (`drm_vsnprintf.c:63`) ignores width/precision; `plogk` truncates at 512 B.
   Per-CPU `fmt_buf[1024]` covers normal lines; long SYSTRACE dumps may truncate (markers
   survive). No `%pS`/`%pK` Linux extensions — documented as out of scope.

@@ -173,7 +173,7 @@ static void fb_console_write(struct console *con, const char *t, unsigned n)
     (void)con;
     for (unsigned i = 0; i < n; i++) {
         if (t[i] == '\n')
-            fbcon_lf();
+            fbcon_putc('\n');  /* Use putc to ensure newline resets X position */
         else if (t[i] != '\r')
             fbcon_putc(t[i]);
     }
@@ -826,7 +826,7 @@ int printk_pending(void)
 uint64_t printk_first_seq(void) { return log_first_seq; }
 uint64_t printk_next_seq(void)  { return log_next_seq; }
 
-static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg)
+static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg, int with_ts)
 {
     struct printk_log h;
     char   text[LOG_LINE_MAX];
@@ -862,6 +862,15 @@ static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg)
 
     if (!kmsg) {
         unsigned n = (unsigned)strlen(text);
+        if (with_ts) {
+            /* klog op 2 (syslog(2) op 3): Linux's read-all carries the same
+             * "[    0.000000] " human prefix the deferred consoles get. */
+            unsigned i = format_ts(out, h.ts_nsec);
+            if (i + n > cap)
+                n = cap > i ? cap - i : 0;
+            memcpy(out + i, text, n);
+            return (int)(i + n);
+        }
         if (n > cap)
             n = cap;
         memcpy(out, text, n);
@@ -882,7 +891,17 @@ int printk_read_flat(uint64_t seq, char *out, unsigned cap)
     unsigned long f;
     int n;
     spin_lock_irqsave(&logbuf_lock, &f);
-    n = record_copy(seq, out, cap, 0);
+    n = record_copy(seq, out, cap, 0, 0);
+    spin_unlock_irqrestore(&logbuf_lock, f);
+    return n;
+}
+
+int printk_read_ts(uint64_t seq, char *out, unsigned cap)
+{
+    unsigned long f;
+    int n;
+    spin_lock_irqsave(&logbuf_lock, &f);
+    n = record_copy(seq, out, cap, 0, 1);
     spin_unlock_irqrestore(&logbuf_lock, f);
     return n;
 }
@@ -892,12 +911,12 @@ int printk_read_kmsg(uint64_t seq, char *out, unsigned cap)
     unsigned long f;
     int n;
     spin_lock_irqsave(&logbuf_lock, &f);
-    n = record_copy(seq, out, cap, 1);
+    n = record_copy(seq, out, cap, 1, 0);
     spin_unlock_irqrestore(&logbuf_lock, f);
     return n;
 }
 
-static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start)
+static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start, int with_ts)
 {
     char tmp[LOG_LINE_MAX];
     uint64_t seq = start;
@@ -909,7 +928,8 @@ static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start
     if (!user_ptr_ok(buf, len))
         return -E_FAULT;
     while (off < len) {
-        int n = printk_read_flat(seq, tmp, sizeof(tmp));
+        int n = with_ts ? printk_read_ts(seq, tmp, sizeof(tmp))
+                        : printk_read_flat(seq, tmp, sizeof(tmp));
         uint64_t take;
         if (n <= 0)
             break;
@@ -974,8 +994,8 @@ static int64_t syslog_write(uint64_t buf, uint64_t len)
 int64_t printk_syslog(uint64_t op, uint64_t buf, uint64_t len)
 {
     switch (op) {
-    case 0:  return syslog_read(buf, len, 1, syslog_seq);
-    case 2:  return syslog_read(buf, len, 0, log_first_seq);
+    case 0:  return syslog_read(buf, len, 1, syslog_seq, 0); /* op 0: raw line */
+    case 2:  return syslog_read(buf, len, 0, log_first_seq, 1); /* op 2: [ts] */
     case 3: {
         unsigned long f;
         spin_lock_irqsave(&logbuf_lock, &f);

@@ -227,6 +227,15 @@ trace "xfce4-session launched pid=$SESS_PID"
 # it got without reaching the post-mortem at the end.
 trace "waiting on xfce4-session pid=$SESS_PID"
 
+# ==== TEMP: dmesg timestamp probe ====
+{
+    echo "=== dmesg head ==="
+    /usr/bin/timeout -s KILL 5 /usr/bin/dmesg 2>&1 | head -12
+    echo "=== end dmesg ==="
+} >/tmp/dmesgprobe.out 2>&1
+/bin/dbgcat.elf /tmp/dmesgprobe.out 2>/dev/null
+# ==== END TEMP ====
+
 sleep 5
 
 # Fallback: on this kernel xfce4-session can stay alive without spawning its
