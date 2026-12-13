@@ -321,11 +321,11 @@ static void fill_vfs(struct tmpfs_node *n, vfs_node_t *out)
     out->size                   = n->size;
     out->ops                    = (n->kind == VFS_DIR) ? &g_tmpfs_dir_ops : &g_tmpfs_file_ops;
     out->priv                   = n;
-    /* Borrowed tree links to the persistent tmpfs dentry; ext2/dev nodes
+    /* Borrowed tree links to the persistent tmpfs dentry; device/anon nodes
      * leave these NULL (memset above). */
-    out->parent                 = n->parent;
-    out->children               = n->children;
-    out->sibling                = n->next;
+    out->parent                 = (void *)n->parent;
+    out->children               = (void *)n->children;
+    out->sibling                = (void *)n->next;
     out->e2.ino                 = n->ino;
     out->e2.mode                = (uint16_t)(n->mode & 0x0FFF);
 }
@@ -334,10 +334,12 @@ int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out)
 {
     if (!node || !out)
         return -E_INVAL;
+    if (vfs_node_is_ext2(node))
+        return ext2_tree_parent(node, out);
     struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
-    if (!n || !node->parent) /* ext2/dev/anon or root: no persistent parent */
+    if (!n || !node->parent) /* tmpfs root / device / anon: no parent */
         return -E_NOENT;
-    fill_vfs(node->parent, out);
+    fill_vfs((struct tmpfs_node *)node->parent, out);
     return 0;
 }
 
@@ -345,6 +347,8 @@ int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
 {
     if (!node || !out || !name)
         return -E_INVAL;
+    if (vfs_node_is_ext2(node))
+        return ext2_tree_child(node, name, out);
     struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
     if (!n)
         return -E_NOENT;
@@ -1007,7 +1011,21 @@ void vfs_tree_selftest(void)
     if (vfs_node_child(&dir, "file", &child) || child.kind != VFS_FILE)
         goto fail;
 
-    dbg_puts("TREE: self-test PASS (parent/children/sibling)\r\n");
+    /* ext2/ext4 root image: the same links must come from the persistent
+     * inode pool, not just from tmpfs.  Skip quietly before the root is up. */
+    {
+        vfs_node_t eroot, echild, eparent;
+        if (vfs_resolve_node("/", &eroot, 1) == 0 && vfs_node_is_ext2(&eroot)) {
+            if (!eroot.children)
+                goto fail;
+            if (vfs_node_child(&eroot, "bin", &echild) || echild.kind != VFS_DIR)
+                goto fail;
+            if (vfs_node_parent(&echild, &eparent) || !eparent.children)
+                goto fail;
+        }
+    }
+
+    dbg_puts("TREE: self-test PASS (tmpfs + ext2 parent/children)\r\n");
     return;
 fail:
     dbg_puts("TREE: self-test FAIL\r\n");

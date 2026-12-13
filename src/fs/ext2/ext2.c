@@ -1459,7 +1459,8 @@ found:
     return cur;
 }
 
-int ext2_lookup(ext2_fs_t *fs, const char *path, ext2_dirent_t *out, int follow_final)
+int ext2_lookup_ex(ext2_fs_t *fs, const char *path, ext2_dirent_t *out, int follow_final,
+                   uint32_t *parent_out)
 {
     if (!fs || !path || path[0] != '/')
         return 0;
@@ -1472,7 +1473,7 @@ int ext2_lookup(ext2_fs_t *fs, const char *path, ext2_dirent_t *out, int follow_
 
     char     leaf[EXT2_NAME_MAX];
     uint32_t leaf_len = 0;
-    uint32_t ino      = path_walk(fs, pb, follow_final, NULL, leaf, &leaf_len);
+    uint32_t ino      = path_walk(fs, pb, follow_final, parent_out, leaf, &leaf_len);
 
     if (!ino)
         return 0;
@@ -1484,6 +1485,86 @@ int ext2_lookup(ext2_fs_t *fs, const char *path, ext2_dirent_t *out, int follow_
             ent_fill(fs, out, ino, "/", 1); /* the root itself */
     }
     return 1;
+}
+
+int ext2_lookup(ext2_fs_t *fs, const char *path, ext2_dirent_t *out, int follow_final)
+{
+    return ext2_lookup_ex(fs, path, out, follow_final, NULL);
+}
+
+/* ---- persistent inode objects (tree links) ------------------------------ */
+ext2_node_t *ext2_node_get(ext2_fs_t *fs, uint32_t ino, uint32_t parent_ino, const char *name)
+{
+    if (!fs || !ino)
+        return NULL;
+
+    uint32_t h = ino & (EXT2_NODE_HASH - 1);
+    for (ext2_node_t *n = fs->node_hash[h]; n; n = n->hash_next)
+        if (n->ino == ino)
+            return n; /* already interned:保持稳定身份 */
+
+    ext2_node_t *n = kmalloc(sizeof(*n));
+    if (!n)
+        return NULL;
+    memset(n, 0, sizeof(*n));
+    n->ino = ino;
+    n->fs  = fs;
+    ent_fill(fs, &n->ent, ino, name ? name : "/", name ? (uint32_t)strlen(name) : 1u);
+    n->is_dir = ext2_is_dir(&n->ent);
+
+    /* Publish before recursing so a malformed ".." cycle terminates. */
+    n->hash_next      = fs->node_hash[h];
+    fs->node_hash[h]  = n;
+
+    if (ino == EXT2_ROOT_INO) {
+        n->parent = n; /* the root is its own parent, as on disk */
+    } else {
+        uint32_t pin = parent_ino;
+        if (n->is_dir) {
+            uint32_t real = ext2_parent_ino(fs, ino);
+            if (real)
+                pin = real;
+        }
+        if (pin && pin != ino)
+            n->parent = ext2_node_get(fs, pin, 0, NULL);
+    }
+    return n;
+}
+
+/* Build one level of children on demand.  Children are interned but their own
+ * children are left for a later call, so a single resolve cannot walk the
+ * whole volume. */
+void ext2_node_ensure_children(ext2_node_t *dir)
+{
+    if (!dir || !dir->is_dir || dir->children)
+        return;
+
+    ext2_dir_t    d;
+    ext2_dirent_t e;
+    ext2_fs_t    *fs = dir->fs;
+    ext2_opendir(fs, dir->ino, &d);
+    while (ext2_readdir(&d, &e)) {
+        ext2_node_t *c = ext2_node_get(fs, e.ino, dir->ino, e.name);
+        if (!c || c == dir || c->parent != dir)
+            continue; /* already claimed by another (hard-link) parent */
+        ext2_node_t **pp = &dir->children;
+        while (*pp)
+            pp = &(*pp)->sibling;
+        *pp = c;
+    }
+}
+
+void ext2_tree_invalidate(ext2_fs_t *fs)
+{
+    if (!fs)
+        return;
+    for (uint32_t h = 0; h < EXT2_NODE_HASH; h++)
+        for (ext2_node_t *n = fs->node_hash[h]; n; n = n->hash_next) {
+            n->children = NULL;
+            n->sibling  = NULL;
+            if (n->ino != EXT2_ROOT_INO)
+                n->parent = NULL;
+        }
 }
 
 /* ---- writing ---------------------------------------------------------- */
@@ -1982,6 +2063,7 @@ int ext2_create(ext2_fs_t *fs, const char *path, int isdir, ext2_dirent_t *out)
 
     if (out)
         ent_fill(fs, out, ino, leaf, leaf_len);
+    ext2_tree_invalidate(fs); /* children of `parent` changed */
     return EXT2_OK;
 }
 
@@ -2036,6 +2118,7 @@ int ext2_unlink(ext2_fs_t *fs, const char *path)
             wr16(ip + I_LINKS, (uint16_t)(--links));
         if (links) {
             blk_put(fs, ip);
+            ext2_tree_invalidate(fs);
             return EXT2_OK; /* another name still refers to it */
         }
     }
@@ -2045,6 +2128,7 @@ int ext2_unlink(ext2_fs_t *fs, const char *path)
     wr32(ip + I_DTIME, fs_now(fs)); /* a non-zero dtime means "deleted" */
     ifree(fs, ino, isdir);
     blk_put(fs, ip);
+    ext2_tree_invalidate(fs);
     return EXT2_OK;
 }
 
@@ -2142,6 +2226,7 @@ int ext2_symlink(ext2_fs_t *fs, const char *target, const char *path)
         return r;
     }
     blk_put(fs, pp);
+    ext2_tree_invalidate(fs);
     return EXT2_OK;
 }
 
@@ -2195,6 +2280,7 @@ int ext2_link(ext2_fs_t *fs, const char *oldpath, const char *newpath)
         wr16(ip + I_LINKS, (uint16_t)(rd16(ip + I_LINKS) + 1));
         blk_put(fs, ip);
     }
+    ext2_tree_invalidate(fs);
     return EXT2_OK;
 }
 
@@ -2356,5 +2442,6 @@ int ext2_rename(ext2_fs_t *fs, const char *src, const char *dst)
         }
     }
     blk_put(fs, sip);
+    ext2_tree_invalidate(fs);
     return EXT2_OK;
 }

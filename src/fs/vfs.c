@@ -1281,22 +1281,11 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
             if (!g_bfs_ok)
                 return -E_NOENT;
             ext2_dirent_t ent;
-            if (!ext2_lookup(&g_bfs, rel, &ent, follow))
+            uint32_t      parent_ino = 0;
+            if (!ext2_lookup_ex(&g_bfs, rel, &ent, follow, &parent_ino))
                 r = -E_NOENT;
-            else {
-                memset(out, 0, sizeof(*out));
-                strncpy(out->name, ent.name, VFS_NAME_MAX - 1);
-                uint16_t m = (uint16_t)(ent.mode & 0xF000);
-                out->kind  = (m == EXT2_S_IFDIR)   ? VFS_DIR
-                             : (m == EXT2_S_IFLNK) ? VFS_SYMLINK
-                                                   : VFS_FILE;
-                out->size  = ent.size;
-                out->ops   = (out->kind == VFS_DIR) ? &g_bfs_dir_ops : &g_bfs_file_ops;
-                out->e2    = ent;
-                out->mode  = ent.mode;
-                out->uid   = ent.uid;
-                out->gid   = ent.gid;
-            }
+            else
+                ext2_tree_attach(&g_bfs, &ent, parent_ino, out);
         }
         if (routed)
             return r;
@@ -1306,21 +1295,102 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
         return -E_NOENT;
 
     ext2_dirent_t ent;
-    if (!ext2_lookup(&g_fs, path, &ent, follow))
+    uint32_t      parent_ino = 0;
+    if (!ext2_lookup_ex(&g_fs, path, &ent, follow, &parent_ino))
         return -E_NOENT;
 
-    memset(out, 0, sizeof(*out));
-    strncpy(out->name, ent.name, VFS_NAME_MAX - 1);
-    uint16_t m = (uint16_t)(ent.mode & 0xF000);
-    out->kind  = (m == EXT2_S_IFDIR) ? VFS_DIR : (m == EXT2_S_IFLNK) ? VFS_SYMLINK : VFS_FILE;
-    out->size  = ent.size;
-    out->ops   = (out->kind == VFS_DIR) ? &g_dir_ops : &g_fs_ops;
-    out->e2    = ent;
-    out->mode  = ent.mode;
-    out->uid   = ent.uid;
-    out->gid   = ent.gid;
+    ext2_tree_attach(&g_fs, &ent, parent_ino, out);
     dcache_fill(path, follow, out); /* static tree: worth remembering */
     return 0;
+}
+
+/* ---- ext2/ext4 persistent tree links ---------------------------------- */
+static void fill_vfs_ext2(ext2_fs_t *fs, ext2_node_t *n, vfs_node_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, n->ent.name, VFS_NAME_MAX - 1);
+    out->name[VFS_NAME_MAX - 1] = 0;
+    uint16_t m = (uint16_t)(n->ent.mode & 0xF000);
+    out->kind  = (m == EXT2_S_IFDIR)   ? VFS_DIR
+                 : (m == EXT2_S_IFLNK) ? VFS_SYMLINK
+                                       : VFS_FILE;
+    out->size  = n->ent.size;
+    int disk   = (fs == &g_bfs);
+    out->ops   = (out->kind == VFS_DIR) ? (disk ? &g_bfs_dir_ops   : &g_dir_ops)
+                                        : (disk ? &g_bfs_file_ops : &g_fs_ops);
+    out->e2    = n->ent;
+    out->mode  = n->ent.mode;
+    out->uid   = n->ent.uid;
+    out->gid   = n->ent.gid;
+    out->priv  = n;
+    out->parent   = n->parent;
+    out->children = n->children;
+    out->sibling  = n->sibling;
+}
+
+int vfs_node_is_ext2(const vfs_node_t *node)
+{
+    return node && (node->ops == &g_fs_ops || node->ops == &g_dir_ops ||
+                    node->ops == &g_bfs_file_ops || node->ops == &g_bfs_dir_ops);
+}
+
+int ext2_tree_attach(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t parent_ino,
+                     vfs_node_t *out)
+{
+    if (!fs || !ent || !out)
+        return -E_INVAL;
+
+    uint32_t parent = parent_ino;
+    if (!parent)
+        parent = ext2_parent_ino(fs, ent->ino);
+
+    ext2_node_t *n = ext2_node_get(fs, ent->ino, parent, ent->name);
+    if (!n) {
+        /* Out of memory for the pool: still produce a usable snapshot, just
+         * without tree links. */
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, ent->name, VFS_NAME_MAX - 1);
+        uint16_t m = (uint16_t)(ent->mode & 0xF000);
+        out->kind  = (m == EXT2_S_IFDIR) ? VFS_DIR : (m == EXT2_S_IFLNK) ? VFS_SYMLINK : VFS_FILE;
+        out->size  = ent->size;
+        int disk   = (fs == &g_bfs);
+        out->ops   = (out->kind == VFS_DIR) ? (disk ? &g_bfs_dir_ops : &g_dir_ops)
+                                            : (disk ? &g_bfs_file_ops : &g_fs_ops);
+        out->e2    = *ent;
+        out->mode  = ent->mode;
+        out->uid   = ent->uid;
+        out->gid   = ent->gid;
+        return -E_NOMEM;
+    }
+    if (n->is_dir)
+        ext2_node_ensure_children(n); /* one level only, never the whole volume */
+    fill_vfs_ext2(fs, n, out);
+    return 0;
+}
+
+int ext2_tree_parent(const vfs_node_t *node, vfs_node_t *out)
+{
+    ext2_node_t *n = node ? (ext2_node_t *)node->priv : NULL;
+    if (!n || !n->parent || n->parent == n)
+        return -E_NOENT; /* root has no parent, like tmpfs */
+    fill_vfs_ext2(n->fs, n->parent, out);
+    return 0;
+}
+
+int ext2_tree_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
+{
+    ext2_node_t *n = node ? (ext2_node_t *)node->priv : NULL;
+    if (!n || !name)
+        return -E_INVAL;
+    if (!n->is_dir)
+        return -E_NOENT;
+    ext2_node_ensure_children(n);
+    for (ext2_node_t *c = n->children; c; c = c->sibling)
+        if (strcmp(c->ent.name, name) == 0) {
+            fill_vfs_ext2(n->fs, c, out);
+            return 0;
+        }
+    return -E_NOENT;
 }
 
 /*
@@ -2915,7 +2985,7 @@ static const vfs_ops_t g_mountfd_ops = {
 
 /* Find the mount id covering `abs` (longest prefix); "/" maps to the
  * synthetic root id.  Returns the id (always >= 1). */
-static uint64_t mount_id_for_path(const char *abs)
+uint64_t vfs_mount_id_for_path(const char *abs)
 {
     uint64_t best_id = GNOS_ROOT_MOUNT_ID;
     int      bestlen = -1;
@@ -2943,7 +3013,7 @@ int vfs_open_tree_handle(const char *abs, uint32_t flags)
     if (r < 0)
         return r;
 
-    uint64_t id = mount_id_for_path(abs);
+    uint64_t id = vfs_mount_id_for_path(abs);
     if (flags & OPEN_TREE_CLONE) {
         /* Clone: allocate a new mount entry aliasing the same payload so the
          * handle is a distinct mount object.  Static/shared instances cannot
@@ -2988,4 +3058,63 @@ int vfs_open_tree_handle(const char *abs, uint32_t flags)
     g_files[h].node.mode = 0755;
     strncpy(g_files[h].node.name, "/", VFS_NAME_MAX - 1);
     return h;
+}
+
+/* ---- move_mount(2) support -------------------------------------------- */
+uint64_t vfs_mountfd_id(int h)
+{
+    if (h < 0)
+        return 0;
+    const vfs_node_t *n = vfs_file_node(h);
+    if (!n || n->ops != &g_mountfd_ops || !n->priv)
+        return 0;
+    return ((mountfd_t *)n->priv)->mount_id;
+}
+
+int vfs_move_mount(uint64_t id, const char *to)
+{
+    if (id == GNOS_ROOT_MOUNT_ID || !to || to[0] != '/')
+        return -E_INVAL;
+
+    int idx = mount_by_id(id);
+    if (idx < 0)
+        return -E_NOENT; /* stale mount-fd (its mount was unmounted) */
+
+    vfs_node_t probe;
+    int r = resolve(to, &probe, 1);
+    if (r < 0)
+        return r; /* mount target must exist */
+
+    for (int i = 0; i < g_mount_count; i++)
+        if (i != idx && strcmp(g_mounts[i].mnt, to) == 0)
+            return -E_EXIST; /* don't silently stack on an occupied mount point */
+
+    /* Parent mount of the new location: the mount covering the target's
+     * parent directory.  "/" itself has the synthetic root as parent. */
+    static char parent[MAX_CPUS][GNUOS_PATH_MAX];
+    char       *pp = parent[cpu_self()->id];
+    size_t      len = strlen(to);
+    while (len > 1 && to[len - 1] == '/')
+        len--;
+    const char *slash = NULL;
+    for (size_t i = len; i > 0; i--)
+        if (to[i - 1] == '/') {
+            slash = to + i - 1;
+            break;
+        }
+    if (!slash || slash == to)
+        pp[0] = '/', pp[1] = 0;
+    else {
+        size_t pl = (size_t)(slash - to);
+        if (pl >= GNUOS_PATH_MAX - 1)
+            return -E_NAMETOOLONG;
+        memcpy(pp, to, pl);
+        pp[pl] = 0;
+    }
+
+    strncpy(g_mounts[idx].mnt, to, GNUOS_PATH_MAX - 1);
+    g_mounts[idx].mnt[GNUOS_PATH_MAX - 1] = 0;
+    g_mounts[idx].parent_id = vfs_mount_id_for_path(pp);
+    dcache_flush(); /* paths below the old and new mount points were cached */
+    return 0;
 }

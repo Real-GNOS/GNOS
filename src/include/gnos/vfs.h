@@ -179,9 +179,9 @@ typedef struct {
     int64_t (*seek)(struct vfs_node *n, int64_t off, int whence);
 } vfs_ops_t;
 
-/* Opaque persistent tmpfs dentry (defined in fs/tmpfs.c).  vfs_node_t carries
- * aliases to its tree links for tmpfs-backed nodes; ext2/dev/anon nodes leave
- * them NULL because those nodes are transient by-value snapshots. */
+/* Opaque persistent dentries: tmpfs nodes (fs/tmpfs.c) and ext2/ext4 inode
+ * objects (fs/ext2/ext2.c).  vfs_node_t carries borrowed aliases to whichever
+ * persistent tree backs the node; device/anon nodes leave them NULL. */
 struct tmpfs_node;
 
 typedef struct vfs_node {
@@ -190,13 +190,13 @@ typedef struct vfs_node {
     uint64_t         size;
     const vfs_ops_t *ops;
     void            *priv;
-    /* Tree links, valid only for tmpfs-backed nodes (priv is a tmpfs_node*).
-     * Ownership/lifetime stays with the tmpfs node pool: these are borrowed
-     * aliases, not owning references, and are copied by value along with the
-     * rest of vfs_node_t. */
-    struct tmpfs_node *parent;
-    struct tmpfs_node *children;
-    struct tmpfs_node *sibling;
+    /* Tree links into the persistent dentry pool (tmpfs_node* for tmpfs,
+     * ext2_node_t* for ext2/ext4).  Borrowed, not owning: lifetime is managed
+     * by the backing filesystem; these are copied by value with the rest of
+     * vfs_node_t, so the pointed-to objects must outlive every copy. */
+    void            *parent;
+    void            *children;
+    void            *sibling;
     uint32_t         rdev; /* Linux new_encode_dev() value; 0 = none */
     uint16_t         mode; /* permission bits incl. owner/group/other; 0 = none recorded */
     /* uid_t/gid_t are 32-bit on x86-64 Linux; keep the full range here so
@@ -298,19 +298,34 @@ int vfs_fstat(int h, lstat_t *st);
  * backing `path` (or the root fs when path is NULL). */
 int vfs_statfs(const char *path, void *out);
 
-/* Tree navigation.  For tmpfs-backed nodes these use the persistent parent/
- * children links; for ext2/dev/anon nodes there is no persistent tree, so
- * they return -E_NOENT.  vfs_node_parent fills the parent node; vfs_node_child
+/* Tree navigation.  For tmpfs- and ext2/ext4-backed nodes these use the
+ * persistent parent/children links; device/anon nodes have no tree and
+ * return -E_NOENT.  vfs_node_parent fills the parent node; vfs_node_child
  * finds a child by name. */
 int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out);
 int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out);
-/* Boot-time self-test of the tmpfs tree links (no-op if tmpfs unavailable). */
+/* True when the node's ops identify a root-image or disk ext2/ext4 volume. */
+int vfs_node_is_ext2(const vfs_node_t *node);
+/* ext2 tree helpers (implemented in vfs.c, using the ext2 inode object pool). */
+int ext2_tree_attach(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t parent_ino,
+                     vfs_node_t *out);
+int ext2_tree_parent(const vfs_node_t *node, vfs_node_t *out);
+int ext2_tree_child(const vfs_node_t *node, const char *name, vfs_node_t *out);
+/* Boot-time self-test of the persistent tree links (no-op if unavailable). */
 void vfs_tree_selftest(void);
 
 /* open_tree(2): return a VFS handle (to be bound with anon_bind) referring to
  * the mount/subtree at `abs`.  flags: OPEN_TREE_CLONE / OPEN_TREE_CLOEXEC.
  * The returned handle's .release drops the mount ref. */
 int vfs_open_tree_handle(const char *abs, uint32_t flags);
+
+/* move_mount(2) support.  Ids are stable across mount-table compaction.
+ * vfs_mount_id_for_path finds the mount covering `abs`; vfs_mountfd_id reads
+ * the id from an open mount-fd handle (0 if `h` is not a mount-fd);
+ * vfs_move_mount relocates mount `id` to `to`, refreshing the path cache. */
+uint64_t vfs_mount_id_for_path(const char *abs);
+uint64_t vfs_mountfd_id(int h);
+int vfs_move_mount(uint64_t id, const char *to);
 
 /* Mount a fresh tmpfs instance at `path` (absolute, normalised).  Returns 0 or
  * a negative errno.  This is the VFS side of mount(2); only tmpfs is

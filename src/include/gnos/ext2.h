@@ -84,6 +84,12 @@
 #define EXT2_CACHE_SLOTS 16
 #define EXT2_MAX_BLOCK   4096
 
+/* Persistent inode-object hash for tree links.  Inodes are interned lazily on
+ * lookup; the 256 buckets cover a graphical boot's live working set with a
+ * tiny fixed footprint.  Nodes are never freed (a mount reuses/zeroes the
+ * hash), so pointers copied into dcache entries and open files stay valid. */
+#define EXT2_NODE_HASH 256
+
 /*
  * EXT4 features this driver reads.  EXTENTS moves file block maps into a
  * B-tree inside i_block[]; 64BIT widens group descriptors and block
@@ -114,6 +120,8 @@ typedef struct {
     int32_t (*write)(void *ctx, uint64_t off, const void *buf, uint32_t len);
     void *ctx;
 } ext2_blkio_t;
+
+typedef struct ext2_node ext2_node_t;
 
 typedef struct {
     uint8_t *img;
@@ -156,6 +164,9 @@ typedef struct {
      * here before every create; both default to root at mount time. */
     uint32_t creator_uid;
     uint32_t creator_gid;
+
+    /* Lazy inode-object pool backing vfs_node_t.parent/children/sibling. */
+    ext2_node_t *node_hash[EXT2_NODE_HASH];
 } ext2_fs_t;
 
 /*
@@ -179,6 +190,36 @@ typedef struct {
     uint32_t   off;
     uint32_t   size;
 } ext2_dir_t;
+
+/* A persistent dentry for one inode.  Children are linked through `sibling`
+ * (the same shape tmpfs uses); `ent` is the inode snapshot taken on first
+ * sight so parent/child navigation can rebuild a vfs_node_t without a path. */
+struct ext2_node {
+    uint32_t          ino;
+    ext2_fs_t        *fs;
+    struct ext2_node *parent;
+    struct ext2_node *children;
+    struct ext2_node *sibling;
+    struct ext2_node *hash_next;
+    ext2_dirent_t     ent;
+    int               is_dir;
+};
+
+/* Resolve a path and additionally report the inode of its literal parent
+ * (the `..`/path-walk parent).  Same as ext2_lookup plus parent_out. */
+int ext2_lookup_ex(ext2_fs_t *fs, const char *path, ext2_dirent_t *out, int follow_final,
+                   uint32_t *parent_out);
+
+/* Intern the persistent object for `ino`, attaching it under `parent_ino`
+ * and naming it `name`.  Never returns a stack/temporary pointer. */
+ext2_node_t *ext2_node_get(ext2_fs_t *fs, uint32_t ino, uint32_t parent_ino, const char *name);
+
+/* Ensure the one-level child list of a directory object is populated. */
+void ext2_node_ensure_children(ext2_node_t *dir);
+
+/* Drop all cached parent/children links on namespace changes (nodes stay
+ * allocated; they are rebuilt lazily on the next lookup). */
+void ext2_tree_invalidate(ext2_fs_t *fs);
 
 /* Parse the superblock.  Returns 1 on success, 0 if this is not an ext2/3
  * volume or it uses features we would misread. */

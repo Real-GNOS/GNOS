@@ -890,6 +890,16 @@ typedef struct {
 #define OPEN_TREE_CLONE    0x1
 #define OPEN_TREE_CLOEXEC  O_CLOEXEC
 
+/* move_mount(2) flags (Linux UAPI).  GNOS honours F_EMPTY_PATH/T_EMPTY_PATH
+ * (the descriptor/path source forms); the symlink/automount bits are accepted
+ * but meaningless on this kernel and are ignored. */
+#define MOVE_MOUNT_F_SYMLINKS   0x00000001
+#define MOVE_MOUNT_F_AUTOMOUNT  0x00000002
+#define MOVE_MOUNT_F_EMPTY_PATH 0x00000004
+#define MOVE_MOUNT_T_SYMLINKS   0x00000008
+#define MOVE_MOUNT_T_AUTOMOUNT  0x00000010
+#define MOVE_MOUNT_T_EMPTY_PATH 0x00000020
+
 /* renameat2(316) flags.  Only NOREPLACE is implemented -- see the syscall. */
 #define RENAME_NOREPLACE (1u << 0)
 #define RENAME_EXCHANGE  (1u << 1)
@@ -1150,8 +1160,7 @@ struct sock_filter {
 
 #define SYS_close_range 436
 
-/* open_tree(428)/move_mount(429): mount API (Linux 5.2+).  GNOS implements
- * open_tree only; move_mount is reserved but not implemented. */
+/* open_tree(428)/move_mount(429): mount API (Linux 5.2+). */
 #define SYS_open_tree  428
 #define SYS_move_mount 429
 

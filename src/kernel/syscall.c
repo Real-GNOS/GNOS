@@ -1459,6 +1459,49 @@ static int64_t sys_open_tree(int64_t dfd, uint64_t upath, uint64_t flags)
     return anon_bind(h, (flags & OPEN_TREE_CLOEXEC) != 0);
 }
 
+/* move_mount(429): relocate the mount named by a path or by an open_tree fd
+ * (`F_EMPTY_PATH`) onto `to_path`.  Symlink/automount hints are accepted but
+ * have no meaning on this kernel. */
+static int64_t sys_move_mount(int64_t from_dfd, uint64_t ufrom, int64_t to_dfd,
+                              uint64_t uto, uint64_t flags)
+{
+    const uint64_t known = MOVE_MOUNT_F_SYMLINKS | MOVE_MOUNT_F_AUTOMOUNT |
+                           MOVE_MOUNT_F_EMPTY_PATH | MOVE_MOUNT_T_SYMLINKS |
+                           MOVE_MOUNT_T_AUTOMOUNT | MOVE_MOUNT_T_EMPTY_PATH;
+    if (flags & ~known)
+        return -E_INVAL;
+    if (to_dfd != AT_FDCWD)
+        return -E_INVAL;
+    if (!user_ptr_ok(uto, 1))
+        return -E_FAULT;
+    char to[GNUOS_PATH_MAX];
+    int r = path_norm("/", (const char *)(uintptr_t)uto, to);
+    if (r < 0)
+        return r;
+
+    uint64_t id;
+    if (flags & MOVE_MOUNT_F_EMPTY_PATH) {
+        /* from_dfd is the mount descriptor returned by open_tree. */
+        int h = fd_handle((int)from_dfd);
+        if (h < 0)
+            return -E_BADF;
+        id = vfs_mountfd_id(h);
+        if (!id)
+            return -E_INVAL; /* not an open_tree descriptor */
+    } else {
+        if (!user_ptr_ok(ufrom, 1))
+            return -E_FAULT;
+        char from[GNUOS_PATH_MAX];
+        r = path_norm("/", (const char *)(uintptr_t)ufrom, from);
+        if (r < 0)
+            return r;
+        id = vfs_mount_id_for_path(from);
+        if (!id)
+            return -E_NOENT;
+    }
+    return vfs_move_mount(id, to);
+}
+
 static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uflags,
                          uint64_t udata)
 {
@@ -5407,6 +5450,16 @@ int64_t __x64_sys_open_tree(regs_t *r)
     uint64_t a2 = r->rsi;          /* path */
     uint64_t a3 = r->rdx;          /* flags */
     return sys_open_tree(a1, a2, a3);
+}
+
+int64_t __x64_sys_move_mount(regs_t *r)
+{
+    int64_t  from_dfd = (int64_t)r->rdi;
+    uint64_t from     = r->rsi;
+    int64_t  to_dfd   = (int64_t)r->rdx;
+    uint64_t to       = r->r10;
+    uint64_t flags    = r->r8;
+    return sys_move_mount(from_dfd, from, to_dfd, to, flags);
 }
 
 int64_t __x64_sys_sched_setaffinity(regs_t *r)
