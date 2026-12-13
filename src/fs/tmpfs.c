@@ -19,6 +19,7 @@
 #include <gnos/kstring.h>
 #include <gnos/heap.h>
 #include <gnos/pmm.h>
+#include <gnos/debugcon.h>
 
 /* Forward declaration: fill_vfs() references these before their definitions
  * below. */
@@ -320,8 +321,38 @@ static void fill_vfs(struct tmpfs_node *n, vfs_node_t *out)
     out->size                   = n->size;
     out->ops                    = (n->kind == VFS_DIR) ? &g_tmpfs_dir_ops : &g_tmpfs_file_ops;
     out->priv                   = n;
+    /* Borrowed tree links to the persistent tmpfs dentry; ext2/dev nodes
+     * leave these NULL (memset above). */
+    out->parent                 = n->parent;
+    out->children               = n->children;
+    out->sibling                = n->next;
     out->e2.ino                 = n->ino;
     out->e2.mode                = (uint16_t)(n->mode & 0x0FFF);
+}
+
+int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out)
+{
+    if (!node || !out)
+        return -E_INVAL;
+    struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
+    if (!n || !node->parent) /* ext2/dev/anon or root: no persistent parent */
+        return -E_NOENT;
+    fill_vfs(node->parent, out);
+    return 0;
+}
+
+int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
+{
+    if (!node || !out || !name)
+        return -E_INVAL;
+    struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
+    if (!n)
+        return -E_NOENT;
+    struct tmpfs_node *c = find_child(n, name, strlen(name));
+    if (!c)
+        return -E_NOENT;
+    fill_vfs(c, out);
+    return 0;
 }
 
 /* ---- instance factory ------------------------------------------------- */
@@ -951,4 +982,33 @@ int tmpfs_rename(tmpfs_t *fs, const char *srel, const char *drel)
     src->next                   = dp->children;
     dp->children                = src;
     return 0;
+}
+
+void vfs_tree_selftest(void)
+{
+    tmpfs_t *fs = tmpfs_create();
+    if (!fs) { dbg_puts("TREE: self-test SKIP (no instance)\r\n"); return; }
+    if (tmpfs_mkdir(fs, "/dir", 0755) || tmpfs_create_file(fs, "/dir/file", 0644))
+        goto fail;
+
+    vfs_node_t root, dir, file, parent, child;
+    if (tmpfs_resolve(fs, "/", &root) || tmpfs_resolve(fs, "/dir", &dir) ||
+        tmpfs_resolve(fs, "/dir/file", &file))
+        goto fail;
+
+    /* The new pointer fields must alias the persistent tree. */
+    if (!root.children || !dir.parent || !file.parent)
+        goto fail;
+    if (file.parent != dir.priv || dir.parent != root.priv)
+        goto fail;
+
+    if (vfs_node_parent(&file, &parent) || strcmp(parent.name, "dir"))
+        goto fail;
+    if (vfs_node_child(&dir, "file", &child) || child.kind != VFS_FILE)
+        goto fail;
+
+    dbg_puts("TREE: self-test PASS (parent/children/sibling)\r\n");
+    return;
+fail:
+    dbg_puts("TREE: self-test FAIL\r\n");
 }

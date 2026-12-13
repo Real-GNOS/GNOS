@@ -713,6 +713,7 @@ void kernel_main(void)
     slab_selftest();
     buddy_selftest();
     dcache_selftest();
+    vfs_tree_selftest();
     kheap_self_test();
     gfx_self_test();
     fbdev_self_test();

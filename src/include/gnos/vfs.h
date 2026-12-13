@@ -179,12 +179,24 @@ typedef struct {
     int64_t (*seek)(struct vfs_node *n, int64_t off, int whence);
 } vfs_ops_t;
 
+/* Opaque persistent tmpfs dentry (defined in fs/tmpfs.c).  vfs_node_t carries
+ * aliases to its tree links for tmpfs-backed nodes; ext2/dev/anon nodes leave
+ * them NULL because those nodes are transient by-value snapshots. */
+struct tmpfs_node;
+
 typedef struct vfs_node {
     char             name[VFS_NAME_MAX];
     int              kind;
     uint64_t         size;
     const vfs_ops_t *ops;
     void            *priv;
+    /* Tree links, valid only for tmpfs-backed nodes (priv is a tmpfs_node*).
+     * Ownership/lifetime stays with the tmpfs node pool: these are borrowed
+     * aliases, not owning references, and are copied by value along with the
+     * rest of vfs_node_t. */
+    struct tmpfs_node *parent;
+    struct tmpfs_node *children;
+    struct tmpfs_node *sibling;
     uint32_t         rdev; /* Linux new_encode_dev() value; 0 = none */
     uint16_t         mode; /* permission bits incl. owner/group/other; 0 = none recorded */
     /* uid_t/gid_t are 32-bit on x86-64 Linux; keep the full range here so
@@ -285,6 +297,15 @@ int vfs_fstat(int h, lstat_t *st);
 /* statfs(137)/fstatfs(138): fill the kstatfs_t (sysnum.h) for the filesystem
  * backing `path` (or the root fs when path is NULL). */
 int vfs_statfs(const char *path, void *out);
+
+/* Tree navigation.  For tmpfs-backed nodes these use the persistent parent/
+ * children links; for ext2/dev/anon nodes there is no persistent tree, so
+ * they return -E_NOENT.  vfs_node_parent fills the parent node; vfs_node_child
+ * finds a child by name. */
+int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out);
+int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out);
+/* Boot-time self-test of the tmpfs tree links (no-op if tmpfs unavailable). */
+void vfs_tree_selftest(void);
 
 /* Mount a fresh tmpfs instance at `path` (absolute, normalised).  Returns 0 or
  * a negative errno.  This is the VFS side of mount(2); only tmpfs is
