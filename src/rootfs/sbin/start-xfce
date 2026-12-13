@@ -226,6 +226,14 @@ trace "xfce4-session launched pid=$SESS_PID"
 # session's own output + trace to the debug console so a host can see how far
 # it got without reaching the post-mortem at the end.
 trace "waiting on xfce4-session pid=$SESS_PID"
+
+# ==== TEMP: open_tree test ====
+trace "opentreetest start"
+/bin/opentreetest.elf >/tmp/opentreetest.out 2>&1
+/bin/dbgcat.elf /tmp/opentreetest.out 2>/dev/null
+trace "opentreetest done"
+# ==== END TEMP ====
+
 sleep 5
 
 # Fallback: on this kernel xfce4-session can stay alive without spawning its

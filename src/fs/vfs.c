@@ -2892,3 +2892,100 @@ int vfs_read_all(const char *path, void *buf, uint32_t cap, uint32_t *out_size)
         *out_size = total;
     return total > 0;
 }
+
+/* ---- open_tree(2) mount handles --------------------------------------- */
+typedef struct {
+    uint64_t mount_id;
+} mountfd_t;
+
+static void mountfd_release(vfs_node_t *n)
+{
+    mountfd_t *m = (mountfd_t *)n->priv;
+    if (!m)
+        return;
+    int idx = mount_by_id(m->mount_id);
+    if (idx >= 0 && g_mounts[idx].refs > 0)
+        g_mounts[idx].refs--;
+    kfree(m);
+}
+
+static const vfs_ops_t g_mountfd_ops = {
+    .release = mountfd_release,
+};
+
+/* Find the mount id covering `abs` (longest prefix); "/" maps to the
+ * synthetic root id.  Returns the id (always >= 1). */
+static uint64_t mount_id_for_path(const char *abs)
+{
+    uint64_t best_id = GNOS_ROOT_MOUNT_ID;
+    int      bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        int ml = (int)strlen(m);
+        if ((strcmp(abs, m) == 0 ||
+             (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) && ml > bestlen) {
+            bestlen = ml;
+            best_id = g_mounts[i].id;
+        }
+    }
+    return best_id;
+}
+
+int vfs_open_tree_handle(const char *abs, uint32_t flags)
+{
+    if (!abs || abs[0] != '/')
+        return -E_INVAL;
+    if (flags & ~(OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC))
+        return -E_INVAL;
+
+    vfs_node_t probe;
+    int r = resolve(abs, &probe, 1);
+    if (r < 0)
+        return r;
+
+    uint64_t id = mount_id_for_path(abs);
+    if (flags & OPEN_TREE_CLONE) {
+        /* Clone: allocate a new mount entry aliasing the same payload so the
+         * handle is a distinct mount object.  Static/shared instances cannot
+         * be deep-copied, so this aliases like Linux's OPEN_TREE_CLONE. */
+        if (g_mount_count >= MAX_MOUNTS)
+            return -E_NFILE;
+        int src = (id == GNOS_ROOT_MOUNT_ID) ? -1 : mount_by_id(id);
+        int dst = g_mount_count++;
+        memset(&g_mounts[dst], 0, sizeof(g_mounts[dst]));
+        if (src >= 0) {
+            g_mounts[dst]         = g_mounts[src];
+            g_mounts[dst].id      = g_next_mount_id++;
+            g_mounts[dst].parent_id = id;
+            g_mounts[dst].refs    = 1;
+        } else {
+            /* cloning the root: no payload, just a synthetic child mount */
+            strncpy(g_mounts[dst].mnt, "/", GNUOS_PATH_MAX - 1);
+            g_mounts[dst].type    = MT_BIND; /* harmless inert type */
+            g_mounts[dst].id      = g_next_mount_id++;
+            g_mounts[dst].parent_id = GNOS_ROOT_MOUNT_ID;
+            g_mounts[dst].refs    = 1;
+        }
+        id = g_mounts[dst].id;
+        dcache_flush();
+    } else {
+        int idx = (id == GNOS_ROOT_MOUNT_ID) ? -1 : mount_by_id(id);
+        if (idx >= 0)
+            g_mounts[idx].refs++;
+    }
+
+    mountfd_t *m = kmalloc(sizeof(*m));
+    if (!m)
+        return -E_NOMEM;
+    m->mount_id = id;
+    int h = vfs_anon_open(VFS_ANON, &g_mountfd_ops, m, O_RDONLY);
+    if (h < 0) {
+        kfree(m);
+        return h;
+    }
+    /* fstat on the fd should look like a directory (the mount root). */
+    g_files[h].node.kind = VFS_DIR;
+    g_files[h].node.mode = 0755;
+    strncpy(g_files[h].node.name, "/", VFS_NAME_MAX - 1);
+    return h;
+}

@@ -307,6 +307,11 @@ int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out);
 /* Boot-time self-test of the tmpfs tree links (no-op if tmpfs unavailable). */
 void vfs_tree_selftest(void);
 
+/* open_tree(2): return a VFS handle (to be bound with anon_bind) referring to
+ * the mount/subtree at `abs`.  flags: OPEN_TREE_CLONE / OPEN_TREE_CLOEXEC.
+ * The returned handle's .release drops the mount ref. */
+int vfs_open_tree_handle(const char *abs, uint32_t flags);
+
 /* Mount a fresh tmpfs instance at `path` (absolute, normalised).  Returns 0 or
  * a negative errno.  This is the VFS side of mount(2); only tmpfs is
  * supported, so any other fstype fails with -E_NODEV at the syscall layer. */

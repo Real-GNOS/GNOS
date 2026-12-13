@@ -1439,6 +1439,26 @@ static void parse_mount_data_flags(uint32_t *flags, const char *data)
     }
 }
 
+/* open_tree(428): return an fd referring to the mount covering `upath`. */
+static int64_t sys_open_tree(int64_t dfd, uint64_t upath, uint64_t flags)
+{
+    if (dfd != AT_FDCWD)
+        return -E_INVAL; /* AT_EMPTY_PATH/dfd-relative not supported yet */
+    if (!user_ptr_ok(upath, 1))
+        return -E_FAULT;
+    char abs[GNUOS_PATH_MAX];
+    int r = path_norm("/", (const char *)(uintptr_t)upath, abs);
+    if (r < 0)
+        return r;
+    uint32_t oflags = 0;
+    if (flags & OPEN_TREE_CLONE)    oflags |= OPEN_TREE_CLONE;
+    if (flags & OPEN_TREE_CLOEXEC)  oflags |= OPEN_TREE_CLOEXEC;
+    int h = vfs_open_tree_handle(abs, oflags);
+    if (h < 0)
+        return h;
+    return anon_bind(h, (flags & OPEN_TREE_CLOEXEC) != 0);
+}
+
 static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uflags,
                          uint64_t udata)
 {
@@ -5379,6 +5399,14 @@ int64_t __x64_sys_openat2(regs_t *r)
         break;
     } while (0);
     return ret;
+}
+
+int64_t __x64_sys_open_tree(regs_t *r)
+{
+    int64_t  a1 = (int64_t)r->rdi; /* dfd */
+    uint64_t a2 = r->rsi;          /* path */
+    uint64_t a3 = r->rdx;          /* flags */
+    return sys_open_tree(a1, a2, a3);
 }
 
 int64_t __x64_sys_sched_setaffinity(regs_t *r)
