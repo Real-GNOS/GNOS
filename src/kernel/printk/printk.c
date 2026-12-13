@@ -28,6 +28,8 @@
 #include <gnos/timer.h>
 #include <gnos/vfs.h>
 #include <gnos/vmm.h> /* user_ptr_ok() */
+#include <gnos/serial8250.h>
+#include <gnos/fbcon.h>
 
 #define LOG_BUF_MAX  (256u * 1024u)
 #define LOG_ALIGN    8u
@@ -148,6 +150,48 @@ static struct console g_debugcon_console = {
     .flags = CON_ENABLED | CON_BOOT | CON_ANYTIME | CON_IGNORE_LOGLEVEL,
 };
 
+/* The real consoles.  Neither is CON_ANYTIME: the deferred drain formats
+ * every record with format_ts() first, so these are the sinks that actually
+ * show "[    0.000000] " -- unlike the byte-transparent 0xE9 debug port.
+ * debugcon stays byte-exact because tools/verify/boot_assert.py anchors
+ * ^EXEC at column zero of build/dbg.log. */
+static void serial_console_write(struct console *con, const char *t, unsigned n)
+{
+    (void)con;
+    for (unsigned i = 0; i < n; i++)
+        serial8250_putc(t[i]);
+}
+
+static struct console g_serial_console = {
+    .name  = "ttyS0",
+    .write = serial_console_write,
+    .flags = CON_ENABLED | CON_PRINTBUFFER,
+};
+
+static void fb_console_write(struct console *con, const char *t, unsigned n)
+{
+    (void)con;
+    for (unsigned i = 0; i < n; i++) {
+        if (t[i] == '\n')
+            fbcon_lf();
+        else if (t[i] != '\r')
+            fbcon_putc(t[i]);
+    }
+}
+
+static struct console g_fb_console = {
+    .name  = "tty0",
+    .write = fb_console_write,
+    .flags = CON_ENABLED | CON_PRINTBUFFER,
+};
+
+/* Called from main.c after fbcon_init() -- the framebuffer sink does not
+ * exist at printk_init() time. */
+void printk_register_fbcon_console(void)
+{
+    register_console(&g_fb_console);
+}
+
 /* ---- small helpers ------------------------------------------------------ */
 static int printk_cpu(void)
 {
@@ -161,9 +205,11 @@ static int printk_cpu(void)
 
 static uint64_t printk_clock(void)
 {
-    /* Monotonic nanoseconds.  The PIT tick is 10 ms; before timer_init()
-     * g_ticks is 0, so early records carry 0.000000 exactly like Linux. */
-    return timer_ticks() * (1000000000ULL / SCHED_HZ);
+    /* TSC-backed monotonic nanoseconds once calibrated (printk_init calls
+     * timer_tsc_calibrate()).  Until then -- and for early records committed
+     * before the calibration point -- the 10 ms tick fallback applies, just
+     * as it did before. */
+    return timer_tsc_ns();
 }
 
 static void ring_copy_out(uint32_t off, void *dst, uint32_t n)
@@ -196,6 +242,7 @@ static unsigned format_ts(char *dst, uint64_t ns)
     int      n, un, pad, j;
     unsigned i = 0;
 
+    dst[i++] = '[';
     n = snprintf(num, sizeof(num), "%llu", (unsigned long long)sec);
     for (pad = 5 - n; pad > 0; pad--)
         dst[i++] = ' ';
@@ -709,7 +756,11 @@ void printk_init(const char *cmdline)
     g_deferred     = 0;
     g_panicking    = 0;
     g_percpu_ready = 0;
+    /* Calibrate while PIT channel 2 is available and IRQ 0 is still masked;
+     * without this every timestamp would end in ".000000". */
+    timer_tsc_calibrate();
     register_console(&g_debugcon_console);
+    register_console(&g_serial_console);
 }
 
 void printk_set_percpu_ready(void) { g_percpu_ready = 1; }

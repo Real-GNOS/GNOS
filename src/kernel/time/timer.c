@@ -286,20 +286,57 @@ uint64_t timer_boot_epoch(void)
     return g_boot_epoch;
 }
 
-/*
- * A delay measured in real time instead of in loop iterations.
- *
- * Channel 0 belongs to the scheduler, so this borrows channel 2 -- the one
- * wired to the PC speaker -- as a one-shot stopwatch: load a count, raise the
- * gate, and poll until the output pin goes high at terminal count.  Bit 1 of
- * port 0x61, the speaker enable, is left clear throughout, so nothing beeps.
- *
- * Two properties matter to callers.  It needs no interrupts, so it is usable
- * during early boot while IRQ 0 is still masked; and a millisecond here is an
- * actual millisecond, which a loop of io_delay() can never promise.  Device
- * bring-up is full of "wait N ms after this write" requirements, and guessing
- * at them with spin counts is how drivers become machine-specific.
- */
+/* ---- high-resolution monotonic clock (TSC) -----------------------------
+ * printk_clock() used to be timer_ticks()*10ms, so every log line carried a
+ * fake ".000000" tail.  Calibrate the TSC once against PIT channel 2 (the
+ * same source timer_delay_ms uses, so this works before timer_init and with
+ * interrupts off), then expose a ns counter with the tick clock as base. */
+static uint64_t g_tsc_hz;
+static uint64_t g_tsc_base;
+static uint64_t g_tsc_base_ns;
+
+static inline uint64_t tsc_read(void)
+{
+    uint32_t lo, hi;
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+void timer_tsc_calibrate(void)
+{
+    if (g_tsc_hz)
+        return;
+
+    uint64_t a = tsc_read();
+    timer_delay_ms(10);
+    uint64_t b  = tsc_read();
+    uint64_t hz = (b - a) * 100ULL; /* 10 ms sample -> cycles per second */
+
+    /* Reject an unrouted channel-2 (timer_delay_ms gives up early) or a
+     * nonsensical TSC: keep the 10 ms fallback rather than inventing time. */
+    if (hz < 1000000ULL || hz > 100000000000ULL)
+        return;
+
+    g_tsc_hz      = hz;
+    g_tsc_base    = b;
+    g_tsc_base_ns = timer_ticks() * (1000000000ULL / SCHED_HZ);
+}
+
+uint64_t timer_tsc_ns(void)
+{
+    if (!g_tsc_hz)
+        return timer_ticks() * (1000000000ULL / SCHED_HZ);
+
+    uint64_t d   = tsc_read() - g_tsc_base;
+    uint64_t sec = d / g_tsc_hz;
+    uint64_t rem = d % g_tsc_hz;
+    return g_tsc_base_ns + sec * 1000000000ULL + rem * 1000000000ULL / g_tsc_hz;
+}
+
+/* A delay measured in real time instead of in loop iterations.  Borrows PIT
+ * channel 2 (PC speaker) as a one-shot stopwatch: load a count, raise the
+ * gate, poll until the output pin goes high.  Interrupt-safe before IRQ 0
+ * exists; bit 1 of port 0x61 stays clear so nothing beeps. */
 void timer_delay_ms(unsigned ms)
 {
     const uint16_t count = (uint16_t)(PIT_BASE / 1000u); /* one millisecond */

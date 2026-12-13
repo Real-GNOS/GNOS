@@ -102,6 +102,8 @@ struct console {
 
 void register_console(struct console *con);
 void unregister_console(struct console *con);
+/* The framebuffer console is registered separately, once fbcon_init() ran. */
+void printk_register_fbcon_console(void);
 void console_unlock(void);      /* [klogd]: drain pending records */
 int  printk_pending(void);
 
