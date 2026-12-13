@@ -26,6 +26,15 @@ typedef struct tmpfs_inst tmpfs_t;
  * pool is exhausted. */
 tmpfs_t *tmpfs_create(void);
 
+/* mount(2) data= support.  tmpfs_parse_data extracts a size=N[kKmMgG] soft
+ * cap into *size_bytes (0 = none given); other recognised keys (mode/uid/gid/
+ * nr_inodes) are advisory and ignored.  tmpfs_set_size_limit applies the cap
+ * to a freshly created instance. */
+void tmpfs_parse_data(const char *data, uint64_t *size_bytes);
+void tmpfs_set_size_limit(tmpfs_t *fs, uint64_t bytes);
+/* Report this instance's configured size as statfs blocks (1 KiB units). */
+void tmpfs_statfs(tmpfs_t *fs, uint64_t *blocks, uint64_t *bfree);
+
 /* Resolve `rel` (a path starting with '/', relative to the instance root) to
  * a vfs_node.  Returns 0 on success, -E_NOENT when missing, -E_INVAL when
  * `rel` is not absolute. */

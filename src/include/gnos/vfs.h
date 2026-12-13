@@ -290,6 +290,8 @@ int vfs_statfs(const char *path, void *out);
  * a negative errno.  This is the VFS side of mount(2); only tmpfs is
  * supported, so any other fstype fails with -E_NODEV at the syscall layer. */
 int vfs_mount_tmpfs(const char *path);
+/* tmpfs mount with mount(2) data= options (size=N, mode/uid/gid, ...). */
+int vfs_mount_tmpfs_data(const char *path, const char *data);
 int vfs_mount_devtmpfs(const char *path);
 
 /* Mount the (single, shared) cgroup v2 hierarchy at `path`, as mount(2)

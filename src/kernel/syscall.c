@@ -1490,8 +1490,12 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_remount(abs, flags);
     }
 
-    if (strcmp(fst, "tmpfs") == 0)
-        return vfs_mount_tmpfs(abs);
+    if (strcmp(fst, "tmpfs") == 0) {
+        const char *mdata = udata ? (const char *)(uintptr_t)udata : NULL;
+        if (mdata && !user_ptr_ok(mdata, 1))
+            return -E_FAULT;
+        return vfs_mount_tmpfs_data(abs, mdata);
+    }
     if (strcmp(fst, "devtmpfs") == 0)
         return vfs_mount_devtmpfs(abs);
     if (strcmp(fst, "cgroup2") == 0 || strcmp(fst, "cgroup") == 0)

@@ -720,7 +720,7 @@ static int vfs_route_cgroup(const char *abs, char *rel)
     return bestlen >= 0;
 }
 
-int vfs_mount_tmpfs(const char *path)
+int vfs_mount_tmpfs_data(const char *path, const char *data)
 {
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
@@ -730,14 +730,29 @@ int vfs_mount_tmpfs(const char *path)
     tmpfs_t *fs = tmpfs_create();
     if (!fs)
         return -E_NOSPC;
+
+    uint64_t size_bytes = 0;
+    tmpfs_parse_data(data, &size_bytes);
+    if (size_bytes)
+        tmpfs_set_size_limit(fs, size_bytes);
+
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_TMPFS;
     g_mounts[g_mount_count].fs                      = fs;
     mount_init_meta(g_mount_count, 0);
+    if (data) {
+        strncpy(g_mounts[g_mount_count].data, data, 255);
+        g_mounts[g_mount_count].data[255] = 0;
+    }
     g_mount_count++;
     dcache_flush(); /* a now-shadowed cached resolve must not win */
     return 0;
+}
+
+int vfs_mount_tmpfs(const char *path)
+{
+    return vfs_mount_tmpfs_data(path, NULL);
 }
 
 int vfs_mount_devtmpfs(const char *path)
@@ -1971,12 +1986,43 @@ int vfs_link(const char *oldpath, const char *newpath)
  * superblock as the honest source for the root. */
 int vfs_statfs(const char *path, void *out)
 {
-    (void)path;
-    if (!out || !g_fs_ok)
+    if (!out)
         return -E_NOENT;
 
     kstatfs_t *st = (kstatfs_t *)out;
     memset(st, 0, sizeof *st);
+
+    /* A tmpfs mount reports its configured size (size= mount option, capped
+     * by the shared arena).  Longest-prefix match, like the route checks. */
+    if (path && path[0] == '/') {
+        int best = -1, bestlen = -1;
+        for (int i = 0; i < g_mount_count; i++) {
+            if (g_mounts[i].type != MT_TMPFS || !g_mounts[i].fs)
+                continue;
+            const char *m = g_mounts[i].mnt;
+            int ml = (int)strlen(m);
+            if ((strcmp(path, m) == 0 ||
+                 (strncmp(path, m, ml) == 0 && path[ml] == '/')) && ml > bestlen) {
+                best = i;
+                bestlen = ml;
+            }
+        }
+        if (best >= 0) {
+            uint64_t blocks = 0, bfree = 0;
+            tmpfs_statfs(g_mounts[best].fs, &blocks, &bfree);
+            st->f_type   = 0x858458f6; /* TMPFS_MAGIC */
+            st->f_bsize  = 1024;
+            st->f_frsize = 1024;
+            st->f_blocks = blocks;
+            st->f_bfree  = bfree;
+            st->f_bavail = bfree;
+            st->f_namelen = VFS_NAME_MAX - 1;
+            return 0;
+        }
+    }
+
+    if (!g_fs_ok)
+        return -E_NOENT;
 
     uint64_t blocks = 0, bfree = 0, files = 0, ffree = 0;
     ext2_usage(&g_fs, &blocks, &bfree, &files, &ffree);
