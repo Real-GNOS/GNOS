@@ -462,13 +462,64 @@ static vfs_node_t *dev_lookup(const char *name)
 #define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
 #define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
 #define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
-struct mount_entry {
+typedef struct {
     char     mnt[GNUOS_PATH_MAX];
     int      type;
     tmpfs_t *fs; /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
     char     src[GNUOS_PATH_MAX]; /* MT_BIND: absolute source path */
-} g_mounts[MAX_MOUNTS];
-int g_mount_count = 0;
+    uint64_t id;        /* unique, monotonic; survives array compaction */
+    uint64_t parent_id; /* parent mount id; 1 = the root mount */
+    uint32_t flags;     /* MS_* ; see sysnum.h */
+    char     data[256]; /* mount(2) data= string (tmpfs size=, ...) */
+    int      refs;      /* open_tree handles + links hold a ref */
+} gfs_mount_t;
+static gfs_mount_t g_mounts[MAX_MOUNTS];
+static int         g_mount_count = 0;
+
+/* Mount IDs are stable identities: the array is compacted by assignment on
+ * umount, so nothing may keep a raw index across a call.  id 1 is reserved
+ * for the root filesystem ("/") which is not an entry in g_mounts[] — its
+ * flags live in g_root_flags.  First real mount therefore gets id 2. */
+#define GNOS_ROOT_MOUNT_ID 1
+static uint64_t g_next_mount_id = GNOS_ROOT_MOUNT_ID + 1;
+static uint32_t g_root_flags   = 0;
+
+/* Scan the current table for a mount id.  Returns the array index or -1.
+ * Never cache the returned index across a mount/umount. */
+static int __attribute__((unused)) mount_by_id(uint64_t id)
+{
+    for (int i = 0; i < g_mount_count; i++)
+        if (g_mounts[i].id == id)
+            return i;
+    return -1;
+}
+
+/* Longest-prefix mount flags for an absolute path.  Falls back to the root
+ * mount flags (id 1) when no explicit mount covers the path. */
+static uint32_t __attribute__((unused)) mount_flags_for_path(const char *abs)
+{
+    uint32_t flags = g_root_flags;
+    int      best  = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        size_t      ml = strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            (int)ml > best) {
+            best  = (int)ml;
+            flags = g_mounts[i].flags;
+        }
+    }
+    return flags;
+}
+
+static void mount_init_meta(int idx, uint64_t parent_id)
+{
+    g_mounts[idx].id        = g_next_mount_id++;
+    g_mounts[idx].parent_id = parent_id ? parent_id : GNOS_ROOT_MOUNT_ID;
+    g_mounts[idx].flags     = 0;
+    g_mounts[idx].data[0]   = 0;
+    g_mounts[idx].refs      = 0;
+}
 
 /*
  * The block-device ext2 mount.  One at a time: the root volume (image
@@ -683,7 +734,9 @@ int vfs_mount_tmpfs(const char *path)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_TMPFS;
     g_mounts[g_mount_count].fs                      = fs;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    dcache_flush(); /* a now-shadowed cached resolve must not win */
     return 0;
 }
 
@@ -699,7 +752,9 @@ int vfs_mount_devtmpfs(const char *path)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_DEV;
     g_mounts[g_mount_count].fs                      = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    dcache_flush();
     return 0;
 }
 
@@ -714,7 +769,9 @@ int vfs_mount_cgroupfs(const char *path)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_CGROUP;
     g_mounts[g_mount_count].fs                      = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    dcache_flush();
     return 0;
 }
 
@@ -744,7 +801,9 @@ int vfs_mount_bind(const char *tgt, const char *src)
     g_mounts[g_mount_count].src[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type = MT_BIND;
     g_mounts[g_mount_count].fs   = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    dcache_flush();
     return 0;
 }
 
@@ -845,7 +904,9 @@ int vfs_mount_bdev(const char *path, const char *devname)
             g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
             g_mounts[g_mount_count].type                    = MT_FAT;
             g_mounts[g_mount_count].fs                      = NULL;
+            mount_init_meta(g_mount_count, 0);
             g_mount_count++;
+            dcache_flush();
             return 0;
         }
         /* Last resort: an ISO9660 volume (the boot CD). */
@@ -854,7 +915,9 @@ int vfs_mount_bdev(const char *path, const char *devname)
             g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
             g_mounts[g_mount_count].type                    = MT_ISO;
             g_mounts[g_mount_count].fs                      = NULL;
+            mount_init_meta(g_mount_count, 0);
             g_mount_count++;
+            dcache_flush();
             return 0;
         }
         dbg_puts("VFS: ");
@@ -874,8 +937,10 @@ int vfs_mount_bdev(const char *path, const char *devname)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_EXT2;
     g_mounts[g_mount_count].fs                      = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
     g_bfs_ok = 1;
+    dcache_flush();
 
     dbg_puts("VFS: mounted ");
     dbg_puts(devname);
@@ -961,6 +1026,7 @@ int vfs_umount(const char *path)
                 memmove(&g_mounts[i], &g_mounts[i + 1],
                         (unsigned)(g_mount_count - i - 1) * sizeof(g_mounts[0]));
                 g_mount_count--;
+                dcache_flush();
                 return 0;
             }
         return 0;
@@ -971,6 +1037,7 @@ int vfs_umount(const char *path)
                 memmove(&g_mounts[i], &g_mounts[i + 1],
                         (unsigned)(g_mount_count - i - 1) * sizeof(g_mounts[0]));
                 g_mount_count--;
+                dcache_flush();
                 return 0;
             }
         return 0;
@@ -985,6 +1052,7 @@ static int umount_rest(const char *path)
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
             g_mount_count--;
+            dcache_flush();
             return 0;
         }
     }
