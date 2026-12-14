@@ -36,10 +36,10 @@
 
 #define MAXD 8
 #define SLEN 128
-static char  stk[MAXD][SLEN], wedgestr[SLEN + 96];
+static char      stk[MAXD][SLEN], wedgestr[SLEN + 96];
 static long long t0, ts0[MAXD];
-static unsigned bud[MAXD];
-static int dep;
+static unsigned  bud[MAXD];
+static int       dep;
 
 static void emit(const char *fmt, ...)
 {
@@ -84,13 +84,12 @@ static void beginstep_s(const char *what, unsigned secs)
 
 static void endstep(int ok)
 {
-    long long e = tms(), d = dep ? e - ts0[dep - 1] : 0;
+    long long   e = tms(), d = dep ? e - ts0[dep - 1] : 0;
     const char *what = dep ? stk[dep - 1] : "?";
     if (dep)
         dep--;
     rewedge();
-    emit("GDBUSREPRO <<< [%lldms,+%lldms] %s %s\n", e, d, what,
-         ok ? "ok" : "FAIL");
+    emit("GDBUSREPRO <<< [%lldms,+%lldms] %s %s\n", e, d, what, ok ? "ok" : "FAIL");
     alarm(dep ? bud[dep - 1] : 0); /* parent gets a fresh window */
 }
 
@@ -110,15 +109,14 @@ static void onalarm(int s)
 }
 
 /* one bus-daemon method call with markers + a FINITE timeout */
-static GVariant *mcall(GDBusConnection *c, const char *label,
-                       const char *method, GVariant *params,
+static GVariant *mcall(GDBusConnection *c, const char *label, const char *method, GVariant *params,
                        const GVariantType *rt)
 {
     GError *e = NULL;
     beginstep_s(label, 5);
-    GVariant *v = g_dbus_connection_call_sync(c, "org.freedesktop.DBus",
-        "/org/freedesktop/DBus", "org.freedesktop.DBus", method, params,
-        rt, G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &e);
+    GVariant *v = g_dbus_connection_call_sync(c, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                              "org.freedesktop.DBus", method, params, rt,
+                                              G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &e);
     endstep(v != NULL);
     if (!v) {
         emit("GDBUSREPRO %s err: %s\n", label, e ? e->message : "?");
@@ -130,7 +128,7 @@ static GVariant *mcall(GDBusConnection *c, const char *label,
 
 /* ---- optional diagnostics --------------------------------------------- */
 static GPollFunc real_poll;
-static int n_polls, n_caps;
+static int       n_polls, n_caps;
 
 static gint trace_poll(GPollFD *f, guint nf, gint t)
 {
@@ -169,10 +167,9 @@ static void on_closed(GDBusConnection *c, gboolean rem, GError *e, gpointer d)
 static void async_cb(GObject *s, GAsyncResult *r, gpointer d)
 {
     (void)s;
-    GError *e = NULL;
+    GError          *e = NULL;
     GDBusConnection *c = g_bus_get_finish(r, &e);
-    emit("GDBUSREPRO M11 async cb conn=%s err=%s\n", c ? "ok" : "NULL",
-         e ? e->message : "-");
+    emit("GDBUSREPRO M11 async cb conn=%s err=%s\n", c ? "ok" : "NULL", e ? e->message : "-");
     if (e)
         g_error_free(e);
     if (c)
@@ -193,10 +190,9 @@ static gboolean async_bail(gpointer d)
  * which replaces the thread-default with a private context). */
 static void ctx_call_cb(GObject *s, GAsyncResult *r, gpointer d)
 {
-    GError *e = NULL;
+    GError   *e = NULL;
     GVariant *v = g_dbus_connection_call_finish(G_DBUS_CONNECTION(s), r, &e);
-    emit("GDBUSREPRO M10 async Hello=%s err=%s\n", v ? "ok" : "NULL",
-         e ? e->message : "-");
+    emit("GDBUSREPRO M10 async Hello=%s err=%s\n", v ? "ok" : "NULL", e ? e->message : "-");
     if (v)
         g_variant_unref(v);
     if (e)
@@ -213,18 +209,17 @@ static gboolean ctx_bail(gpointer d)
 
 int main(int argc, char **argv)
 {
-    GError *err = NULL;
+    GError         *err = NULL;
     struct timespec boot;
-    const gchar *u, *cu;
-    GVariant *r;
+    const gchar    *u, *cu;
+    GVariant       *r;
 
     signal(SIGALRM, onalarm);
     clock_gettime(CLOCK_MONOTONIC, &boot);
     t0 = (long long)boot.tv_sec * 1000 + boot.tv_nsec / 1000000;
     emit("GDBUSREPRO start pid=%d\n", (int)getpid());
     emit("GDBUSREPRO DBUS_SESSION_BUS_ADDRESS=%s\n",
-         getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS")
-                                            : "<none>");
+         getenv("DBUS_SESSION_BUS_ADDRESS") ? getenv("DBUS_SESSION_BUS_ADDRESS") : "<none>");
 
     /* M1: resolve the session bus address (env read / autolaunch). */
     beginstep_s("M1 g_dbus_address_get_for_bus_sync", 5);
@@ -239,9 +234,10 @@ int main(int argc, char **argv)
     /* M2: connect + AUTH only.  OMIT MESSAGE_BUS_CONNECTION so GLib does not
      * hide Hello inside this call (that was the previously opaque step). */
     beginstep_s("M2 new_for_address_sync(AUTH_CLIENT|CROSS_NAMESPACE, no Hello)", 5);
-    GDBusConnection *conn = g_dbus_connection_new_for_address_sync(addr,
-        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
-        G_DBUS_CONNECTION_FLAGS_CROSS_NAMESPACE, NULL, NULL, &err);
+    GDBusConnection *conn = g_dbus_connection_new_for_address_sync(
+        addr,
+        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_CROSS_NAMESPACE,
+        NULL, NULL, &err);
     endstep(conn != NULL);
     if (!conn) {
         emit("GDBUSREPRO err: %s\n", err ? err->message : "?");
@@ -258,23 +254,22 @@ int main(int argc, char **argv)
      * This is the only public path where a caller context governs the wait. */
     if (argc > 1 && strcmp(argv[1], "--ctx") == 0) {
         GMainContext *ctx = g_main_context_new();
-        real_poll = g_main_context_get_poll_func(ctx);
+        real_poll         = g_main_context_get_poll_func(ctx);
         g_main_context_set_poll_func(ctx, trace_poll);
         GSource *hs = g_timeout_source_new(200);
         g_source_set_callback(hs, hb, NULL, NULL);
         g_source_attach(hs, ctx);
         g_source_unref(hs);
         GMainLoop *loop = g_main_loop_new(ctx, FALSE);
-        GSource *bs = g_timeout_source_new(5000);
+        GSource   *bs   = g_timeout_source_new(5000);
         g_source_set_callback(bs, ctx_bail, loop, NULL);
         g_source_attach(bs, ctx);
         g_source_unref(bs);
         g_main_context_push_thread_default(ctx);
         beginstep_s("M10 async Hello(owned ctx, poll cap 50ms)", 7);
-        g_dbus_connection_call(conn, "org.freedesktop.DBus",
-            "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello",
-            NULL, G_VARIANT_TYPE("(s)"), G_DBUS_CALL_FLAGS_NONE,
-            5000, NULL, ctx_call_cb, loop);
+        g_dbus_connection_call(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                               "org.freedesktop.DBus", "Hello", NULL, G_VARIANT_TYPE("(s)"),
+                               G_DBUS_CALL_FLAGS_NONE, 5000, NULL, ctx_call_cb, loop);
         g_main_loop_run(loop);
         endstep(1);
         g_main_context_pop_thread_default(ctx);
@@ -287,8 +282,7 @@ int main(int argc, char **argv)
 
     /* M3: explicit Hello with a FINITE 5 s timeout.  An error here (instead
      * of a hang) proves the lost wakeup is in reply dispatch, not delivery. */
-    r = mcall(conn, "M3 Hello(timeout=5000)", "Hello", NULL,
-              G_VARIANT_TYPE("(s)"));
+    r = mcall(conn, "M3 Hello(timeout=5000)", "Hello", NULL, G_VARIANT_TYPE("(s)"));
     if (!r)
         return 2;
     g_variant_get(r, "(&s)", &u);
@@ -304,8 +298,9 @@ int main(int argc, char **argv)
     else
         return 3;
     r = mcall(conn, "M5 AddMatch(NameOwnerChanged)", "AddMatch",
-              g_variant_new("(s)", "type='signal',sender='org.freedesktop.DBus',"
-                                   "interface='org.freedesktop.DBus',member='NameOwnerChanged'"),
+              g_variant_new("(s)",
+                            "type='signal',sender='org.freedesktop.DBus',"
+                            "interface='org.freedesktop.DBus',member='NameOwnerChanged'"),
               NULL);
     if (r)
         g_variant_unref(r);
@@ -314,9 +309,9 @@ int main(int argc, char **argv)
 
     /* M6: proxy init for the peer. */
     beginstep_s("M6 g_dbus_proxy_new_sync(org.xfce.Xfconf)", 5);
-    GDBusProxy *proxy = g_dbus_proxy_new_sync(conn, G_DBUS_PROXY_FLAGS_NONE,
-        NULL, "org.xfce.Xfconf", "/org/xfce/Xfconf", "org.xfce.Xfconf",
-        NULL, &err);
+    GDBusProxy *proxy =
+        g_dbus_proxy_new_sync(conn, G_DBUS_PROXY_FLAGS_NONE, NULL, "org.xfce.Xfconf",
+                              "/org/xfce/Xfconf", "org.xfce.Xfconf", NULL, &err);
     endstep(proxy != NULL);
     if (!proxy) {
         emit("GDBUSREPRO err: %s\n", err ? err->message : "?");
@@ -325,9 +320,8 @@ int main(int argc, char **argv)
 
     /* M7/M8: the peer calls that carry the 1976-byte reply. */
     beginstep_s("M7 GetAllProperties(xfce4-session)", 5);
-    r = g_dbus_proxy_call_sync(proxy, "GetAllProperties",
-        g_variant_new("(s)", "xfce4-session"), G_DBUS_CALL_FLAGS_NONE,
-        5000, NULL, &err);
+    r = g_dbus_proxy_call_sync(proxy, "GetAllProperties", g_variant_new("(s)", "xfce4-session"),
+                               G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &err);
     endstep(r != NULL);
     if (r) {
         gchar *s = g_variant_print(r, TRUE);
@@ -340,7 +334,8 @@ int main(int argc, char **argv)
     }
 
     beginstep_s("M8 GetProperty(xfce4-session,/general/FailsafeSessionName)", 5);
-    r = g_dbus_proxy_call_sync(proxy, "GetProperty",
+    r = g_dbus_proxy_call_sync(
+        proxy, "GetProperty",
         g_variant_new("(ss)", "xfce4-session", "/general/FailsafeSessionName"),
         G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &err);
     endstep(r != NULL);
@@ -371,7 +366,7 @@ int main(int argc, char **argv)
     /* Optional mode: async g_bus_get with our own GMainLoop. */
     if (argc > 1 && strcmp(argv[1], "--async") == 0) {
         GMainLoop *loop = g_main_loop_new(NULL, FALSE);
-        GSource *bs = g_timeout_source_new(5000);
+        GSource   *bs   = g_timeout_source_new(5000);
         g_source_set_callback(bs, async_bail, loop, NULL);
         g_source_attach(bs, NULL);
         g_source_unref(bs);

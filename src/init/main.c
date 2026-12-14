@@ -1,4 +1,4 @@
-}/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0 */
 /*
  * main.c — GNOS 64-bit kernel (GNOSKr.elf), booted by Limine. (GPLv2)
  *

@@ -61,8 +61,8 @@ void dbg_puts_dec(uint32_t v)
     }
     /* Digits were built backwards; reverse into the same buffer. */
     for (int j = 0; j < i / 2; j++) {
-        char t        = buf[j];
-        buf[j]        = buf[i - 1 - j];
+        char t         = buf[j];
+        buf[j]         = buf[i - 1 - j];
         buf[i - 1 - j] = t;
     }
     buf[i] = 0;

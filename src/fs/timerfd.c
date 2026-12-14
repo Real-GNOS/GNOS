@@ -39,8 +39,8 @@
 /* _IOW('T', 0, __u64), gated by CONFIG_CHECKPOINT_RESTORE on Linux. */
 #define TFD_IOC_SET_TICKS 0x40085400ULL
 
-#define TIMERFD_MAX 32
-#define NS_PER_TICK (1000000000ULL / SCHED_HZ)
+#define TIMERFD_MAX    32
+#define NS_PER_TICK    (1000000000ULL / SCHED_HZ)
 #define CANCELED_MOFFS UINT64_MAX /* ctx->moffs == KTIME_MAX in Linux */
 
 typedef struct {
@@ -329,9 +329,8 @@ void timerfd_tick(void)
 int64_t sys_timerfd_create(uint64_t clockid, uint64_t flags)
 {
     if ((flags & ~TFD_CREATE_FLAGS) ||
-        (clockid != CLOCK_MONOTONIC && clockid != CLOCK_REALTIME &&
-         clockid != CLOCK_BOOTTIME && clockid != CLOCK_REALTIME_ALARM &&
-         clockid != CLOCK_BOOTTIME_ALARM))
+        (clockid != CLOCK_MONOTONIC && clockid != CLOCK_REALTIME && clockid != CLOCK_BOOTTIME &&
+         clockid != CLOCK_REALTIME_ALARM && clockid != CLOCK_BOOTTIME_ALARM))
         return -E_INVAL;
 
     if (clockid == CLOCK_REALTIME_ALARM || clockid == CLOCK_BOOTTIME_ALARM)
@@ -358,8 +357,7 @@ int64_t sys_timerfd_create(uint64_t clockid, uint64_t flags)
     }
     g_timers[slot] = t;
 
-    int h = vfs_anon_open(VFS_ANON, &g_timerfd_ops, t,
-                          O_RDWR | (flags & TFD_SHARED_FCNTL_FLAGS));
+    int h = vfs_anon_open(VFS_ANON, &g_timerfd_ops, t, O_RDWR | (flags & TFD_SHARED_FCNTL_FLAGS));
     if (h < 0) {
         g_timers[slot] = NULL;
         kfree(t);
@@ -402,7 +400,7 @@ int64_t sys_timerfd_settime(uint64_t fd, uint64_t flags, uint64_t uin, uint64_t 
         return -E_INVAL;
 
     int64_t    err = -E_BADF;
-    timerfd_t *t = fd_timerfd((int)fd, &err);
+    timerfd_t *t   = fd_timerfd((int)fd, &err);
     if (!t)
         return err;
 
@@ -420,10 +418,10 @@ int64_t sys_timerfd_settime(uint64_t fd, uint64_t flags, uint64_t uin, uint64_t 
     ticks_to_ts(t->period, &out.it_interval);
 
     timerfd_setup_cancel(t, (int)flags);
-    t->ticks     = 0;
-    t->period    = interval;
-    t->armed     = value != 0;
-    t->next      = 0;
+    t->ticks  = 0;
+    t->period = interval;
+    t->armed  = value != 0;
+    t->next   = 0;
     if (value) {
         uint64_t base = (flags & TFD_TIMER_ABSTIME) ? 0 : now;
         if (value > UINT64_MAX - base) {
@@ -454,7 +452,7 @@ int64_t sys_timerfd_settime(uint64_t fd, uint64_t flags, uint64_t uin, uint64_t 
 int64_t sys_timerfd_gettime(uint64_t fd, uint64_t uout)
 {
     int64_t    err = -E_BADF;
-    timerfd_t *t = fd_timerfd((int)fd, &err);
+    timerfd_t *t   = fd_timerfd((int)fd, &err);
     if (!t)
         return err;
     if (!uout || !user_ptr_ok(uout, sizeof(k_itimerspec_t)))

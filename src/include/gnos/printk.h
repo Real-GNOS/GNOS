@@ -46,9 +46,9 @@
 #define LOGLEVEL_INFO    6
 #define LOGLEVEL_DEBUG   7
 
-#define CONSOLE_LOGLEVEL_DEFAULT   7 /* show everything on consoles */
-#define DEFAULT_MESSAGE_LOGLEVEL   4 /* printk() with no KERN_* prefix */
-#define MINIMUM_CONSOLE_LOGLEVEL   1
+#define CONSOLE_LOGLEVEL_DEFAULT 7 /* show everything on consoles */
+#define DEFAULT_MESSAGE_LOGLEVEL 4 /* printk() with no KERN_* prefix */
+#define MINIMUM_CONSOLE_LOGLEVEL 1
 
 extern int console_loglevel;
 extern int default_message_loglevel;
@@ -71,26 +71,26 @@ int printk_emit_user(const char *text, unsigned len, int level);
 #ifndef pr_fmt
 #define pr_fmt(fmt) fmt
 #endif
-#define pr_emerg(fmt, ...)   printk(KERN_EMERG pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_alert(fmt, ...)   printk(KERN_ALERT pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_crit(fmt, ...)    printk(KERN_CRIT pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_err(fmt, ...)     printk(KERN_ERR pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_warn(fmt, ...)    printk(KERN_WARNING pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_notice(fmt, ...)  printk(KERN_NOTICE pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_info(fmt, ...)    printk(KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_debug(fmt, ...)   printk(KERN_DEBUG pr_fmt(fmt), ##__VA_ARGS__)
-#define pr_cont(fmt, ...)    printk(KERN_CONT pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_emerg(fmt, ...)  printk(KERN_EMERG pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_alert(fmt, ...)  printk(KERN_ALERT pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_crit(fmt, ...)   printk(KERN_CRIT pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_err(fmt, ...)    printk(KERN_ERR pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_warn(fmt, ...)   printk(KERN_WARNING pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_notice(fmt, ...) printk(KERN_NOTICE pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_info(fmt, ...)   printk(KERN_INFO pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_debug(fmt, ...)  printk(KERN_DEBUG pr_fmt(fmt), ##__VA_ARGS__)
+#define pr_cont(fmt, ...)   printk(KERN_CONT pr_fmt(fmt), ##__VA_ARGS__)
 
 /* ---- consoles -----------------------------------------------------------
  * A console is any sink that can emit a line of text.  `seq`/`idx` are its
  * cursor into the record ring (Linux's console_seq); CON_ANYTIME consoles are
  * written synchronously at commit time and are skipped by the drain. */
 struct console {
-    char     name[16];
-    void     (*write)(struct console *con, const char *text, unsigned len);
-    unsigned flags;
-    uint32_t idx;
-    uint64_t seq;
+    char name[16];
+    void (*write)(struct console *con, const char *text, unsigned len);
+    unsigned        flags;
+    uint32_t        idx;
+    uint64_t        seq;
     struct console *next;
 };
 
@@ -102,31 +102,31 @@ struct console {
 
 void register_console(struct console *con);
 void unregister_console(struct console *con);
-void console_unlock(void);      /* [klogd]: drain pending records */
+void console_unlock(void); /* [klogd]: drain pending records */
 int  printk_pending(void);
 
 /* ---- lifecycle / context ------------------------------------------------ */
-void printk_init(const char *cmdline); /* call before the first printk ever */
-void printk_set_percpu_ready(void);    /* after gdt_init() sets GS */
-void printk_set_klogd(void *p);        /* the [klogd] proc_t */
-void printk_deferred_enable(void);     /* switch to event-wake draining */
+void printk_init(const char *cmdline);    /* call before the first printk ever */
+void printk_set_percpu_ready(void);       /* after gdt_init() sets GS */
+void printk_set_klogd(void *p);           /* the [klogd] proc_t */
+void printk_deferred_enable(void);        /* switch to event-wake draining */
 int  printk_parse_param(const char *tok); /* loglevel=/quiet/... -> 1 if used */
 
 void printk_irq_enter(void);
 void printk_irq_exit(void);
 void printk_nmi_enter(void);
 void printk_nmi_exit(void);
-void printk_tick(void);                 /* timer-IRQ watchdog hook */
+void printk_tick(void); /* timer-IRQ watchdog hook */
 
-void printk_zap_locks(void);            /* panic: force-release both locks */
-void console_flush_on_panic(void);      /* panic: synchronous final drain */
+void printk_zap_locks(void);       /* panic: force-release both locks */
+void console_flush_on_panic(void); /* panic: synchronous final drain */
 
 /* ---- record readers (syslog(2), /dev/kmsg) ------------------------------ */
 uint64_t printk_first_seq(void);
 uint64_t printk_next_seq(void);
-int printk_read_flat(uint64_t seq, char *out, unsigned cap);
-int printk_read_kmsg(uint64_t seq, char *out, unsigned cap);
-int64_t printk_syslog(uint64_t op, uint64_t buf, uint64_t len);
+int      printk_read_flat(uint64_t seq, char *out, unsigned cap);
+int      printk_read_kmsg(uint64_t seq, char *out, unsigned cap);
+int64_t  printk_syslog(uint64_t op, uint64_t buf, uint64_t len);
 
 /* proc.c: make the [klogd] thread runnable without ever calling schedule()
  * from printk (which may run while this CPU already holds g_proc_lock). */

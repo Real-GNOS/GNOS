@@ -200,7 +200,7 @@ static int unix_bind(int u, const char *path, uint32_t len, int abstract)
      * failed bind leaves no half-bound slot. */
     char pbuf[UNIX_NAME_MAX];
     memcpy(pbuf, path, len);
-    pbuf[len] = 0;
+    pbuf[len]   = 0;
     int created = 0;
     if (!abstract) {
         int r = vfs_socket_bind(pbuf, 0777);

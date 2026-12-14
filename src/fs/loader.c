@@ -44,14 +44,65 @@ typedef struct {
     uint64_t p_align;
 } __attribute__((packed)) elf64_phdr_t;
 
-#define ELF_PT_LOAD   1
-#define ELF_ET_EXEC   2
-#define ELF_ET_DYN    3
-#define ELF_PT_INTERP 3
-#define ELF_EM_X86_64 62
+#define ELF_PT_LOAD    1
+#define ELF_PT_DYNAMIC 2
+#define ELF_ET_EXEC    2
+#define ELF_ET_DYN     3
+#define ELF_PT_INTERP  3
+#define ELF_EM_X86_64  62
 
 #define ELF_PF_X 1
 #define ELF_PF_W 2
+
+/* ELF dynamic table and x86-64 relocations.  A static PIE (ET_DYN with no
+ * PT_INTERP) has no user-space linker to fix its pointers up: without these,
+ * every R_X86_64_RELATIVE slot still holds its link-time (base 0) value and
+ * the program faults on its first global access.  The dynamic linker's own
+ * image is also loaded through here; applying RELATIVE twice with the same
+ * base is idempotent, so no special case is needed. */
+typedef struct {
+    int64_t  d_tag;
+    uint64_t d_val;
+} __attribute__((packed)) elf64_dyn_t;
+
+typedef struct {
+    uint64_t r_offset;
+    uint64_t r_info;
+    int64_t  r_addend;
+} __attribute__((packed)) elf64_rela_t;
+
+typedef struct {
+    uint64_t r_offset;
+    uint64_t r_info;
+} __attribute__((packed)) elf64_rel_t;
+
+#define DT_NULL    0
+#define DT_RELA    7
+#define DT_RELASZ  8
+#define DT_RELAENT 9
+#define DT_REL     17
+#define DT_RELSZ   18
+#define DT_RELENT  19
+#define DT_RELRSZ  35
+#define DT_RELR    36
+#define DT_RELRENT 37
+
+#define R_X86_64_64        1
+#define R_X86_64_RELATIVE  8
+#define R_X86_64_IRELATIVE 37
+
+extern uint64_t g_hhdm; /* HHDM offset, defined in kernel.c */
+
+/* Translate a virtual address in `as` into a kernel-writable pointer through
+ * the file table's page tables.  The segments are still mapped writable here
+ * (protect happens after this pass), so the store cannot fault. */
+static uint64_t *reloc_target(addrspace_t *as, uint64_t va)
+{
+    uint64_t phys = vmm_resolve(as, va & ~0xFFFULL);
+    if (!phys)
+        return NULL;
+    return (uint64_t *)(uintptr_t)(phys + g_hhdm + (va & 0xFFF));
+}
 
 /* Nothing user-space is allowed to live at or above this line. */
 #define USER_VA_LIMIT 0x0000800000000000ULL
@@ -70,6 +121,104 @@ typedef struct {
 static int is_elf(const uint8_t *img)
 {
     return img[0] == 0x7F && img[1] == 'E' && img[2] == 'L' && img[3] == 'F';
+}
+
+/*
+ * Apply the dynamic relocations of an ET_DYN image loaded at `base`.
+ * Only the relocation types a freestanding kernel can resolve are handled:
+ * RELATIVE (base + addend), its REL form (implicit addend), and R_X86_64_64
+ * with a zero symbol index (an absolute address already in the addend).
+ * Symbol-based types (GLOB_DAT/JUMP_SLOT/COPY) belong to the user-space
+ * dynamic linker, which runs afterwards for images with PT_INTERP.  For a
+ * static PIE there is none, and only RELATIVE-class relocations are emitted.
+ */
+static int apply_relocations(addrspace_t *as, const uint8_t *img, const elf64_ehdr_t *eh,
+                             uint64_t base)
+{
+    const elf64_dyn_t *dyn  = NULL;
+    uint64_t           rela = 0, relasz = 0, relaent = sizeof(elf64_rela_t);
+    uint64_t           rel = 0, relsz = 0, relent = sizeof(elf64_rel_t);
+
+    for (uint16_t i = 0; i < eh->e_phnum; i++) {
+        const elf64_phdr_t *ph =
+            (const elf64_phdr_t *)(img + eh->e_phoff + (uint64_t)i * eh->e_phentsize);
+        if (ph->p_type != ELF_PT_DYNAMIC)
+            continue;
+        if (ph->p_offset + ph->p_filesz > (uint64_t)0xFFFFFFFFu)
+            return -1;
+        dyn        = (const elf64_dyn_t *)(img + ph->p_offset);
+        uint64_t n = ph->p_filesz / sizeof(elf64_dyn_t);
+        for (uint64_t j = 0; j < n; j++) {
+            if (dyn[j].d_tag == DT_NULL)
+                break;
+            switch (dyn[j].d_tag) {
+            case DT_RELA:
+                rela = dyn[j].d_val;
+                break;
+            case DT_RELASZ:
+                relasz = dyn[j].d_val;
+                break;
+            case DT_RELAENT:
+                relaent = dyn[j].d_val;
+                break;
+            case DT_REL:
+                rel = dyn[j].d_val;
+                break;
+            case DT_RELSZ:
+                relsz = dyn[j].d_val;
+                break;
+            case DT_RELENT:
+                relent = dyn[j].d_val;
+                break;
+            default:
+                break;
+            }
+        }
+        break;
+    }
+    if (!dyn)
+        return 0; /* no dynamic section: nothing to fix up */
+
+    /* The tables' virtual addresses are relative to base for ET_DYN.  The
+     * image bytes in `img` are also laid out by vaddr, so find them in the
+     * loaded address space through reloc_target(). */
+    if (relasz && relaent == sizeof(elf64_rela_t)) {
+        for (uint64_t off = 0; off + sizeof(elf64_rela_t) <= relasz; off += relaent) {
+            uint64_t *src = reloc_target(as, base + rela + off);
+            if (!src)
+                continue;
+            elf64_rela_t r;
+            memcpy(&r, src, sizeof(r));
+            uint64_t  type = r.r_info & 0xFFFFFFFFu;
+            uint64_t  sym  = r.r_info >> 32;
+            uint64_t *dst  = reloc_target(as, base + r.r_offset);
+            if (!dst)
+                continue;
+            if (type == R_X86_64_RELATIVE)
+                *dst = base + (uint64_t)r.r_addend;
+            else if (type == R_X86_64_64 && sym == 0)
+                *dst = base + (uint64_t)r.r_addend;
+        }
+    }
+    if (relsz && relent == sizeof(elf64_rel_t)) {
+        for (uint64_t off = 0; off + sizeof(elf64_rel_t) <= relsz; off += relent) {
+            uint64_t *src = reloc_target(as, base + rel + off);
+            if (!src)
+                continue;
+            elf64_rel_t r;
+            memcpy(&r, src, sizeof(r));
+            uint64_t  type = r.r_info & 0xFFFFFFFFu;
+            uint64_t  sym  = r.r_info >> 32;
+            uint64_t *dst  = reloc_target(as, base + r.r_offset);
+            if (!dst)
+                continue;
+            if (type == R_X86_64_RELATIVE)
+                *dst += base;
+            else if (type == R_X86_64_64 && sym == 0)
+                *dst += base;
+        }
+    }
+    return 0;
 }
 
 static int load_elf(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t dyn_base,
@@ -135,15 +284,26 @@ static int load_elf(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t
         if (ph->p_filesz &&
             !vmm_copy_to_user(as, base + ph->p_vaddr, img + ph->p_offset, ph->p_filesz))
             return -1;
+    }
 
-        /* Take back write on segments the ELF marks read-only.  PROT_READ=1,
-         * PROT_EXEC=4 (loader.c does not include sysnum.h). */
-        if (!(ph->p_flags & ELF_PF_W)) {
-            uint64_t prot = 1;
-            if (ph->p_flags & ELF_PF_X)
-                prot |= 4;
-            vmm_protect(as, base + ph->p_vaddr, (ph->p_memsz + 0xFFF) & ~0xFFFULL, prot);
-        }
+    /* Fix up relative relocations while every segment is still writable.  A
+     * static PIE has no PT_INTERP, so this is the only relocation pass it
+     * gets; for a dynamic binary ld-musl repeats the same base + addend
+     * writes, which is harmless. */
+    if (base && apply_relocations(as, img, eh, base) < 0)
+        return -1;
+
+    /* Take back write on segments the ELF marks read-only.  PROT_READ=1,
+     * PROT_EXEC=4 (loader.c does not include sysnum.h). */
+    for (uint16_t i = 0; i < eh->e_phnum; i++) {
+        const elf64_phdr_t *ph =
+            (const elf64_phdr_t *)(img + eh->e_phoff + (uint64_t)i * eh->e_phentsize);
+        if (ph->p_type != ELF_PT_LOAD || (ph->p_flags & ELF_PF_W))
+            continue;
+        uint64_t prot = 1;
+        if (ph->p_flags & ELF_PF_X)
+            prot |= 4;
+        vmm_protect(as, base + ph->p_vaddr, (ph->p_memsz + 0xFFF) & ~0xFFFULL, prot);
     }
 
     /* A PT_INTERP segment names the dynamic linker to hand the entry point

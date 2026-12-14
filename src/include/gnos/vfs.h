@@ -267,12 +267,12 @@ int vfs_unlink(const char *path);
  * name collision.  Only a positive return needs vfs_socket_unbind(). */
 int  vfs_socket_bind(const char *path, uint32_t mode);
 void vfs_socket_unbind(const char *path);
-int vfs_rmdir(const char *path);
-int vfs_mkdir(const char *path);
-int vfs_link(const char *oldpath, const char *newpath);
-int vfs_symlink(const char *target, const char *path);
-int vfs_readlink(const char *path, char *buf, uint32_t cap);
-int vfs_rename(const char *src, const char *dst);
+int  vfs_rmdir(const char *path);
+int  vfs_mkdir(const char *path);
+int  vfs_link(const char *oldpath, const char *newpath);
+int  vfs_symlink(const char *target, const char *path);
+int  vfs_readlink(const char *path, char *buf, uint32_t cap);
+int  vfs_rename(const char *src, const char *dst);
 
 /* Linux-style stat (144-byte struct) used by musl/BusyBox. */
 int vfs_stat_linux(const char *path, lstat_t *st, int follow);

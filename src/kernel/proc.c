@@ -2736,15 +2736,15 @@ void sched_enqueue(proc_t *p)
  * harmless because printk_tick() retries on the next timer tick. */
 int proc_try_wake_klogd(void *p)
 {
-    proc_t       *k = (proc_t *)p;
+    proc_t       *k        = (proc_t *)p;
     uint32_t      expected = 0;
     unsigned long f;
 
     if (!k)
         return -1;
     local_irq_save(f);
-    if (!__atomic_compare_exchange_n(&g_proc_lock.v, &expected, 1u, 0,
-                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    if (!__atomic_compare_exchange_n(&g_proc_lock.v, &expected, 1u, 0, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
         local_irq_restore(f);
         return -1;
     }

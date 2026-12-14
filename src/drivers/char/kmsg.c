@@ -10,7 +10,7 @@
 #include <gnos/chrdev.h>
 #include <gnos/heap.h>
 #include <gnos/kstring.h>
-#include <gnos/vfs.h>          /* E_* */
+#include <gnos/vfs.h> /* E_* */
 #include <gnos/printk.h>
 #include <drm/drm_vsnprintf.h> /* plogk (registration / OOM messages) */
 

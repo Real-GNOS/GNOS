@@ -110,8 +110,8 @@ static void           *g_klogd;
 static uint64_t        g_ratelimit_tick;
 
 static void     cont_flush(uint64_t now);
-static uint64_t commit_record(const char *text, uint32_t text_len, int level,
-                              int facility, uint8_t flags, uint64_t now);
+static uint64_t commit_record(const char *text, uint32_t text_len, int level, int facility,
+                              uint8_t flags, uint64_t now);
 
 /* ---- the always-on byte-transparent debug console ----------------------- */
 static inline void port_outb(uint16_t port, uint8_t v)
@@ -202,7 +202,7 @@ static unsigned format_ts(char *dst, uint64_t ns)
     for (j = 0; j < n; j++)
         dst[i++] = num[j];
     dst[i++] = '.';
-    un = snprintf(num, sizeof(num), "%llu", (unsigned long long)usec);
+    un       = snprintf(num, sizeof(num), "%llu", (unsigned long long)usec);
     for (pad = 6 - un; pad > 0; pad--)
         dst[i++] = '0';
     for (j = 0; j < un; j++)
@@ -213,12 +213,11 @@ static unsigned format_ts(char *dst, uint64_t ns)
 }
 
 /* ---- record commit (ring only: the debug port was written at emit time) - */
-static uint64_t commit_record(const char *text, uint32_t text_len, int level,
-                              int facility, uint8_t flags, uint64_t now)
+static uint64_t commit_record(const char *text, uint32_t text_len, int level, int facility,
+                              uint8_t flags, uint64_t now)
 {
     struct printk_log h;
-    uint32_t rec = (uint32_t)((sizeof(h) + text_len + LOG_ALIGN - 1) &
-                              ~(uint32_t)(LOG_ALIGN - 1));
+    uint32_t rec = (uint32_t)((sizeof(h) + text_len + LOG_ALIGN - 1) & ~(uint32_t)(LOG_ALIGN - 1));
 
     if (rec > g_log_buf_len || text_len == 0)
         return log_next_seq;
@@ -234,7 +233,7 @@ static uint64_t commit_record(const char *text, uint32_t text_len, int level,
             break;
         }
         log_first_idx = (log_first_idx + old.len) & g_log_mask;
-        log_bytes    -= old.len;
+        log_bytes -= old.len;
         log_first_seq++;
         g_dropped++;
     }
@@ -251,7 +250,7 @@ static uint64_t commit_record(const char *text, uint32_t text_len, int level,
     ring_copy_in(log_next_idx, &h, sizeof(h));
     ring_copy_in((log_next_idx + sizeof(h)) & g_log_mask, text, text_len);
     log_next_idx = (log_next_idx + rec) & g_log_mask;
-    log_bytes   += rec;
+    log_bytes += rec;
     log_next_seq++;
 
     return h.seq;
@@ -272,14 +271,12 @@ static void cont_flush(uint64_t now)
     if (!g_cont.open)
         return;
     g_cont.buf[g_cont.len] = 0;
-    commit_record(g_cont.buf, g_cont.len + 1, g_cont.level, g_cont.facility,
-                  LOG_FLAG_CONT, now);
+    commit_record(g_cont.buf, g_cont.len + 1, g_cont.level, g_cont.facility, LOG_FLAG_CONT, now);
     g_cont.open = 0;
     g_cont.len  = 0;
 }
 
-static void cont_put(const char *s, uint32_t len, int level, int facility,
-                     int cpu, uint64_t now)
+static void cont_put(const char *s, uint32_t len, int level, int facility, int cpu, uint64_t now)
 {
     uint32_t i;
     for (i = 0; i < len; i++) {
@@ -304,7 +301,7 @@ static void cont_put(const char *s, uint32_t len, int level, int facility,
 static void safe_append(int cpu, const char *text, unsigned len, int level)
 {
     struct printk_ctx *c = &g_pctx[cpu];
-    unsigned i;
+    unsigned           i;
     if (!c->safe_len)
         c->safe_level = (level < 0) ? default_message_loglevel : level;
     debugcon_write_raw(text, len); /* byte-transparent even in NMI */
@@ -313,30 +310,30 @@ static void safe_append(int cpu, const char *text, unsigned len, int level)
             c->safe_buf[c->safe_len++] = text[i];
     }
     c->safe_buf[c->safe_len] = 0;
-    c->safe_pending = 1;
+    c->safe_pending          = 1;
 }
 
 static void safe_flush_all(void)
 {
-    int cpu;
+    int           cpu;
     unsigned long f;
 
     spin_lock_irqsave(&logbuf_lock, &f);
     for (cpu = 0; cpu < MAX_CPUS; cpu++) {
         struct printk_ctx *c = &g_pctx[cpu];
-        char buf[SAFE_MAX];
-        uint32_t n;
-        uint64_t now;
+        char               buf[SAFE_MAX];
+        uint32_t           n;
+        uint64_t           now;
         if (!c->safe_pending || c->safe_len == 0)
             continue;
         n = c->safe_len;
         if (n >= SAFE_MAX)
             n = SAFE_MAX - 1;
         memcpy(buf, c->safe_buf, n);
-        buf[n] = 0;
+        buf[n]          = 0;
         c->safe_len     = 0;
         c->safe_pending = 0;
-        now = printk_clock();
+        now             = printk_clock();
         if (g_cont.open)
             cont_flush(now);
         commit_record(buf, (uint32_t)strlen(buf) + 1, c->safe_level, 0, 0, now);
@@ -348,8 +345,8 @@ static void safe_flush_all(void)
 static int console_drain(uint64_t upto, int force)
 {
     struct console *con;
-    int work = 0;
-    unsigned long fl;
+    int             work = 0;
+    unsigned long   fl;
 
     for (con = g_consoles; con; con = con->next) {
         if (!(con->flags & CON_ENABLED) || (con->flags & CON_ANYTIME) || !con->write)
@@ -357,20 +354,19 @@ static int console_drain(uint64_t upto, int force)
 
         while (con->seq < upto) {
             struct printk_log h;
-            char   text[LOG_LINE_MAX];
-            uint32_t tl;
+            char              text[LOG_LINE_MAX];
+            uint32_t          tl;
 
             spin_lock_irqsave(&logbuf_lock, &fl);
             if (con->seq < log_first_seq) {
                 uint64_t lost = log_first_seq - con->seq;
-                con->seq = log_first_seq;
-                con->idx = log_first_idx;
+                con->seq      = log_first_seq;
+                con->idx      = log_first_idx;
                 spin_unlock_irqrestore(&logbuf_lock, fl);
                 if (!(con->flags & CON_IGNORE_LOGLEVEL)) {
                     char msg[80];
-                    int n = snprintf(msg, sizeof(msg),
-                                     "** %llu printk messages dropped **\n",
-                                     (unsigned long long)lost);
+                    int  n = snprintf(msg, sizeof(msg), "** %llu printk messages dropped **\n",
+                                      (unsigned long long)lost);
                     if (n > 0)
                         con->write(con, msg, (unsigned)n);
                 }
@@ -400,8 +396,8 @@ static int console_drain(uint64_t upto, int force)
                 if (force) {
                     con->write(con, text, tl - 1);
                 } else {
-                    char line[LOG_LINE_MAX + 32];
-                    unsigned i = format_ts(line, h.ts_nsec);
+                    char     line[LOG_LINE_MAX + 32];
+                    unsigned i    = format_ts(line, h.ts_nsec);
                     unsigned tlen = tl - 1;
                     if (i + tlen > sizeof(line))
                         tlen = (unsigned)sizeof(line) - i;
@@ -421,7 +417,7 @@ static int console_drain(uint64_t upto, int force)
 static void console_lock_flush(uint64_t upto, int force)
 {
     struct printk_ctx *ctx = &g_pctx[printk_cpu()];
-    unsigned long f;
+    unsigned long      f;
 
     if (ctx->draining)
         return;
@@ -453,7 +449,7 @@ void register_console(struct console *con)
         con->seq = log_next_seq;
         con->idx = log_next_idx;
     }
-    con->next = g_consoles;
+    con->next  = g_consoles;
     g_consoles = con;
     spin_unlock_irqrestore(&logbuf_lock, f2);
     spin_unlock_irqrestore(&console_lock, f);
@@ -462,13 +458,13 @@ void register_console(struct console *con)
 void unregister_console(struct console *con)
 {
     struct console **pp;
-    unsigned long f;
+    unsigned long    f;
     if (!con)
         return;
     spin_lock_irqsave(&console_lock, &f);
     for (pp = &g_consoles; *pp; pp = &(*pp)->next) {
         if (*pp == con) {
-            *pp = con->next;
+            *pp       = con->next;
             con->next = NULL;
             break;
         }
@@ -493,13 +489,13 @@ static void printk_tail(void)
 }
 
 /* ---- emit path ---------------------------------------------------------- */
-static int printk_emit_ex(const char *text, unsigned len, int level,
-                          int facility, uint8_t flags, int suppress_tail)
+static int printk_emit_ex(const char *text, unsigned len, int level, int facility, uint8_t flags,
+                          int suppress_tail)
 {
-    int cpu = printk_cpu();
+    int                cpu = printk_cpu();
     struct printk_ctx *ctx = &g_pctx[cpu];
-    unsigned long f;
-    uint64_t now;
+    unsigned long      f;
+    uint64_t           now;
 
     if (ctx->context == PRINTK_CTX_NMI || ctx->recursion) {
         safe_append(cpu, text, len, level);
@@ -529,11 +525,11 @@ static int printk_emit_ex(const char *text, unsigned len, int level,
 
 static int vprintk_ex(const char *fmt, va_list args, int suppress_tail)
 {
-    char buf[LOG_LINE_MAX];
-    const char *text = fmt;
-    int level = default_message_loglevel;
-    int n;
-    unsigned len;
+    char        buf[LOG_LINE_MAX];
+    const char *text  = fmt;
+    int         level = default_message_loglevel;
+    int         n;
+    unsigned    len;
 
     if (!fmt)
         return 0;
@@ -546,7 +542,7 @@ static int vprintk_ex(const char *fmt, va_list args, int suppress_tail)
             text  = fmt + 3;
         }
     }
-    n = vsnprintf(buf, sizeof(buf), text, args);
+    n   = vsnprintf(buf, sizeof(buf), text, args);
     len = (n > 0) ? (unsigned)n : 0u;
     if (len >= sizeof(buf))
         len = sizeof(buf) - 1;
@@ -562,7 +558,7 @@ int vprintk(const char *fmt, va_list args)
 int printk(const char *fmt, ...)
 {
     va_list args;
-    int n;
+    int     n;
     va_start(args, fmt);
     n = vprintk(fmt, args);
     va_end(args);
@@ -583,9 +579,9 @@ void printk_deferred(const char *fmt, ...)
  * newline-terminated line. */
 void printk_compat_emit(const char *s, uint32_t len)
 {
-    int cpu;
+    int                cpu;
     struct printk_ctx *ctx;
-    unsigned long f;
+    unsigned long      f;
 
     if (!s || !len)
         return;
@@ -606,7 +602,7 @@ void printk_compat_emit(const char *s, uint32_t len)
 
 int printk_emit_user(const char *text, unsigned len, int level)
 {
-    char buf[LOG_LINE_MAX];
+    char     buf[LOG_LINE_MAX];
     unsigned n = len;
     if (n >= sizeof(buf))
         n = sizeof(buf) - 1;
@@ -618,7 +614,7 @@ int printk_emit_user(const char *text, unsigned len, int level)
 /* ---- init / boot parameters -------------------------------------------- */
 static unsigned parse_uint(const char **pp)
 {
-    unsigned v = 0;
+    unsigned    v = 0;
     const char *p = *pp;
     while (*p >= '0' && *p <= '9') {
         v = v * 10u + (unsigned)(*p - '0');
@@ -634,7 +630,7 @@ int printk_parse_param(const char *tok)
         return 0;
     if (!strncmp(tok, "loglevel=", 9)) {
         const char *p = tok + 9;
-        unsigned v = parse_uint(&p);
+        unsigned    v = parse_uint(&p);
         if (v > (unsigned)LOGLEVEL_DEBUG)
             v = LOGLEVEL_DEBUG;
         if (v < (unsigned)minimum_console_loglevel)
@@ -652,9 +648,9 @@ int printk_parse_param(const char *tok)
         return 1;
     }
     if (!strncmp(tok, "log_buf_len=", 12)) {
-        const char *p = tok + 12;
+        const char   *p = tok + 12;
         unsigned long v = parse_uint(&p);
-        uint32_t n;
+        uint32_t      n;
         if (*p == 'K' || *p == 'k')
             v *= 1024UL;
         else if (*p == 'M' || *p == 'm')
@@ -677,7 +673,7 @@ int printk_parse_param(const char *tok)
 
 static void printk_parse_cmdline(const char *s)
 {
-    char tok[64];
+    char     tok[64];
     unsigned n;
     while (s && *s) {
         while (*s == ' ' || *s == '\t')
@@ -712,8 +708,14 @@ void printk_init(const char *cmdline)
     register_console(&g_debugcon_console);
 }
 
-void printk_set_percpu_ready(void) { g_percpu_ready = 1; }
-void printk_set_klogd(void *p)     { g_klogd = p; }
+void printk_set_percpu_ready(void)
+{
+    g_percpu_ready = 1;
+}
+void printk_set_klogd(void *p)
+{
+    g_klogd = p;
+}
 
 void printk_deferred_enable(void)
 {
@@ -723,10 +725,22 @@ void printk_deferred_enable(void)
 }
 
 /* ---- context hooks / panic / misc --------------------------------------- */
-void printk_irq_enter(void) { g_pctx[printk_cpu()].context = PRINTK_CTX_IRQ; }
-void printk_irq_exit(void)  { g_pctx[printk_cpu()].context = PRINTK_CTX_NORMAL; }
-void printk_nmi_enter(void) { g_pctx[printk_cpu()].context = PRINTK_CTX_NMI; }
-void printk_nmi_exit(void)  { g_pctx[printk_cpu()].context = PRINTK_CTX_NORMAL; }
+void printk_irq_enter(void)
+{
+    g_pctx[printk_cpu()].context = PRINTK_CTX_IRQ;
+}
+void printk_irq_exit(void)
+{
+    g_pctx[printk_cpu()].context = PRINTK_CTX_NORMAL;
+}
+void printk_nmi_enter(void)
+{
+    g_pctx[printk_cpu()].context = PRINTK_CTX_NMI;
+}
+void printk_nmi_exit(void)
+{
+    g_pctx[printk_cpu()].context = PRINTK_CTX_NORMAL;
+}
 
 void printk_tick(void)
 {
@@ -772,15 +786,21 @@ int printk_pending(void)
 }
 
 /* ---- record readers (syslog(2), /dev/kmsg) ------------------------------ */
-uint64_t printk_first_seq(void) { return log_first_seq; }
-uint64_t printk_next_seq(void)  { return log_next_seq; }
+uint64_t printk_first_seq(void)
+{
+    return log_first_seq;
+}
+uint64_t printk_next_seq(void)
+{
+    return log_next_seq;
+}
 
 static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg)
 {
     struct printk_log h;
-    char   text[LOG_LINE_MAX];
-    uint32_t idx, tl;
-    uint64_t s;
+    char              text[LOG_LINE_MAX];
+    uint32_t          idx, tl;
+    uint64_t          s;
 
     if (cap == 0)
         return 0;
@@ -817,9 +837,9 @@ static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg)
         return (int)n;
     }
     {
-        int n = snprintf(out, cap, "%u,%llu,%llu,%u;%s\n",
-                         (unsigned)h.level, (unsigned long long)h.seq,
-                         (unsigned long long)h.ts_nsec, (unsigned)h.flags, text);
+        int n =
+            snprintf(out, cap, "%u,%llu,%llu,%u;%s\n", (unsigned)h.level, (unsigned long long)h.seq,
+                     (unsigned long long)h.ts_nsec, (unsigned)h.flags, text);
         if (n <= 0)
             return 0;
         return (n > (int)cap) ? (int)cap : n;
@@ -829,7 +849,7 @@ static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg)
 int printk_read_flat(uint64_t seq, char *out, unsigned cap)
 {
     unsigned long f;
-    int n;
+    int           n;
     spin_lock_irqsave(&logbuf_lock, &f);
     n = record_copy(seq, out, cap, 0);
     spin_unlock_irqrestore(&logbuf_lock, f);
@@ -839,7 +859,7 @@ int printk_read_flat(uint64_t seq, char *out, unsigned cap)
 int printk_read_kmsg(uint64_t seq, char *out, unsigned cap)
 {
     unsigned long f;
-    int n;
+    int           n;
     spin_lock_irqsave(&logbuf_lock, &f);
     n = record_copy(seq, out, cap, 1);
     spin_unlock_irqrestore(&logbuf_lock, f);
@@ -848,9 +868,9 @@ int printk_read_kmsg(uint64_t seq, char *out, unsigned cap)
 
 static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start)
 {
-    char tmp[LOG_LINE_MAX];
-    uint64_t seq = start;
-    uint64_t off = 0;
+    char          tmp[LOG_LINE_MAX];
+    uint64_t      seq = start;
+    uint64_t      off = 0;
     unsigned long f;
 
     if (!len)
@@ -858,7 +878,7 @@ static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start
     if (!user_ptr_ok(buf, len))
         return -E_FAULT;
     while (off < len) {
-        int n = printk_read_flat(seq, tmp, sizeof(tmp));
+        int      n = printk_read_flat(seq, tmp, sizeof(tmp));
         uint64_t take;
         if (n <= 0)
             break;
@@ -880,16 +900,16 @@ static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start
 static int64_t syslog_clear_all(void)
 {
     struct console *con;
-    unsigned long f, f2;
+    unsigned long   f, f2;
     spin_lock_irqsave(&console_lock, &f);
     spin_lock_irqsave(&logbuf_lock, &f2);
     log_first_idx = log_next_idx = 0;
-    log_bytes     = 0;
+    log_bytes                    = 0;
     log_first_seq = log_next_seq = 0;
-    syslog_seq    = 0;
-    g_dropped     = 0;
-    g_cont.open   = 0;
-    g_cont.len    = 0;
+    syslog_seq                   = 0;
+    g_dropped                    = 0;
+    g_cont.open                  = 0;
+    g_cont.len                   = 0;
     for (con = g_consoles; con; con = con->next) {
         con->seq = 0;
         con->idx = 0;
@@ -901,9 +921,9 @@ static int64_t syslog_clear_all(void)
 
 static int64_t syslog_write(uint64_t buf, uint64_t len)
 {
-    char tmp[LOG_LINE_MAX];
-    const char *text = tmp;
-    int level = LOGLEVEL_INFO;
+    char        tmp[LOG_LINE_MAX];
+    const char *text  = tmp;
+    int         level = LOGLEVEL_INFO;
     if (!len)
         return 0;
     if (len >= sizeof(tmp))
@@ -923,8 +943,10 @@ static int64_t syslog_write(uint64_t buf, uint64_t len)
 int64_t printk_syslog(uint64_t op, uint64_t buf, uint64_t len)
 {
     switch (op) {
-    case 0:  return syslog_read(buf, len, 1, syslog_seq);
-    case 2:  return syslog_read(buf, len, 0, log_first_seq);
+    case 0:
+        return syslog_read(buf, len, 1, syslog_seq);
+    case 2:
+        return syslog_read(buf, len, 0, log_first_seq);
     case 3: {
         unsigned long f;
         spin_lock_irqsave(&logbuf_lock, &f);
@@ -932,9 +954,12 @@ int64_t printk_syslog(uint64_t op, uint64_t buf, uint64_t len)
         spin_unlock_irqrestore(&logbuf_lock, f);
         return 0;
     }
-    case 6:  return syslog_clear_all();
+    case 6:
+        return syslog_clear_all();
     case 9:
-    case 10: return syslog_write(buf, len);
-    default: return -E_INVAL;
+    case 10:
+        return syslog_write(buf, len);
+    default:
+        return -E_INVAL;
     }
 }
