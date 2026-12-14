@@ -47,6 +47,7 @@
 #include <gnos/pty.h>
 #include <gnos/klog.h>
 #include <gnos/printk.h>
+#include <gnos/kernfs.h>
 #include <gnos/epoll.h>
 #include <gnos/input.h>
 #include <gnos/unix.h>
@@ -1576,7 +1577,7 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
 
     if (strcmp(fst, "tmpfs") == 0) {
         const char *mdata = udata ? (const char *)(uintptr_t)udata : NULL;
-        if (mdata && !user_ptr_ok(mdata, 1))
+        if (mdata && !user_ptr_ok((uint64_t)(uintptr_t)mdata, 1))
             return -E_FAULT;
         return vfs_mount_tmpfs_data(abs, mdata);
     }
@@ -1584,10 +1585,14 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_devtmpfs(abs);
     if (strcmp(fst, "cgroup2") == 0 || strcmp(fst, "cgroup") == 0)
         return vfs_mount_cgroupfs(abs);
-    /* See the block comment above: /proc and /sys are already provided, so
-     * the request is a no-op success rather than -E_NODEV. */
-    if (strcmp(fst, "proc") == 0 || strcmp(fst, "procfs") == 0 || strcmp(fst, "sysfs") == 0)
-        return 0;
+    /* procfs and sysfs trees are built early but only become visible at
+     * their formal paths when mount(2) activates them (Linux model). */
+    if (strcmp(fst, "proc") == 0 || strcmp(fst, "procfs") == 0)
+        return kernfs_mount("/proc");
+    if (strcmp(fst, "sysfs") == 0)
+        return kernfs_mount("/sys");
+    if (strcmp(fst, "debugfs") == 0)
+        return kernfs_mount("/debug");
     /* ext2/ext3/ext4 all name the same on-disk family this kernel reads;
      * the volume itself decides which layout its files use.  src must be
      * a /dev block device. */

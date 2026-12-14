@@ -133,7 +133,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/fbdev.o \
          $(BUILD)/drm_drv.o $(BUILD)/drm_file.o $(BUILD)/drm_auth.o \
          $(BUILD)/drm_ioctl.o $(BUILD)/drm_syncobj.o $(BUILD)/drm_init.o $(BUILD)/drm_devtmpfs.o \
-         $(BUILD)/chrdev.o $(BUILD)/mem.o $(BUILD)/kmsg.o \
+          $(BUILD)/chrdev.o $(BUILD)/mem.o $(BUILD)/kmsg.o $(BUILD)/kernfs.o \
          $(BUILD)/drm_vfs.o \
          $(BUILD)/intrusive_list.o $(BUILD)/rbtree.o \
          $(BUILD)/drm_idr.o $(BUILD)/drm_hashtab.o $(BUILD)/drm_rect.o \
@@ -1469,6 +1469,7 @@ $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
 	mkdir -p $(BUILD)/initrd-root/proc
 	mkdir -p $(BUILD)/initrd-root/debug
 	mkdir -p $(BUILD)/initrd-root/sys
+	mkdir -p $(BUILD)/initrd-root/sys/fs/cgroup
 	mkdir -p $(BUILD)/initrd-root/tmp
 	# var/run comes from Alpine as a symlink to /run; pre-creating it as a
 	# real directory makes "cp -a" fail with "not a directory".

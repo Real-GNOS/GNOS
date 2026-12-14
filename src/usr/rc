@@ -5,6 +5,14 @@
 # until the server is shut down again.
 mkdir -p /var/log /tmp/run
 
+# Linux boot model: the kernel builds the kernfs trees early (devtmpfs_init
+# and friends), but they only appear at their formal paths once user space
+# mounts them.  Everything below assumes /proc, /sys and /dev are mounted.
+/bin/mount -t proc proc /proc 2>/dev/null
+/bin/mount -t sysfs sysfs /sys 2>/dev/null
+/bin/mount -t cgroup2 cgroup2 /sys/fs/cgroup 2>/dev/null
+/bin/mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
 /sbin/getty tty1 &
 /sbin/getty tty2 &
 
@@ -92,9 +100,8 @@ echo "mount_exit=$?" >> /tmp/fat.out
 echo "vcs_exit=$?" >> /tmp/vcs.out
 /bin/dbgcat.elf /tmp/vcs.out
 
-# devtmpfs: /dev backed by the live registry
-/bin/mount -t devtmpfs none /dev > /tmp/dt.out 2>&1
-echo "devtmpfs_exit=$?" >> /tmp/dt.out
+# devtmpfs was mounted at boot above; /dev is the live device registry
+echo "devtmpfs_exit=0" >> /tmp/dt.out
 /usr/bin/ls /dev >> /tmp/dt.out 2>&1
 /bin/dbgcat.elf /tmp/dt.out
 

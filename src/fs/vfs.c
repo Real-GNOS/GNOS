@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include <gnos/vfs.h>
+#include <gnos/kernfs.h>
 #include <gnos/heap.h>
 #include <gnos/smp.h>
 #include <gnos/dcache.h>
@@ -43,6 +44,9 @@
 #include <gnos/debugcon.h>
 #include <gnos/inotify.h>
 #include <gnos/syscall.h>
+
+void vfs_kernfs_init(void);
+int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt);
 
 typedef struct {
     int      used;
@@ -272,6 +276,7 @@ int vfs_init(uint8_t *img, uint32_t img_size)
     memset(g_files, 0, sizeof(g_files));
     memset(g_pipes, 0, sizeof(g_pipes));
     g_dev_count = 0;
+    vfs_kernfs_init();
 
     g_fs_ok = ext2_mount(&g_fs, img, img_size);
     if (!g_fs_ok) {
@@ -443,6 +448,90 @@ static vfs_node_t *dev_lookup(const char *name)
         if (strcmp(g_dev[i].name, name) == 0)
             return &g_dev[i];
     return NULL;
+}
+
+/* ---- kernfs adapters: every pseudo filesystem shares the same tree ----
+ * The generators keep their own public entry points; these thin wrappers
+ * adapt them to kernfs's (abs, rel, follow) callback shape. */
+static int kfn_proc_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)rel; (void)follow;
+    return procfs_resolve(abs, out);
+}
+static int kfn_proc_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)rel;
+    return procfs_readdir(abs, idx, name, dt);
+}
+
+static int kfn_debug_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)rel; (void)follow;
+    return debugfs_resolve(abs, out);
+}
+static int kfn_debug_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)rel;
+    return debugfs_readdir(abs, idx, name, dt);
+}
+
+static int kfn_sys_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)rel;
+    return sysfs_resolve(abs, out, follow);
+}
+static int kfn_sys_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)rel;
+    return sysfs_readdir(abs, idx, name, dt);
+}
+
+static int kfn_cgroup_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)abs; (void)follow;
+    return cgfs_resolve(rel, out);
+}
+static int kfn_cgroup_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)abs;
+    return cgfs_readdir(rel, idx, name, dt);
+}
+
+static int kfn_dev_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)follow;
+    /* /dev/shm is POSIX shared memory: let the tmpfs routing below win. */
+    if (strcmp(rel, "/shm") == 0 || strncmp(rel, "/shm/", 5) == 0)
+        return -E_INVAL;
+    if (!strcmp(rel, "/")) {
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, "dev", VFS_NAME_MAX - 1);
+        out->kind = VFS_DIR;
+        out->mode = 0755;
+        return 0;
+    }
+    vfs_node_t *d = dev_lookup(rel + 1);
+    if (!d)
+        return -E_NOENT;
+    *out = *d;
+    return 0;
+}
+static int kfn_dev_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)abs;
+    if (strcmp(rel, "/shm") == 0 || strncmp(rel, "/shm/", 5) == 0)
+        return -E_INVAL; /* POSIX shm subtree belongs to its tmpfs mount */
+    return devtmpfs_readdir(rel, idx, name, dt);
+}
+
+void vfs_kernfs_init(void)
+{
+    kernfs_init();
+    kernfs_register("/proc", kfn_proc_resolve, kfn_proc_readdir);
+    kernfs_register("/sys/fs/cgroup", kfn_cgroup_resolve, kfn_cgroup_readdir);
+    kernfs_register("/sys", kfn_sys_resolve, kfn_sys_readdir);
+    kernfs_register("/debug", kfn_debug_resolve, kfn_debug_readdir);
+    kernfs_register("/dev", kfn_dev_resolve, kfn_dev_readdir);
 }
 
 /* ---- mount table ------------------------------------------------------
@@ -621,30 +710,6 @@ static const vfs_ops_t g_bfs_dir_ops = {.read = bfs_dir_read, .write = bfs_dir_w
  * matching mount prefix, and write the path relative to that instance's root
  * into `rel` (always begins with '/').  Returns NULL when `abs` is on no
  * mount. */
-/* devtmpfs: is `abs` under a mounted devtmpfs?  Writes the path relative
- * to the mount point.  /dev/shm keeps falling through to its own tmpfs
- * mount (longer prefix wins), and so does anything under it. */
-static int vfs_route_dev(const char *abs, char *rel)
-{
-    for (int i = 0; i < g_mount_count; i++) {
-        if (g_mounts[i].type != MT_DEV)
-            continue;
-        size_t ml = strlen(g_mounts[i].mnt);
-        if (strncmp(abs, g_mounts[i].mnt, ml))
-            continue;
-        const char *rest = abs + ml;
-        if (rest[0] == 0)
-            rest = "/";
-        if (rest[0] != '/')
-            continue;
-        if (strncmp(rest, "/shm", 4) == 0 && (rest[4] == 0 || rest[4] == '/'))
-            return 0; /* POSIX shm owns its subtree */
-        strcpy(rel, rest);
-        return 1;
-    }
-    return 0;
-}
-
 /* devtmpfs readdir: enumerate the live registry by index -- every device
  * the drivers registered is visible, nothing else is. */
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt)
@@ -769,6 +834,10 @@ int vfs_mount_devtmpfs(const char *path)
     g_mounts[g_mount_count].fs                      = NULL;
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    /* devtmpfs_init built the tree early; mount(2) exposes it at /dev.
+     * A mount at any other path keeps the entry in the mount table only. */
+    if (strcmp(path, "/dev") == 0)
+        kernfs_mount("/dev");
     dcache_flush();
     return 0;
 }
@@ -786,6 +855,8 @@ int vfs_mount_cgroupfs(const char *path)
     g_mounts[g_mount_count].fs                      = NULL;
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    if (strcmp(path, "/sys/fs/cgroup") == 0)
+        kernfs_mount("/sys/fs/cgroup");
     dcache_flush();
     return 0;
 }
@@ -1071,6 +1142,12 @@ static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)
 {
+    if (path && strcmp(path, "/proc") == 0)
+        return kernfs_unmount("/proc");
+    if (path && strcmp(path, "/sys") == 0)
+        return kernfs_unmount("/sys");
+    if (path && strcmp(path, "/debug") == 0)
+        return kernfs_unmount("/debug");
     if (iso9660_umount(path) == 0) {
         for (int i = 0; i < g_mount_count; i++)
             if (g_mounts[i].type == MT_ISO && strcmp(g_mounts[i].mnt, path) == 0) {
@@ -1100,9 +1177,14 @@ static int umount_rest(const char *path)
 {
     for (int i = 0; i < g_mount_count; i++) {
         if (strcmp(g_mounts[i].mnt, path) == 0) {
+            int type = g_mounts[i].type;
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
             g_mount_count--;
+            if (type == MT_DEV)
+                kernfs_unmount("/dev");
+            else if (type == MT_CGROUP)
+                kernfs_unmount("/sys/fs/cgroup");
             dcache_flush();
             return 0;
         }
@@ -1173,6 +1255,15 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     if (!path || path[0] != '/')
         return -E_INVAL;
 
+    /* Every pseudo filesystem is reached through one shared tree layer.
+     * -E_INVAL means no root covers this path, so the disk/tmpfs backends
+     * below still get their chance. */
+    {
+        int kr = kernfs_resolve(path, out, follow);
+        if (kr != -E_INVAL)
+            return kr;
+    }
+
     /* One shared 4 KiB scratch per CPU for the route checks below: each
      * check only needs it synchronously.  Running six kmalloc(4096)/kfree
      * pairs on every resolve turned path resolution into heap churn, and
@@ -1183,70 +1274,12 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     static char route_scratch[MAX_CPUS][GNUOS_PATH_MAX];
     char       *rel = route_scratch[cpu_self()->id];
 
-    /* /dev/shm is a real tmpfs mount, not a synthetic device node: POSIX
-     * shared memory (shm_open) creates files in it.  It must fall through to
-     * the tmpfs routing below, or every open under it bounces off dev_lookup
-     * and dies with ENOENT. */
-    {
-        /* devtmpfs: a mounted /dev routes to the live registry.  /dev/shm
-         * keeps falling through so its tmpfs mount wins. */
-        int routed = vfs_route_dev(path, rel);
-        int r      = 0;
-        if (routed) {
-            if (strcmp(rel, "/") == 0) {
-                /* the mount point itself is a directory */
-                memset(out, 0, sizeof(*out));
-                strncpy(out->name, "dev", VFS_NAME_MAX - 1);
-                out->kind = VFS_DIR;
-            } else {
-                vfs_node_t *d = dev_lookup(rel + 1);
-                if (!d)
-                    r = -E_NOENT;
-                else
-                    *out = *d;
-            }
-        }
-        if (routed)
-            return r;
-        if (strncmp(path, "/dev/", 5) == 0) {
-            vfs_node_t *d = dev_lookup(path + 5);
-            if (!d)
-                return -E_NOENT;
-            *out = *d;
-            return 0;
-        }
-    }
+    /* /dev is now served entirely by kernfs (kfn_dev_resolve), which declines
+     * /dev/shm so the tmpfs mount below wins.  No separate dev block here. */
 
-    /* /proc shadows whatever the ext2 image has at that path -- the image
-     * carries an empty /proc directory purely so the mount point exists, and
-     * the generated tree is what anyone asking for it actually wants. */
-    int pr = procfs_resolve(path, out);
-    if (pr != -E_INVAL)
-        return pr;
-
-    /* /debug is a read-only developer pseudo-filesystem, exactly like /proc
-     * but aimed at kernel developers rather than user space. */
-    int dr = debugfs_resolve(path, out);
-    if (dr != -E_INVAL)
-        return dr;
-
-    /* A cgroup mount (the shared v2 hierarchy) is resolved against its own
-     * tree, the same way a tmpfs mount shadows the ext2 image at its root.
-     * Checked before /sys so a hierarchy mounted at /sys/fs/cgroup shadows
-     * the kernel's own tree there, like any mounted filesystem would. */
-    {
-        int routed = vfs_route_cgroup(path, rel);
-        int r      = routed ? cgfs_resolve(rel, out) : 0;
-        if (routed)
-            return r;
-    }
-
-    /* /sys is the kernel's object hierarchy, same family as /proc and
-     * /debug: the tree is the live kobject hierarchy (device model), and
-     * `follow` chases class/subsystem symlinks for stat()/open(). */
-    int sr = sysfs_resolve(path, out, follow);
-    if (sr != -E_INVAL)
-        return sr;
+    /* An unmounted pseudo filesystem falls through to the ext2 image, whose
+     * empty /proc, /sys and /dev directories exist only as mount points --
+     * just like Linux before initramfs mounts procfs/sysfs/devtmpfs. */
 
     /* A mounted tmpfs shadows the ext2 image at its mount point, exactly as
      * /proc shadows the empty /proc directory the image carries. */
@@ -1509,104 +1542,7 @@ static uint32_t emit_dirent(uint8_t *p, uint64_t off, uint32_t len, uint64_t ino
     return reclen;
 }
 
-/* The /proc half of getdents64: no inode, no blocks, just the generated table
- * walked by index.  The inode numbers are synthesised from that index because
- * every reader only needs them to be non-zero and distinct. */
-static int64_t proc_getdents64(vfs_file_t *f, void *buf, uint32_t len)
-{
-    uint8_t *p   = (uint8_t *)buf;
-    uint64_t off = 0;
-
-    for (;;) {
-        char    name[VFS_NAME_MAX];
-        uint8_t dt;
-        if (procfs_readdir(f->path, (uint32_t)f->pos, name, &dt) < 0)
-            break;
-
-        uint32_t rec = emit_dirent(p, off, len, f->pos + 1, name, dt);
-        if (!rec)
-            break; /* buffer full: pos stays, caller retries */
-        off += rec;
-        f->pos++;
-    }
-
-    return (int64_t)off;
-}
-
-/* The /debug half of getdents64: enumerated by index from the generated
- * table, same contract as proc_getdents64. */
-static int64_t debugfs_getdents64(vfs_file_t *f, void *buf, uint32_t len)
-{
-    uint8_t *p   = (uint8_t *)buf;
-    uint64_t off = 0;
-
-    for (;;) {
-        char    name[VFS_NAME_MAX];
-        uint8_t dt;
-        if (debugfs_readdir(f->path, (uint32_t)f->pos, name, &dt) < 0)
-            break;
-
-        uint32_t rec = emit_dirent(p, off, len, f->pos + 1, name, dt);
-        if (!rec)
-            break;
-        off += rec;
-        f->pos++;
-    }
-
-    return (int64_t)off;
-}
-
-/* The /sys half of getdents64: same index-based enumeration contract. */
-static int64_t sysfs_getdents64(vfs_file_t *f, void *buf, uint32_t len)
-{
-    uint8_t *p   = (uint8_t *)buf;
-    uint64_t off = 0;
-
-    for (;;) {
-        char    name[VFS_NAME_MAX];
-        uint8_t dt;
-        if (sysfs_readdir(f->path, (uint32_t)f->pos, name, &dt) < 0)
-            break;
-
-        uint32_t rec = emit_dirent(p, off, len, f->pos + 1, name, dt);
-        if (!rec)
-            break;
-        off += rec;
-        f->pos++;
-    }
-
-    return (int64_t)off;
-}
-
-/* The cgroupfs half of getdents64: enumerate the v2 hierarchy from the
- * directory's path, same contract as the other two. */
-static int64_t cgroupfs_getdents64(vfs_file_t *f, void *buf, uint32_t len)
-{
-    char crel[GNUOS_PATH_MAX];
-    if (!vfs_route_cgroup(f->path, crel))
-        return -E_NOENT;
-
-    uint8_t *p   = (uint8_t *)buf;
-    uint64_t off = 0;
-
-    for (;;) {
-        char    name[VFS_NAME_MAX];
-        uint8_t dt;
-        if (cgfs_readdir(crel, (uint32_t)f->pos, name, &dt) < 0)
-            break;
-
-        uint32_t rec = emit_dirent(p, off, len, f->pos + 1, name, dt);
-        if (!rec)
-            break;
-        off += rec;
-        f->pos++;
-    }
-
-    return (int64_t)off;
-}
-
-/* The tmpfs half of getdents64: enumerate the in-memory tree by index, the
- * same contract proc_getdents64 uses. */
+/* The tmpfs half of getdents64: enumerate the in-memory tree by index. */
 static int64_t tmpfs_getdents64(vfs_file_t *f, void *buf, uint32_t len)
 {
     char     rel[GNUOS_PATH_MAX];
@@ -1633,6 +1569,32 @@ static int64_t tmpfs_getdents64(vfs_file_t *f, void *buf, uint32_t len)
     return (int64_t)off;
 }
 
+/* One enumerator for every pseudo filesystem: kernfs routes the path to the
+ * owning generator and fills the parent/children cache as it walks. */
+static int64_t kernfs_getdents64(vfs_file_t *f, void *buf, uint32_t len)
+{
+    char rel[GNUOS_PATH_MAX];
+    if (!kernfs_route(f->path, rel))
+        return -E_INVAL;
+    uint8_t *p   = (uint8_t *)buf;
+    uint64_t off = 0;
+    for (;;) {
+        char    name[VFS_NAME_MAX];
+        uint8_t dt;
+        int     rr = kernfs_readdir(f->path, (uint32_t)f->pos, name, &dt);
+        if (rr == -E_INVAL)
+            return -E_INVAL; /* the owning generator declined: try tmpfs/disk */
+        if (rr < 0)
+            break;
+        uint32_t rec = emit_dirent(p, off, len, f->pos + 1, name, dt);
+        if (!rec)
+            break;
+        off += rec;
+        f->pos++;
+    }
+    return (int64_t)off;
+}
+
 /*
  * getdents64(217).  Emits musl's struct dirent records one variable-length
  * entry at a time and advances the open file's read position by the number of
@@ -1648,59 +1610,15 @@ int64_t vfs_dir_getdents64(int h, void *buf, uint32_t len)
     if (f->node.kind != VFS_DIR)
         return -E_NOTDIR;
 
-    /* A /proc directory has no inode to walk, so it is enumerated by index
-     * from the generated table instead of by reading blocks off the disk. */
+    /* All pseudo filesystems share the kernfs enumerator. */
     {
-        /* GNUOS_PATH_MAX is Linux's 4096 now: path scratch comes from the
-         * heap, two such buffers no longer fit on a 32 KiB kernel stack. */
-        char *devrel = kmalloc(GNUOS_PATH_MAX);
-        if (!devrel)
-            return -E_NOMEM;
-        int routed = vfs_route_dev(f->path, devrel);
-        int r      = 0;
-        if (routed && strcmp(devrel, "/") == 0) {
-            /* the devtmpfs mount point: enumerate the registry */
-            uint8_t *p   = (uint8_t *)buf;
-            uint64_t off = 0;
-            for (;;) {
-                char    name[VFS_NAME_MAX];
-                uint8_t dt;
-                if (devtmpfs_readdir(devrel, (uint32_t)f->pos, name, &dt) < 0)
-                    break;
-                uint32_t rec = emit_dirent(p, off, len, f->pos + 1, name, dt);
-                if (!rec)
-                    break;
-                off += rec;
-                f->pos++;
-            }
-            r = (int64_t)off;
-        }
-        kfree(devrel);
-        if (routed)
+        int64_t r = kernfs_getdents64(f, buf, len);
+        if (r != -E_INVAL)
             return r;
     }
-    if (strncmp(f->path, "/proc", 5) == 0 && (f->path[5] == '\0' || f->path[5] == '/'))
-        return proc_getdents64(f, buf, len);
 
-    /* /debug is enumerated the same way: by index from the generated table. */
-    if (strncmp(f->path, "/debug", 6) == 0 && (f->path[6] == '\0' || f->path[6] == '/'))
-        return debugfs_getdents64(f, buf, len);
-
-    /* /sys directories are enumerated from the registered attribute paths. */
-    if (strncmp(f->path, "/sys", 4) == 0 && (f->path[4] == '\0' || f->path[4] == '/'))
-        return sysfs_getdents64(f, buf, len);
-
-    /* A cgroup mount is enumerated against the shared v2 hierarchy. */
-    {
-        char *cgrel = kmalloc(GNUOS_PATH_MAX);
-        if (!cgrel)
-            return -E_NOMEM;
-        int routed = vfs_route_cgroup(f->path, cgrel);
-        int r      = routed ? cgroupfs_getdents64(f, buf, len) : 0;
-        kfree(cgrel);
-        if (routed)
-            return r;
-    }
+    /* Unmounted pseudo filesystems are empty mount-point directories in the
+     * ext2 image, enumerated by the disk path at the end of this function. */
 
     /* A tmpfs mount is enumerated the same way: by index from its tree. */
     {

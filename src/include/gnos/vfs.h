@@ -197,6 +197,7 @@ typedef struct vfs_node {
     void            *parent;
     void            *children;
     void            *sibling;
+    void            *kfn;   /* kernfs_node_t* for pseudo filesystems; NULL otherwise */
     uint32_t         rdev; /* Linux new_encode_dev() value; 0 = none */
     uint16_t         mode; /* permission bits incl. owner/group/other; 0 = none recorded */
     /* uid_t/gid_t are 32-bit on x86-64 Linux; keep the full range here so
