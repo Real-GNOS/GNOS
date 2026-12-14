@@ -147,7 +147,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/drm_gem.o $(BUILD)/drm_gem_dumb.o $(BUILD)/drm_prime.o \
          $(BUILD)/drm_framebuffer.o \
          $(BUILD)/drm_property.o $(BUILD)/drm_libc.o \
-         $(BUILD)/drm_vbe.o $(BUILD)/drm_svga.o $(BUILD)/simpledrm.o \
+         $(BUILD)/drm_vbe.o $(BUILD)/drm_svga.o $(BUILD)/simpledrm.o $(BUILD)/virtio_gpu.o \
     $(BUILD)/kaslr.o \
                   $(BUILD)/subsys.o $(BUILD)/acpi.o $(BUILD)/sysfs.o \
          $(BUILD)/kobject.o $(BUILD)/circular_list.o $(BUILD)/device.o \
@@ -165,7 +165,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/smp.o $(BUILD)/ap_trampoline.o \
         $(BUILD)/lapic.o \
         $(BUILD)/net.o $(BUILD)/tcp.o $(BUILD)/sock.o \
-         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/audio.o $(BUILD)/audiodev.o \
+         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/audio.o $(BUILD)/audiodev.o $(BUILD)/virtio_pci.o $(BUILD)/virtqueue.o \
         $(BUILD)/hda.o $(BUILD)/ide.o $(BUILD)/atapi.o $(BUILD)/ahci.o $(BUILD)/satapi.o $(BUILD)/ata_block.o $(BUILD)/nvme.o $(BUILD)/cjkfont.o \
         $(BUILD)/cjkfont_data.o \
         $(BUILD)/input_core.o $(BUILD)/evdev.o $(BUILD)/evdev_queue.o \
@@ -619,7 +619,16 @@ QEMU_MEM_ARG := -m $(QEMU_MEM)
 # and exercise the console-framebuffer scanout path instead.
 QEMU_SVGA ?= -device vmware-svga
 
-QEMU_DEVICES := $(QEMU_NET) $(QEMU_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_SVGA)
+# The virtio-gpu card is what the virtio_gpu driver probes for (1af4:1050 /
+# 1af4:1010).  Default empty: every existing configuration stays byte-identical,
+# and the P1 probe skeleton logs one "skipping" line when no device is present.
+# Override to exercise it, e.g.:
+#   make test QEMU_GPU='-device virtio-gpu-pci'
+# headless/guistart do NOT go through QEMU_DEVICES -- both carry $(QEMU_GPU)
+# explicitly on their own device lines (see the two targets near the bottom).
+QEMU_GPU ?=
+
+QEMU_DEVICES := $(QEMU_NET) $(QEMU_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_SVGA) $(QEMU_GPU)
 
 # Hardware acceleration.  KVM hands the guest the host's real CPU and runs it
 # at near-native speed; without it (or on a host where /dev/kvm is missing,
@@ -722,7 +731,7 @@ ALPINE_ROOT := $(BUILD)/alpine-root
 GNOS_DESKTOP ?= openbox
 export GNOS_DESKTOP
 ALPINE_PKGS ?= musl musl-dev busybox busybox-binsh bash coreutils binutils \
-               curl nano python3 fastfetch openrc ncurses-terminfo \
+               curl nano python3 fastfetch openrc eudev ncurses-terminfo \
                xorg-server xf86-input-evdev xkbcomp xkeyboard-config xinit \
                openbox st xeyes xsetroot mkfontscale \
                font-liberation font-dejavu font-terminus
@@ -1448,7 +1457,8 @@ endif
 ROOTFS_FILES := $(shell find src/rootfs -type f)
 
 $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
-           $(BUILD)/gdbusrepro.elf $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs | $(BUILD)
+           $(BUILD)/gdbusrepro.elf $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs \
+           src/usr/gdbus-fix/libgio-2.0.so.0.9000.2 | $(BUILD)
 	rm -rf $(BUILD)/initrd-root
 	mkdir -p $(BUILD)/initrd-root
 	# ---- FHS skeleton (empty dirs are harmless placeholders for now) ----
@@ -1550,6 +1560,13 @@ endif
 	if [ -d $(BUILD)/alpine-rootfs ]; then \
 	    cp -af $(BUILD)/alpine-rootfs/. $(BUILD)/initrd-root/; \
 	fi
+	# GDBus lost-wakeup fix: override Alpine's stock libgio with the
+	# musl-rebuilt copy carrying 50 ms heartbeat GSources in the two
+	# synchronous GDBus wait loops (see tools/build-gdbus-fix.sh).  Must
+	# run after the alpine-rootfs fold above, which would otherwise
+	# overwrite it with the unpatched upstream .so.
+	cp src/usr/gdbus-fix/libgio-2.0.so.0.9000.2 \
+	   $(BUILD)/initrd-root/usr/lib/libgio-2.0.so.0.9000.2
 	# ---- desktop selection ----------------------------------------------
 	# /sbin/desktop reads this at boot and dispatches to openbox-desktop,
 	# xfce-desktop or /usr/startxfce (labwc/Wayland).  GNOS_DESKTOP is the
@@ -1821,6 +1838,9 @@ endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/pytho
 	  ln -sf /etc/init.d/$$s $(BUILD)/initrd-root/etc/runlevels/boot/$$s; \
 	done
 	ln -sf /etc/init.d/local $(BUILD)/initrd-root/etc/runlevels/default/local
+	# eudev: udevd in sysinit (Alpine/OpenRC non-systemd). GNOS AF_UNIX now
+	# accepts SOCK_SEQPACKET, which udevd's control socket requires.
+	ln -sf /etc/init.d/udev $(BUILD)/initrd-root/etc/runlevels/sysinit/udev
 	# startxfce: labwc desktop launcher (desktop=labwc).  Installed
 	# executable because the kernel honours the #! line only on a real exec.
 	cp src/usr/startxfce $(BUILD)/initrd-root/usr/bin/startxfce
@@ -1881,6 +1901,11 @@ endif
 	# devices the kernel already provides (null, tty, ...); drop it from the
 	# sysinit runlevel so the rest of OpenRC can run headless.
 	rm -f $(BUILD)/initrd-root/etc/runlevels/sysinit/devfs
+	# GNOS's /dev is a kernel-managed registry, not a writable tmpfs: mknod
+	# succeeds but symlink(2) returns EPERM.  Drop devfs's convenience
+	# symlinks so the dev-mount service can finish and udev can start.
+	sed -i '/ln -snf \/proc\/self\/fd/d; /ln -snf \/proc\/kcore/d' \
+	    $(BUILD)/initrd-root/etc/init.d/devfs
 	# ---- the ordinary user's home ----------------------------------------
 	mkdir -p $(BUILD)/initrd-root/home/elaina
 	cp -a src/rootfs/home/elaina/. $(BUILD)/initrd-root/home/elaina/ 2>/dev/null || true
@@ -1993,7 +2018,7 @@ guistart: $(ISO) $(DISK)
 	@echo "      boot log is also being written to $(BUILD)/dbg.log"
 	qemu-system-x86_64 -cdrom $(ISO) $(QEMU_MEM_ARG) \
 	  $(QEMU_KVM) $(QEMU_CPU) \
-	  $(QEMU_NET) $(GUI_AUDIO) $(QEMU_DISK) $(QEMU_SMP) \
+	  $(QEMU_NET) $(GUI_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_GPU) \
 	  -device isa-debugcon,chardev=dbg -chardev file,id=dbg,path=$(BUILD)/dbg.log \
 	  -display gtk -no-reboot
 
@@ -2045,7 +2070,7 @@ headless: $(ISO) $(DISK)
 	@echo "GNOS: booting headless; log is $(BUILD)/dbg.log"
 	qemu-system-x86_64 -cdrom $(ISO) $(QEMU_MEM_ARG) \
 	  $(QEMU_KVM) $(QEMU_CPU) \
-	  $(QEMU_NET) $(QEMU_DISK) \
+	  $(QEMU_NET) $(QEMU_DISK) $(QEMU_GPU) \
 	  -device isa-debugcon,chardev=dbg -chardev file,id=dbg,path=$(BUILD)/dbg.log \
 	  -display none -no-reboot -smp 4
 

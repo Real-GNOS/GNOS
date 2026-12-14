@@ -15,6 +15,7 @@
 #include <drm/drm_vsnprintf.h>
 #include <gnos/heap.h>
 #include <gnos/kobject.h>
+#include <gnos/netlink.h> /* NETLINK_KOBJECT_UEVENT */
 #include <gnos/kstring.h>
 #include <gnos/vfs.h>
 
@@ -688,8 +689,7 @@ char *kobject_get_path(struct kobject *kobj)
 static int kobject_uevent_deliver(const uint8_t *message, uint32_t message_len)
 {
     extern int netlink_broadcast(uint32_t protocol, uint32_t group, const void *data, uint32_t len);
-    return netlink_broadcast(15 /* NETLINK_KOBJECT_UEVENT */, 1 /* kernel group */, message,
-                             message_len);
+    return netlink_broadcast(NETLINK_KOBJECT_UEVENT, 1 /* kernel group */, message, message_len);
 }
 
 /* Broadcast a uevent for a kobject. */

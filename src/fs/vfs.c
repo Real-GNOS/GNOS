@@ -383,7 +383,7 @@ int vfs_mknod(const char *path, uint32_t mode, uint64_t dev)
     return vfs_dev_set_perm(name, (uint16_t)(mode & 07777), src.uid, src.gid);
 }
 
-int vfs_dev_set_perm(const char *name, uint16_t mode, uint16_t uid, uint16_t gid)
+int vfs_dev_set_perm(const char *name, uint16_t mode, uint32_t uid, uint32_t gid)
 {
     for (unsigned i = 0; i < g_dev_count; i++) {
         if (strcmp(g_dev[i].name, name) != 0)
@@ -461,12 +461,65 @@ static vfs_node_t *dev_lookup(const char *name)
 #define MT_FAT     4 /* a FAT12/16/32 volume from a block device */
 #define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
 #define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
-struct mount_entry {
+#define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
+typedef struct {
     char     mnt[GNUOS_PATH_MAX];
     int      type;
     tmpfs_t *fs; /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
-} g_mounts[MAX_MOUNTS];
-int g_mount_count = 0;
+    char     src[GNUOS_PATH_MAX]; /* MT_BIND: absolute source path */
+    uint64_t id;        /* unique, monotonic; survives array compaction */
+    uint64_t parent_id; /* parent mount id; 1 = the root mount */
+    uint32_t flags;     /* MS_* ; see sysnum.h */
+    char     data[256]; /* mount(2) data= string (tmpfs size=, ...) */
+    int      refs;      /* open_tree handles + links hold a ref */
+} gfs_mount_t;
+static gfs_mount_t g_mounts[MAX_MOUNTS];
+static int         g_mount_count = 0;
+
+/* Mount IDs are stable identities: the array is compacted by assignment on
+ * umount, so nothing may keep a raw index across a call.  id 1 is reserved
+ * for the root filesystem ("/") which is not an entry in g_mounts[] — its
+ * flags live in g_root_flags.  First real mount therefore gets id 2. */
+#define GNOS_ROOT_MOUNT_ID 1
+static uint64_t g_next_mount_id = GNOS_ROOT_MOUNT_ID + 1;
+static uint32_t g_root_flags   = 0;
+
+/* Scan the current table for a mount id.  Returns the array index or -1.
+ * Never cache the returned index across a mount/umount. */
+static int __attribute__((unused)) mount_by_id(uint64_t id)
+{
+    for (int i = 0; i < g_mount_count; i++)
+        if (g_mounts[i].id == id)
+            return i;
+    return -1;
+}
+
+/* Longest-prefix mount flags for an absolute path.  Falls back to the root
+ * mount flags (id 1) when no explicit mount covers the path. */
+static uint32_t __attribute__((unused)) mount_flags_for_path(const char *abs)
+{
+    uint32_t flags = g_root_flags;
+    int      best  = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        size_t      ml = strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            (int)ml > best) {
+            best  = (int)ml;
+            flags = g_mounts[i].flags;
+        }
+    }
+    return flags;
+}
+
+static void mount_init_meta(int idx, uint64_t parent_id)
+{
+    g_mounts[idx].id        = g_next_mount_id++;
+    g_mounts[idx].parent_id = parent_id ? parent_id : GNOS_ROOT_MOUNT_ID;
+    g_mounts[idx].flags     = 0;
+    g_mounts[idx].data[0]   = 0;
+    g_mounts[idx].refs      = 0;
+}
 
 /*
  * The block-device ext2 mount.  One at a time: the root volume (image
@@ -667,7 +720,7 @@ static int vfs_route_cgroup(const char *abs, char *rel)
     return bestlen >= 0;
 }
 
-int vfs_mount_tmpfs(const char *path)
+int vfs_mount_tmpfs_data(const char *path, const char *data)
 {
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
@@ -677,12 +730,29 @@ int vfs_mount_tmpfs(const char *path)
     tmpfs_t *fs = tmpfs_create();
     if (!fs)
         return -E_NOSPC;
+
+    uint64_t size_bytes = 0;
+    tmpfs_parse_data(data, &size_bytes);
+    if (size_bytes)
+        tmpfs_set_size_limit(fs, size_bytes);
+
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_TMPFS;
     g_mounts[g_mount_count].fs                      = fs;
+    mount_init_meta(g_mount_count, 0);
+    if (data) {
+        strncpy(g_mounts[g_mount_count].data, data, 255);
+        g_mounts[g_mount_count].data[255] = 0;
+    }
     g_mount_count++;
+    dcache_flush(); /* a now-shadowed cached resolve must not win */
     return 0;
+}
+
+int vfs_mount_tmpfs(const char *path)
+{
+    return vfs_mount_tmpfs_data(path, NULL);
 }
 
 int vfs_mount_devtmpfs(const char *path)
@@ -697,7 +767,9 @@ int vfs_mount_devtmpfs(const char *path)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_DEV;
     g_mounts[g_mount_count].fs                      = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    dcache_flush();
     return 0;
 }
 
@@ -712,7 +784,41 @@ int vfs_mount_cgroupfs(const char *path)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_CGROUP;
     g_mounts[g_mount_count].fs                      = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
+    dcache_flush();
+    return 0;
+}
+
+/* MS_BIND: make `tgt` an alias for `src`.  Both are absolute, normalised
+ * paths supplied by the syscall layer.  The source must resolve to an
+ * existing node (Linux requires this for mount --bind); resolve() is
+ * defined below, hence the forward declaration. */
+static int resolve(const char *path, vfs_node_t *out, int follow);
+int vfs_mount_bind(const char *tgt, const char *src)
+{
+    if (g_mount_count >= MAX_MOUNTS)
+        return -E_NFILE;
+    if (!tgt || !src || tgt[0] != '/' || src[0] != '/')
+        return -E_INVAL;
+
+    vfs_node_t probe;
+    int        r = resolve(src, &probe, 1);
+    if (r < 0)
+        return r; /* source does not exist */
+
+    for (int i = 0; i < g_mount_count; i++)
+        if (strcmp(g_mounts[i].mnt, tgt) == 0)
+            return -E_EXIST;
+    strncpy(g_mounts[g_mount_count].mnt, tgt, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    strncpy(g_mounts[g_mount_count].src, src, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].src[GNUOS_PATH_MAX - 1] = 0;
+    g_mounts[g_mount_count].type = MT_BIND;
+    g_mounts[g_mount_count].fs   = NULL;
+    mount_init_meta(g_mount_count, 0);
+    g_mount_count++;
+    dcache_flush();
     return 0;
 }
 
@@ -813,7 +919,9 @@ int vfs_mount_bdev(const char *path, const char *devname)
             g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
             g_mounts[g_mount_count].type                    = MT_FAT;
             g_mounts[g_mount_count].fs                      = NULL;
+            mount_init_meta(g_mount_count, 0);
             g_mount_count++;
+            dcache_flush();
             return 0;
         }
         /* Last resort: an ISO9660 volume (the boot CD). */
@@ -822,7 +930,9 @@ int vfs_mount_bdev(const char *path, const char *devname)
             g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
             g_mounts[g_mount_count].type                    = MT_ISO;
             g_mounts[g_mount_count].fs                      = NULL;
+            mount_init_meta(g_mount_count, 0);
             g_mount_count++;
+            dcache_flush();
             return 0;
         }
         dbg_puts("VFS: ");
@@ -842,8 +952,10 @@ int vfs_mount_bdev(const char *path, const char *devname)
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_EXT2;
     g_mounts[g_mount_count].fs                      = NULL;
+    mount_init_meta(g_mount_count, 0);
     g_mount_count++;
     g_bfs_ok = 1;
+    dcache_flush();
 
     dbg_puts("VFS: mounted ");
     dbg_puts(devname);
@@ -896,6 +1008,65 @@ const char *vfs_mount_path(int i)
     return g_mounts[i].mnt;
 }
 
+const char *vfs_mount_source(int i)
+{
+    if (i < 0 || i >= g_mount_count || g_mounts[i].type != MT_BIND)
+        return 0;
+    return g_mounts[i].src;
+}
+
+const char *vfs_mount_fstype(int i)
+{
+    if (i < 0 || i >= g_mount_count)
+        return 0;
+    switch (g_mounts[i].type) {
+    case MT_TMPFS: return "tmpfs";
+    case MT_DEV:   return "devtmpfs";
+    case MT_CGROUP:return "cgroup2";
+    case MT_EXT2:  return "ext2";
+    case MT_FAT:   return "vfat";
+    case MT_ISO:   return "iso9660";
+    case MT_BIND:  return "none";
+    default:       return 0;
+    }
+}
+
+int vfs_path_is_ro(const char *abs)
+{
+    if (!abs || abs[0] != '/')
+        return 0;
+    return (mount_flags_for_path(abs) & MS_RDONLY) != 0;
+}
+
+/* Apply new flags to the mount covering `abs` (longest prefix), or to the
+ * synthetic root mount when abs == "/".  MS_REMOUNT only toggles the flag
+ * bits it is given; the caller has already merged them with the old flags. */
+int vfs_mount_remount(const char *abs, uint32_t flags)
+{
+    if (!abs || abs[0] != '/')
+        return -E_INVAL;
+    if (strcmp(abs, "/") == 0) {
+        g_root_flags = flags;
+        dcache_flush();
+        return 0;
+    }
+    int best = -1, bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        int ml = (int)strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            ml > bestlen) {
+            best = i;
+            bestlen = ml;
+        }
+    }
+    if (best < 0)
+        return -E_INVAL; /* no mount covers this path */
+    g_mounts[best].flags = flags;
+    dcache_flush();
+    return 0;
+}
+
 static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)
@@ -906,6 +1077,7 @@ int vfs_umount(const char *path)
                 memmove(&g_mounts[i], &g_mounts[i + 1],
                         (unsigned)(g_mount_count - i - 1) * sizeof(g_mounts[0]));
                 g_mount_count--;
+                dcache_flush();
                 return 0;
             }
         return 0;
@@ -916,6 +1088,7 @@ int vfs_umount(const char *path)
                 memmove(&g_mounts[i], &g_mounts[i + 1],
                         (unsigned)(g_mount_count - i - 1) * sizeof(g_mounts[0]));
                 g_mount_count--;
+                dcache_flush();
                 return 0;
             }
         return 0;
@@ -930,6 +1103,7 @@ static int umount_rest(const char *path)
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
             g_mount_count--;
+            dcache_flush();
             return 0;
         }
     }
@@ -937,8 +1111,60 @@ static int umount_rest(const char *path)
 }
 
 /* ---- path resolution -------------------------------------------------- */
+/* MS_BIND redirection: if `abs` falls under a bind mount, rewrite it to the
+ * source path plus the same suffix.  Longest matching mount wins, and we
+ * iterate to handle nested binds (bounded by the mount-table size so a bind
+ * cycle cannot hang).  Returns 1 and fills `out` when redirected.
+ * `scratch` must be GNUOS_PATH_MAX bytes and distinct from `abs`. */
+static int bind_redirect(const char *abs, char *out, char *scratch)
+{
+    const char *cur = abs;
+    for (int pass = 0; pass < MAX_MOUNTS; pass++) {
+        int   best = -1, bestlen = -1;
+        for (int i = 0; i < g_mount_count; i++) {
+            if (g_mounts[i].type != MT_BIND)
+                continue;
+            const char *m  = g_mounts[i].mnt;
+            int         ml = (int)strlen(m);
+            if ((strcmp(cur, m) == 0 || (strncmp(cur, m, ml) == 0 && cur[ml] == '/'))) {
+                if (ml > bestlen) {
+                    best    = i;
+                    bestlen = ml;
+                }
+            }
+        }
+        if (best < 0) {
+            if (cur != out)
+                strncpy(out, cur, GNUOS_PATH_MAX - 1), out[GNUOS_PATH_MAX - 1] = 0;
+            return pass > 0;
+        }
+        const char *m   = g_mounts[best].mnt;
+        int         ml  = (int)strlen(m);
+        const char *sfx = cur + ml; /* "" or "/..." */
+        /* Manual concat: this freestanding build has no snprintf declared. */
+        size_t sl = strlen(g_mounts[best].src);
+        size_t xl = strlen(sfx);
+        if (sl + xl >= GNUOS_PATH_MAX)
+            return 0; /* would overflow: leave path unchanged */
+        memcpy(scratch, g_mounts[best].src, sl);
+        memcpy(scratch + sl, sfx, xl + 1);
+        cur = scratch;
+    }
+    strncpy(out, cur, GNUOS_PATH_MAX - 1);
+    out[GNUOS_PATH_MAX - 1] = 0;
+    return 1;
+}
+
 static int resolve(const char *path, vfs_node_t *out, int follow)
 {
+    /* MS_BIND: redirect the lookup path before any cache/route lookup. */
+    static char bind_a[MAX_CPUS][GNUOS_PATH_MAX];
+    static char bind_b[MAX_CPUS][GNUOS_PATH_MAX];
+    char *redirect = bind_a[cpu_self()->id];
+    char *bscratch = bind_b[cpu_self()->id];
+    if (bind_redirect(path, redirect, bscratch))
+        path = redirect;
+
     /* The dentry cache serves static-tree lookups without re-walking the
      * ext2 directory blocks; dynamic pseudo-filesystems refuse to be
      * cached inside dcache itself. */
@@ -1055,22 +1281,11 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
             if (!g_bfs_ok)
                 return -E_NOENT;
             ext2_dirent_t ent;
-            if (!ext2_lookup(&g_bfs, rel, &ent, follow))
+            uint32_t      parent_ino = 0;
+            if (!ext2_lookup_ex(&g_bfs, rel, &ent, follow, &parent_ino))
                 r = -E_NOENT;
-            else {
-                memset(out, 0, sizeof(*out));
-                strncpy(out->name, ent.name, VFS_NAME_MAX - 1);
-                uint16_t m = (uint16_t)(ent.mode & 0xF000);
-                out->kind  = (m == EXT2_S_IFDIR)   ? VFS_DIR
-                             : (m == EXT2_S_IFLNK) ? VFS_SYMLINK
-                                                   : VFS_FILE;
-                out->size  = ent.size;
-                out->ops   = (out->kind == VFS_DIR) ? &g_bfs_dir_ops : &g_bfs_file_ops;
-                out->e2    = ent;
-                out->mode  = ent.mode;
-                out->uid   = ent.uid;
-                out->gid   = ent.gid;
-            }
+            else
+                ext2_tree_attach(&g_bfs, &ent, parent_ino, out);
         }
         if (routed)
             return r;
@@ -1080,21 +1295,102 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
         return -E_NOENT;
 
     ext2_dirent_t ent;
-    if (!ext2_lookup(&g_fs, path, &ent, follow))
+    uint32_t      parent_ino = 0;
+    if (!ext2_lookup_ex(&g_fs, path, &ent, follow, &parent_ino))
         return -E_NOENT;
 
-    memset(out, 0, sizeof(*out));
-    strncpy(out->name, ent.name, VFS_NAME_MAX - 1);
-    uint16_t m = (uint16_t)(ent.mode & 0xF000);
-    out->kind  = (m == EXT2_S_IFDIR) ? VFS_DIR : (m == EXT2_S_IFLNK) ? VFS_SYMLINK : VFS_FILE;
-    out->size  = ent.size;
-    out->ops   = (out->kind == VFS_DIR) ? &g_dir_ops : &g_fs_ops;
-    out->e2    = ent;
-    out->mode  = ent.mode;
-    out->uid   = ent.uid;
-    out->gid   = ent.gid;
+    ext2_tree_attach(&g_fs, &ent, parent_ino, out);
     dcache_fill(path, follow, out); /* static tree: worth remembering */
     return 0;
+}
+
+/* ---- ext2/ext4 persistent tree links ---------------------------------- */
+static void fill_vfs_ext2(ext2_fs_t *fs, ext2_node_t *n, vfs_node_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, n->ent.name, VFS_NAME_MAX - 1);
+    out->name[VFS_NAME_MAX - 1] = 0;
+    uint16_t m = (uint16_t)(n->ent.mode & 0xF000);
+    out->kind  = (m == EXT2_S_IFDIR)   ? VFS_DIR
+                 : (m == EXT2_S_IFLNK) ? VFS_SYMLINK
+                                       : VFS_FILE;
+    out->size  = n->ent.size;
+    int disk   = (fs == &g_bfs);
+    out->ops   = (out->kind == VFS_DIR) ? (disk ? &g_bfs_dir_ops   : &g_dir_ops)
+                                        : (disk ? &g_bfs_file_ops : &g_fs_ops);
+    out->e2    = n->ent;
+    out->mode  = n->ent.mode;
+    out->uid   = n->ent.uid;
+    out->gid   = n->ent.gid;
+    out->priv  = n;
+    out->parent   = n->parent;
+    out->children = n->children;
+    out->sibling  = n->sibling;
+}
+
+int vfs_node_is_ext2(const vfs_node_t *node)
+{
+    return node && (node->ops == &g_fs_ops || node->ops == &g_dir_ops ||
+                    node->ops == &g_bfs_file_ops || node->ops == &g_bfs_dir_ops);
+}
+
+int ext2_tree_attach(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t parent_ino,
+                     vfs_node_t *out)
+{
+    if (!fs || !ent || !out)
+        return -E_INVAL;
+
+    uint32_t parent = parent_ino;
+    if (!parent)
+        parent = ext2_parent_ino(fs, ent->ino);
+
+    ext2_node_t *n = ext2_node_get(fs, ent->ino, parent, ent->name);
+    if (!n) {
+        /* Out of memory for the pool: still produce a usable snapshot, just
+         * without tree links. */
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, ent->name, VFS_NAME_MAX - 1);
+        uint16_t m = (uint16_t)(ent->mode & 0xF000);
+        out->kind  = (m == EXT2_S_IFDIR) ? VFS_DIR : (m == EXT2_S_IFLNK) ? VFS_SYMLINK : VFS_FILE;
+        out->size  = ent->size;
+        int disk   = (fs == &g_bfs);
+        out->ops   = (out->kind == VFS_DIR) ? (disk ? &g_bfs_dir_ops : &g_dir_ops)
+                                            : (disk ? &g_bfs_file_ops : &g_fs_ops);
+        out->e2    = *ent;
+        out->mode  = ent->mode;
+        out->uid   = ent->uid;
+        out->gid   = ent->gid;
+        return -E_NOMEM;
+    }
+    if (n->is_dir)
+        ext2_node_ensure_children(n); /* one level only, never the whole volume */
+    fill_vfs_ext2(fs, n, out);
+    return 0;
+}
+
+int ext2_tree_parent(const vfs_node_t *node, vfs_node_t *out)
+{
+    ext2_node_t *n = node ? (ext2_node_t *)node->priv : NULL;
+    if (!n || !n->parent || n->parent == n)
+        return -E_NOENT; /* root has no parent, like tmpfs */
+    fill_vfs_ext2(n->fs, n->parent, out);
+    return 0;
+}
+
+int ext2_tree_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
+{
+    ext2_node_t *n = node ? (ext2_node_t *)node->priv : NULL;
+    if (!n || !name)
+        return -E_INVAL;
+    if (!n->is_dir)
+        return -E_NOENT;
+    ext2_node_ensure_children(n);
+    for (ext2_node_t *c = n->children; c; c = c->sibling)
+        if (strcmp(c->ent.name, name) == 0) {
+            fill_vfs_ext2(n->fs, c, out);
+            return 0;
+        }
+    return -E_NOENT;
 }
 
 /*
@@ -1143,18 +1439,18 @@ static void        fill_stat(const vfs_node_t *n, lstat_t *st)
         perms = n->e2.mode & 0x0FFF;
     /* Device nodes carry their mode/ownership in the node itself (from
      * the chrdev registry); the e2 snapshot only exists for ext2 files. */
-    if (n->mode != 0) {
-        perms      = n->mode & 0777;
-        st->st_uid = n->uid;
-        st->st_gid = n->gid;
-    }
+    if (n->mode != 0)
+        perms = n->mode & 0777;
 
     st->st_dev   = 1; /* one mounted volume */
     st->st_ino   = n->e2.ino;
     st->st_nlink = (n->kind == VFS_DIR) ? 2 : 1;
     st->st_mode  = type | perms;
-    st->st_uid   = n->e2.uid;
-    st->st_gid   = n->e2.gid;
+    /* Use the 32-bit node owner, not the e2 on-disk 16-bit snapshot: resolve()
+     * already zero-extends the ext2 low half into n->uid/n->gid, and device
+     * nodes carry their owner only in the node itself. */
+    st->st_uid   = n->uid;
+    st->st_gid   = n->gid;
     st->st_rdev  = (n->kind == VFS_CHARDEV || n->kind == VFS_BLOCKDEV) ? n->rdev : 0;
     /* tmpfs files report their live size: the vfs_node copy is frozen at
      * open time but ftruncate moves the real one (see tmpfs_file_size). */
@@ -1760,12 +2056,43 @@ int vfs_link(const char *oldpath, const char *newpath)
  * superblock as the honest source for the root. */
 int vfs_statfs(const char *path, void *out)
 {
-    (void)path;
-    if (!out || !g_fs_ok)
+    if (!out)
         return -E_NOENT;
 
     kstatfs_t *st = (kstatfs_t *)out;
     memset(st, 0, sizeof *st);
+
+    /* A tmpfs mount reports its configured size (size= mount option, capped
+     * by the shared arena).  Longest-prefix match, like the route checks. */
+    if (path && path[0] == '/') {
+        int best = -1, bestlen = -1;
+        for (int i = 0; i < g_mount_count; i++) {
+            if (g_mounts[i].type != MT_TMPFS || !g_mounts[i].fs)
+                continue;
+            const char *m = g_mounts[i].mnt;
+            int ml = (int)strlen(m);
+            if ((strcmp(path, m) == 0 ||
+                 (strncmp(path, m, ml) == 0 && path[ml] == '/')) && ml > bestlen) {
+                best = i;
+                bestlen = ml;
+            }
+        }
+        if (best >= 0) {
+            uint64_t blocks = 0, bfree = 0;
+            tmpfs_statfs(g_mounts[best].fs, &blocks, &bfree);
+            st->f_type   = 0x858458f6; /* TMPFS_MAGIC */
+            st->f_bsize  = 1024;
+            st->f_frsize = 1024;
+            st->f_blocks = blocks;
+            st->f_bfree  = bfree;
+            st->f_bavail = bfree;
+            st->f_namelen = VFS_NAME_MAX - 1;
+            return 0;
+        }
+    }
+
+    if (!g_fs_ok)
+        return -E_NOENT;
 
     uint64_t blocks = 0, bfree = 0, files = 0, ffree = 0;
     ext2_usage(&g_fs, &blocks, &bfree, &files, &ffree);
@@ -2453,6 +2780,10 @@ int32_t vfs_file_write(int h, const void *buf, uint32_t len)
         return -E_BADF;
     if ((f->flags & 3) == O_RDONLY)
         return -E_BADF;
+    /* MS_RDONLY remount: refuse writes to path-backed files on a ro mount.
+     * Pipes/sockets/anon nodes are streams and never path-mounted ro. */
+    if (f->node.kind == VFS_FILE && f->path[0] && vfs_path_is_ro(f->path))
+        return -E_ROFS;
     if (!f->node.ops || !f->node.ops->write)
         return -E_INVAL;
 
@@ -2512,6 +2843,8 @@ int32_t vfs_file_pwrite(int h, const void *buf, uint32_t len, uint64_t off)
         return e;
     if ((f->flags & 3) == O_RDONLY)
         return -E_BADF;
+    if (f->node.kind == VFS_FILE && f->path[0] && vfs_path_is_ro(f->path))
+        return -E_ROFS;
     if (!f->node.ops || !f->node.ops->write)
         return -E_INVAL;
 
@@ -2628,4 +2961,160 @@ int vfs_read_all(const char *path, void *buf, uint32_t cap, uint32_t *out_size)
     if (out_size)
         *out_size = total;
     return total > 0;
+}
+
+/* ---- open_tree(2) mount handles --------------------------------------- */
+typedef struct {
+    uint64_t mount_id;
+} mountfd_t;
+
+static void mountfd_release(vfs_node_t *n)
+{
+    mountfd_t *m = (mountfd_t *)n->priv;
+    if (!m)
+        return;
+    int idx = mount_by_id(m->mount_id);
+    if (idx >= 0 && g_mounts[idx].refs > 0)
+        g_mounts[idx].refs--;
+    kfree(m);
+}
+
+static const vfs_ops_t g_mountfd_ops = {
+    .release = mountfd_release,
+};
+
+/* Find the mount id covering `abs` (longest prefix); "/" maps to the
+ * synthetic root id.  Returns the id (always >= 1). */
+uint64_t vfs_mount_id_for_path(const char *abs)
+{
+    uint64_t best_id = GNOS_ROOT_MOUNT_ID;
+    int      bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        int ml = (int)strlen(m);
+        if ((strcmp(abs, m) == 0 ||
+             (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) && ml > bestlen) {
+            bestlen = ml;
+            best_id = g_mounts[i].id;
+        }
+    }
+    return best_id;
+}
+
+int vfs_open_tree_handle(const char *abs, uint32_t flags)
+{
+    if (!abs || abs[0] != '/')
+        return -E_INVAL;
+    if (flags & ~(OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC))
+        return -E_INVAL;
+
+    vfs_node_t probe;
+    int r = resolve(abs, &probe, 1);
+    if (r < 0)
+        return r;
+
+    uint64_t id = vfs_mount_id_for_path(abs);
+    if (flags & OPEN_TREE_CLONE) {
+        /* Clone: allocate a new mount entry aliasing the same payload so the
+         * handle is a distinct mount object.  Static/shared instances cannot
+         * be deep-copied, so this aliases like Linux's OPEN_TREE_CLONE. */
+        if (g_mount_count >= MAX_MOUNTS)
+            return -E_NFILE;
+        int src = (id == GNOS_ROOT_MOUNT_ID) ? -1 : mount_by_id(id);
+        int dst = g_mount_count++;
+        memset(&g_mounts[dst], 0, sizeof(g_mounts[dst]));
+        if (src >= 0) {
+            g_mounts[dst]         = g_mounts[src];
+            g_mounts[dst].id      = g_next_mount_id++;
+            g_mounts[dst].parent_id = id;
+            g_mounts[dst].refs    = 1;
+        } else {
+            /* cloning the root: no payload, just a synthetic child mount */
+            strncpy(g_mounts[dst].mnt, "/", GNUOS_PATH_MAX - 1);
+            g_mounts[dst].type    = MT_BIND; /* harmless inert type */
+            g_mounts[dst].id      = g_next_mount_id++;
+            g_mounts[dst].parent_id = GNOS_ROOT_MOUNT_ID;
+            g_mounts[dst].refs    = 1;
+        }
+        id = g_mounts[dst].id;
+        dcache_flush();
+    } else {
+        int idx = (id == GNOS_ROOT_MOUNT_ID) ? -1 : mount_by_id(id);
+        if (idx >= 0)
+            g_mounts[idx].refs++;
+    }
+
+    mountfd_t *m = kmalloc(sizeof(*m));
+    if (!m)
+        return -E_NOMEM;
+    m->mount_id = id;
+    int h = vfs_anon_open(VFS_ANON, &g_mountfd_ops, m, O_RDONLY);
+    if (h < 0) {
+        kfree(m);
+        return h;
+    }
+    /* fstat on the fd should look like a directory (the mount root). */
+    g_files[h].node.kind = VFS_DIR;
+    g_files[h].node.mode = 0755;
+    strncpy(g_files[h].node.name, "/", VFS_NAME_MAX - 1);
+    return h;
+}
+
+/* ---- move_mount(2) support -------------------------------------------- */
+uint64_t vfs_mountfd_id(int h)
+{
+    if (h < 0)
+        return 0;
+    const vfs_node_t *n = vfs_file_node(h);
+    if (!n || n->ops != &g_mountfd_ops || !n->priv)
+        return 0;
+    return ((mountfd_t *)n->priv)->mount_id;
+}
+
+int vfs_move_mount(uint64_t id, const char *to)
+{
+    if (id == GNOS_ROOT_MOUNT_ID || !to || to[0] != '/')
+        return -E_INVAL;
+
+    int idx = mount_by_id(id);
+    if (idx < 0)
+        return -E_NOENT; /* stale mount-fd (its mount was unmounted) */
+
+    vfs_node_t probe;
+    int r = resolve(to, &probe, 1);
+    if (r < 0)
+        return r; /* mount target must exist */
+
+    for (int i = 0; i < g_mount_count; i++)
+        if (i != idx && strcmp(g_mounts[i].mnt, to) == 0)
+            return -E_EXIST; /* don't silently stack on an occupied mount point */
+
+    /* Parent mount of the new location: the mount covering the target's
+     * parent directory.  "/" itself has the synthetic root as parent. */
+    static char parent[MAX_CPUS][GNUOS_PATH_MAX];
+    char       *pp = parent[cpu_self()->id];
+    size_t      len = strlen(to);
+    while (len > 1 && to[len - 1] == '/')
+        len--;
+    const char *slash = NULL;
+    for (size_t i = len; i > 0; i--)
+        if (to[i - 1] == '/') {
+            slash = to + i - 1;
+            break;
+        }
+    if (!slash || slash == to)
+        pp[0] = '/', pp[1] = 0;
+    else {
+        size_t pl = (size_t)(slash - to);
+        if (pl >= GNUOS_PATH_MAX - 1)
+            return -E_NAMETOOLONG;
+        memcpy(pp, to, pl);
+        pp[pl] = 0;
+    }
+
+    strncpy(g_mounts[idx].mnt, to, GNUOS_PATH_MAX - 1);
+    g_mounts[idx].mnt[GNUOS_PATH_MAX - 1] = 0;
+    g_mounts[idx].parent_id = vfs_mount_id_for_path(pp);
+    dcache_flush(); /* paths below the old and new mount points were cached */
+    return 0;
 }

@@ -487,6 +487,7 @@ void proc_exit_group(int status) __attribute__((noreturn));
  * Returns how many were woken.  Used by futex(FUTEX_WAKE) and by the
  * pthread-exit path (clear_child_tid). */
 int proc_wake_futex(addrspace_t *as, uint64_t addr);
+int proc_wake_futex_n(addrspace_t *as, uint64_t addr, int nr_wake); /* nr_wake<0 = wake all */
 
 /* waitpid(): reap a child.  Blocks unless WNOHANG. */
 int proc_waitpid(int pid, int *status, int options);

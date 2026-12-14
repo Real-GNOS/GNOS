@@ -11,7 +11,8 @@
 > 🚀 **这是你见过迄今为止最强的小学生开发的操作系统** —— 由一位**六年级学生**<del>独立</del> Vibe Coding 开发。
 > x86_64 真内核：SMP 多核 + EEVDF 现代调度器 + Linux ABI + 网络栈 + Wayland 桌面。
 
-GNOS 是一个面向 x86_64 的教学型操作系统。它用约 8.6 万行自研代码实现了一个
+GNOS 是一个面向 x86_64 的教学型操作系统。它用约 11 万行自研代码（wc 口径；
+tokei 统计 C 代码约 6.9 万行）实现了一个
 尽可能贴近 Linux 的用户态 ABI，使得 **musl、BusyBox 1.38、GNU Bash 5.3 和
 GNU coreutils 9.9 这些真实的第三方用户软件可以直接在其上运行**——不靠兼容层、
 不靠模拟，靠的是内核本身。
@@ -25,15 +26,16 @@ GNU coreutils 9.9 这些真实的第三方用户软件可以直接在其上运�
 ## 设计哲学
 
 - **Linux/x86-64 syscall ABI 是唯一契约**：系统调用编号、寄存器约定、错误码
-  （负 errno）均对齐 Linux（见 `src/include/uapi/linux/sysnum.h`，当前 219 个调用）。内核与
+  （负 errno）均对齐 Linux（见 `src/include/gnos/sysnum.h`，当前 **266 个调用**）。内核与
   用户态共享这一份头文件，二者不会漂移。
 - **真货优先**：与其自造玩具用户态，不如把内核做对，让成熟的第三方用户栈直接
   跑起来。Bash 的 `bash_cv_termcap_lib=gnutermcap`、coreutils 的
   `linux-stub` 都是出于这一原则的手工配置。
 - **SMP + EEVDF**：多核支持（Limine SMP 协议，最多 16 核；每核独立 GS 基址/私有 GDT+TSS，
   syscall 入口按每核内核栈切换）。调度器为 **EEVDF**（与 Linux 6.6+ 同款：全局虚拟时钟、
-  进程虚拟运行时间、虚拟截止时间 = vtime + slice、二叉最小堆运行队列、timer 中断里的
-  截止时间抢占判定）。运行队列由自旋锁保护，其余共享状态走大内核锁（BKL）。
+  进程虚拟运行时间、虚拟截止时间 = vtime + slice、每核 treap 运行队列（按
+  `(virtual deadline, pid)` 排序）、timer 中断里的截止时间抢占判定）。运行队列由自旋锁
+  保护，其余共享状态走大内核锁（BKL）。
 - **一切可复现、可断言**：开机由 `/etc/rc` 自动执行 `bashtest.sh` 与
   `coreutilstest.sh` 的逐条断言，`make test` 无头跑一遍 QEMU 并打印 debugcon
   日志，任何内核回归在出现的那一刻就被抓到。
@@ -87,7 +89,7 @@ GNOS/
 │   ├── bootloader/      # Limine 引导相关
 │   ├── drivers/         # PCI、e1000、ATA/NVMe、HDA/AC97、输入、DRM……
 │   ├── fs/              # VFS、tmpfs、procfs、ext2、fat、iso9660
-│   ├── include/uapi/linux/sysnum.h  # 内核/用户共享契约（syscall 编号）
+│   ├── include/gnos/sysnum.h        # 内核/用户共享契约（266 个 syscall 编号）
 │   ├── init/            # 内核入口、kaslr、链接脚本
 │   ├── kernel/          # 进程/调度/syscall/原语内核本体（约 4.8 万行，含 fs/mm/arch……）
 │   ├── mm/              # PMM、VMM、COW、kheap
@@ -134,9 +136,33 @@ QEMU 配置：512 MiB 内存、e1000 网卡（user 网络）、音频设备（HD
 - 图形：fbcon/fbdev 之外已有 DRM 驱动与两套桌面：默认 Xorg + Xfce4；内核命令行
   `desktop=weston` 选择 Weston（Wayland），`desktop=labwc` 选择 labwc + Xfce。
   `/dev/fb0` 仍为最后写入者胜。
-- 219 个系统调用已覆盖 musl（含 pthread）/Bash/coreutils/BusyBox 的实际使用路径，
+- 266 个系统调用已覆盖 musl（含 pthread）/Bash/coreutils/BusyBox 的实际使用路径，
   但不是完整的 Linux 面（如部分网络 syscall 深度等）。
-- 教学定位：无完整安全边界、无多用户隔离。
+- 教学定位：已有 capabilities（`capget`/`capset`，word 0）、seccomp、landlock
+  与多用户 uid/gid 检查，但 capability 只覆盖低 32 位、syscall 派发仍由
+  BKL 串行化，安全边界仍不完整。
+
+## 提交约定（强制）
+
+**每次提交都必须带 `Co-Authored-By` 尾注（trailer）。** 仓库内版本化的
+`.githooks/commit-msg` 会拒绝缺少该尾注的提交（`git commit --amend` 同样受检）。
+
+新克隆后启用一次：
+
+```sh
+git config core.hooksPath .githooks
+```
+
+提交信息示例：
+
+```
+feat: add foo
+
+Co-Authored-By: Hy4 flash Free <noreply@opencode.ai>
+```
+
+源码事实以 `docs/GNOS-FACTS.md` 为准（每项附复核命令），旧对比文档中的
+过时数字不再作为依据。
 
 ## 许可
 

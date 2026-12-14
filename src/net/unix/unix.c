@@ -23,12 +23,11 @@
 #include <gnos/kstring.h>
 #include <gnos/syscall.h>
 #include <gnos/sock.h>
+#include <gnos/unix.h> /* UNIX_NAME_MAX + unix_info_next declaration */
 
 #define UNIX_MAX     128
 #define UNIX_RING    8192
 #define UNIX_BACKLOG 8
-
-#define UNIX_NAME_MAX 108
 
 /* SCM_RIGHTS queue depth, in file handles. */
 #define UNIX_FDS_MAX 16
@@ -36,6 +35,7 @@
 typedef struct unix_sock {
     int used;
     int nonblock;
+    int type; /* SOCK_STREAM / SOCK_DGRAM / SOCK_SEQPACKET, flags stripped */
 
     uint8_t *rx; /* byte ring: incoming data */
     uint32_t head, tail, rused;
@@ -109,7 +109,12 @@ int unix_create(int type, int protocol)
 {
     int nonblock = type & SOCK_NONBLOCK;
     type &= ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (type != SOCK_STREAM)
+    /* eudev's control socket is SOCK_SEQPACKET; libudev/dbus use SOCK_STREAM.
+     * GNOS's transport is a byte ring.  Fixed-size records (udev's control
+     * messages) survive that fine, so accept SEQPACKET/DGRAM on the same
+     * ring and record the type for /proc/net/unix.  True datagram/record
+     * boundaries are not enforced (documented in unix.h). */
+    if (type != SOCK_STREAM && type != SOCK_SEQPACKET && type != SOCK_DGRAM)
         return -E_SOCKTNOSUPPORT;
     if (protocol && protocol != 1)
         return -E_PROTONOSUPPORT;
@@ -124,6 +129,7 @@ int unix_create(int type, int protocol)
             return -E_NOMEM;
         u->cap      = UNIX_RING;
         u->nonblock = nonblock;
+        u->type     = type;
         u->used     = 1;
         return i;
     }
@@ -268,7 +274,7 @@ int unix_connect(int u, const char *path, uint32_t len, int abstract)
     /* Pair the socket with a fresh child owned by the listener.  The child
      * is what accept() will hand back, so this is where the byte rings
      * meet: writes from the client land in the child's ring. */
-    int ci = unix_create(SOCK_STREAM, 0);
+    int ci = unix_create(s->type, 0);
     if (ci < 0)
         return ci;
     unix_t *c                  = unix_at(ci);
@@ -445,6 +451,17 @@ int unix_writable(int u)
     return s->peer->cap - s->peer->rused > 0;
 }
 
+int unix_peer_gone(int u)
+{
+    unix_t *s = unix_at(u);
+    if (!s)
+        return 0;
+    /* The peer end went away (closed or shut down): reads drain and then
+     * return EOF.  poll() must report that with POLLHUP, or a GIO main
+     * loop keeps seeing the socket readable forever and spins on it. */
+    return s->peer_closed;
+}
+
 int unix_set_nonblock(int u, int on)
 {
     unix_t *s = unix_at(u);
@@ -615,4 +632,38 @@ int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags)
     }
 
     return unix_recv_data(s, buf, len, (flags & MSG_PEEK) != 0, (flags & MSG_DONTWAIT) != 0);
+}
+/* /proc/net/unix: walk the fixed socket table.  The index is used as the
+ * stable "inode" (Linux shows the socket object's inode; a slot number is
+ * just as stable for a single boot and avoids exposing kernel pointers). */
+int unix_info_next(int *iter, char *path, uint32_t path_cap, int *state, uint64_t *inode, int *type)
+{
+    while (*iter < UNIX_MAX) {
+        unix_t *u = &g_unix[(*iter)++];
+        if (!u->used)
+            continue;
+
+        if (path && path_cap) {
+            uint32_t i = 0;
+            if (u->abstract) {
+                /* Linux prints abstract addresses as @name. */
+                if (i + 1 < path_cap)
+                    path[i++] = '@';
+                for (uint32_t k = 0; k + 1 < path_cap && k < UNIX_NAME_MAX && u->bound[k]; k++)
+                    path[i++] = u->bound[k];
+            } else {
+                for (uint32_t k = 0; i + 1 < path_cap && k < UNIX_NAME_MAX && u->bound[k]; k++)
+                    path[i++] = u->bound[k];
+            }
+            path[i] = 0;
+        }
+        if (state)
+            *state = u->listening ? 2 : (u->peer ? 4 : 1);
+        if (inode)
+            *inode = (uint64_t)(uintptr_t)u;
+        if (type)
+            *type = u->type;
+        return 0;
+    }
+    return -1;
 }

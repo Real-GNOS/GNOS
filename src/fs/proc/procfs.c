@@ -33,6 +33,7 @@
 #include <gnos/idt.h> /* irqstat_snapshot, MSI_VECTOR_BASE */
 #include <gnos/slab.h>
 #include <gnos/sock.h>  /* sock_udpinfo_next */
+#include <gnos/unix.h>  /* unix_info_next for /proc/net/unix */
 #include <gnos/cpuid.h> /* real CPUID data for /proc/cpuinfo */
 
 /* One render never exceeds this; /proc/net/dev with two interfaces is the
@@ -244,9 +245,24 @@ static void gen_mounts(sbuf_t *s)
         const char *m = vfs_mount_path(i);
         if (!m)
             continue;
-        sb_str(s, "tmpfs ");
+        const char *src = vfs_mount_source(i);
+        if (src) {
+            /* bind mount: report source and target separately, like Linux. */
+            sb_str(s, src);
+            sb_str(s, " ");
+            sb_str(s, m);
+            sb_str(s, " none bind,rw,relatime 0 0\n");
+            continue;
+        }
+        const char *fst = vfs_mount_fstype(i);
+        if (!fst)
+            fst = "tmpfs";
+        sb_str(s, fst);
+        sb_str(s, " ");
         sb_str(s, m);
-        sb_str(s, " tmpfs rw,nosuid,nodev,relatime 0 0\n");
+        sb_str(s, " ");
+        sb_str(s, fst);
+        sb_str(s, " rw,nosuid,nodev,relatime 0 0\n");
     }
 }
 
@@ -500,6 +516,37 @@ static void gen_net_udp(sbuf_t *s)
     }
 }
 
+/* /proc/net/unix: AF_UNIX sockets in Linux's fixed-column format.  The
+ * upstream udev init script probes for this file (`[ -e /proc/net/unix ]`)
+ * before deciding whether AF_UNIX is available in the kernel, so a plain
+ * header row plus one line per bound socket is enough to satisfy it. */
+static void gen_net_unix(sbuf_t *s)
+{
+    sb_str(s, "Num       RefCount Protocol Flags    Type St Inode Path\n");
+    int      it = 0, state = 0, sock_type = SOCK_STREAM;
+    uint64_t inode = 0;
+    char     path[UNIX_NAME_MAX + 2];
+    while (unix_info_next(&it, path, sizeof(path), &state, &inode, &sock_type) == 0) {
+        sb_hex(s, inode, 16, 0);
+        sb_str(s, ": ");
+        sb_dec(s, 2, 8);  /* RefCount */
+        sb_str(s, " ");
+        sb_dec(s, 0, 8);  /* Protocol */
+        sb_str(s, " ");
+        sb_hex(s, 0x10000, 8, 0); /* Flags */
+        sb_str(s, " ");
+        sb_hex(s, (uint64_t)sock_type, 4, 0); /* 0001 STREAM, 0005 SEQPACKET */
+        sb_str(s, " ");
+        sb_dec(s, (uint64_t)state, 2);
+        sb_str(s, " ");
+        sb_dec(s, inode & 0xFFFFFFFFu, 5);
+        sb_str(s, " ");
+        if (path[0])
+            sb_str(s, path);
+        sb_char(s, '\n');
+    }
+}
+
 /* /proc/net/arp: the neighbour table, netstat/`route -n` format -- IP,
  * HW type 1 (ether), flags 0x2 (complete) or 0x0 (incomplete), MAC,
  * mask, device. */
@@ -692,6 +739,7 @@ static const procfile_t g_files[] = {
     {"/proc/net/route", gen_net_route},
     {"/proc/net/if_inet6", gen_net_if_inet6},
     {"/proc/net/udp", gen_net_udp},
+    {"/proc/net/unix", gen_net_unix},
     {"/proc/net/arp", gen_net_arp},
     {"/proc/uptime", gen_uptime},
     {"/proc/meminfo", gen_meminfo},

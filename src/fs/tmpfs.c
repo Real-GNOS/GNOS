@@ -19,6 +19,7 @@
 #include <gnos/kstring.h>
 #include <gnos/heap.h>
 #include <gnos/pmm.h>
+#include <gnos/debugcon.h>
 
 /* Forward declaration: fill_vfs() references these before their definitions
  * below. */
@@ -51,6 +52,8 @@ struct tmpfs_node {
     struct tmpfs_node *parent;
     struct tmpfs_node *children; /* linked list of children */
     struct tmpfs_node *next;     /* sibling link */
+    struct tmpfs_inst *owner;    /* instance this node belongs to */
+    uint32_t           used;     /* arena bytes this node currently occupies */
     int                refs;     /* 1 = the tree, +1 per open fd */
     int                unlinked; /* detached; lives until last fd closes */
 };
@@ -60,7 +63,10 @@ static int tmpfs_node_setsize(struct tmpfs_node *n, uint64_t len);
 struct tmpfs_inst {
     struct tmpfs_node *root;
     uint32_t           next_ino;
+    uint64_t           size_limit; /* from mount data size=; 0 = unlimited */
+    uint64_t           used;       /* total arena bytes held by this instance */
 };
+
 
 /* ---- static storage --------------------------------------------------- */
 static struct tmpfs_node g_pool[MAX_TMPFS_NODES];
@@ -315,8 +321,42 @@ static void fill_vfs(struct tmpfs_node *n, vfs_node_t *out)
     out->size                   = n->size;
     out->ops                    = (n->kind == VFS_DIR) ? &g_tmpfs_dir_ops : &g_tmpfs_file_ops;
     out->priv                   = n;
+    /* Borrowed tree links to the persistent tmpfs dentry; device/anon nodes
+     * leave these NULL (memset above). */
+    out->parent                 = (void *)n->parent;
+    out->children               = (void *)n->children;
+    out->sibling                = (void *)n->next;
     out->e2.ino                 = n->ino;
     out->e2.mode                = (uint16_t)(n->mode & 0x0FFF);
+}
+
+int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out)
+{
+    if (!node || !out)
+        return -E_INVAL;
+    if (vfs_node_is_ext2(node))
+        return ext2_tree_parent(node, out);
+    struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
+    if (!n || !node->parent) /* tmpfs root / device / anon: no parent */
+        return -E_NOENT;
+    fill_vfs((struct tmpfs_node *)node->parent, out);
+    return 0;
+}
+
+int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
+{
+    if (!node || !out || !name)
+        return -E_INVAL;
+    if (vfs_node_is_ext2(node))
+        return ext2_tree_child(node, name, out);
+    struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
+    if (!n)
+        return -E_NOENT;
+    struct tmpfs_node *c = find_child(n, name, strlen(name));
+    if (!c)
+        return -E_NOENT;
+    fill_vfs(c, out);
+    return 0;
 }
 
 /* ---- instance factory ------------------------------------------------- */
@@ -331,11 +371,65 @@ tmpfs_t *tmpfs_create(void)
     root->kind = VFS_DIR;
     root->mode = 0755;
     root->ino  = 1;
+    root->owner = fs;
     strncpy(root->name, "/", VFS_NAME_MAX - 1);
     root->name[VFS_NAME_MAX - 1] = 0;
     fs->root                     = root;
     fs->next_ino                 = 2;
+    fs->size_limit               = 0; /* unlimited until mount data says otherwise */
+    fs->used                     = 0;
     return fs;
+}
+
+void tmpfs_set_size_limit(tmpfs_t *fs, uint64_t bytes)
+{
+    if (fs)
+        ((struct tmpfs_inst *)fs)->size_limit = bytes;
+}
+
+void tmpfs_parse_data(const char *data, uint64_t *size_bytes)
+{
+    if (size_bytes)
+        *size_bytes = 0;
+    if (!data)
+        return;
+    char buf[256];
+    strncpy(buf, data, sizeof(buf) - 1);
+    buf[sizeof(buf) - 1] = 0;
+    char *p = buf;
+    while (*p) {
+        char *comma = strchr(p, ',');
+        if (comma)
+            *comma = 0;
+        if (strncmp(p, "size=", 5) == 0) {
+            const char *num = p + 5;
+            uint64_t    v   = 0;
+            while (*num >= '0' && *num <= '9') {
+                v = v * 10 + (uint64_t)(*num - '0');
+                num++;
+            }
+            uint64_t mul = 1;
+            if (*num == 'k' || *num == 'K')      mul = 1024ull;
+            else if (*num == 'm' || *num == 'M') mul = 1024ull * 1024;
+            else if (*num == 'g' || *num == 'G') mul = 1024ull * 1024 * 1024;
+            if (size_bytes)
+                *size_bytes = v * mul;
+        }
+        /* mode=/uid=/gid=/nr_inodes= are accepted but advisory (no-op). */
+        if (!comma)
+            break;
+        p = comma + 1;
+    }
+}
+
+void tmpfs_statfs(tmpfs_t *fs, uint64_t *blocks, uint64_t *bfree)
+{
+    struct tmpfs_inst *i = (struct tmpfs_inst *)fs;
+    uint64_t total = i->size_limit ? i->size_limit : TMPFS_ARENA;
+    if (total > TMPFS_ARENA)
+        total = TMPFS_ARENA; /* shared arena hard ceiling */
+    *blocks = total / 1024;
+    *bfree  = (total > i->used ? total - i->used : 0) / 1024;
 }
 
 /* ---- read / write (file nodes) --------------------------------------- */
@@ -418,11 +512,21 @@ int tmpfs_write(struct vfs_node *n, uint64_t off, const void *buf, uint32_t len)
         if (end > node->datacap) {
             uint32_t newcap = (uint32_t)end;
             newcap          = (newcap + 4095u) & ~(uint32_t)4095u;
-            uint8_t *nd     = arena_alloc(newcap);
+            /* Per-instance soft cap from mount data size=; arena is the
+             * shared hard ceiling.  Count the delta this node adds. */
+            uint64_t delta = (uint64_t)newcap - node->used;
+            struct tmpfs_inst *owner = node->owner;
+            if (owner && owner->size_limit &&
+                owner->used + delta > owner->size_limit)
+                return -E_NOSPC;
+            uint8_t *nd = arena_alloc(newcap);
             if (!nd)
                 return -E_NOSPC;
             if (node->data && node->size)
                 memcpy(nd, node->data, (uint32_t)node->size);
+            if (owner)
+                owner->used += delta;
+            node->used    = newcap;
             node->data    = nd;
             node->datacap = newcap;
         }
@@ -589,6 +693,7 @@ int tmpfs_mkdir(tmpfs_t *fs, const char *rel, uint32_t mode)
     strncpy(n->name, leaf, VFS_NAME_MAX - 1);
     n->name[VFS_NAME_MAX - 1] = 0;
     n->parent                 = parent;
+    n->owner                  = parent->owner;
     n->next                   = parent->children;
     parent->children          = n;
     return 0;
@@ -613,6 +718,7 @@ int tmpfs_create_file(tmpfs_t *fs, const char *rel, uint32_t mode)
     strncpy(n->name, leaf, VFS_NAME_MAX - 1);
     n->name[VFS_NAME_MAX - 1] = 0;
     n->parent                 = parent;
+    n->owner                  = parent->owner;
     n->next                   = parent->children;
     parent->children          = n;
     return 0;
@@ -640,6 +746,7 @@ int tmpfs_create_socket(tmpfs_t *fs, const char *rel, uint32_t mode)
     strncpy(n->name, leaf, VFS_NAME_MAX - 1);
     n->name[VFS_NAME_MAX - 1] = 0;
     n->parent                 = parent;
+    n->owner                  = parent->owner;
     n->next                   = parent->children;
     parent->children          = n;
     return 0;
@@ -703,9 +810,10 @@ int tmpfs_symlink(tmpfs_t *fs, const char *target, const char *rel)
     struct tmpfs_node *n = node_alloc();
     if (!n)
         return -E_NOSPC;
-    n->kind = VFS_SYMLINK;
-    n->mode = 0777;
-    n->ino  = fs->next_ino++;
+    n->kind  = VFS_SYMLINK;
+    n->mode  = 0777;
+    n->ino   = fs->next_ino++;
+    n->owner = parent->owner;
     strncpy(n->name, leaf, VFS_NAME_MAX - 1);
     n->name[VFS_NAME_MAX - 1] = 0;
     size_t tl                 = strlen(target);
@@ -878,4 +986,47 @@ int tmpfs_rename(tmpfs_t *fs, const char *srel, const char *drel)
     src->next                   = dp->children;
     dp->children                = src;
     return 0;
+}
+
+void vfs_tree_selftest(void)
+{
+    tmpfs_t *fs = tmpfs_create();
+    if (!fs) { dbg_puts("TREE: self-test SKIP (no instance)\r\n"); return; }
+    if (tmpfs_mkdir(fs, "/dir", 0755) || tmpfs_create_file(fs, "/dir/file", 0644))
+        goto fail;
+
+    vfs_node_t root, dir, file, parent, child;
+    if (tmpfs_resolve(fs, "/", &root) || tmpfs_resolve(fs, "/dir", &dir) ||
+        tmpfs_resolve(fs, "/dir/file", &file))
+        goto fail;
+
+    /* The new pointer fields must alias the persistent tree. */
+    if (!root.children || !dir.parent || !file.parent)
+        goto fail;
+    if (file.parent != dir.priv || dir.parent != root.priv)
+        goto fail;
+
+    if (vfs_node_parent(&file, &parent) || strcmp(parent.name, "dir"))
+        goto fail;
+    if (vfs_node_child(&dir, "file", &child) || child.kind != VFS_FILE)
+        goto fail;
+
+    /* ext2/ext4 root image: the same links must come from the persistent
+     * inode pool, not just from tmpfs.  Skip quietly before the root is up. */
+    {
+        vfs_node_t eroot, echild, eparent;
+        if (vfs_resolve_node("/", &eroot, 1) == 0 && vfs_node_is_ext2(&eroot)) {
+            if (!eroot.children)
+                goto fail;
+            if (vfs_node_child(&eroot, "bin", &echild) || echild.kind != VFS_DIR)
+                goto fail;
+            if (vfs_node_parent(&echild, &eparent) || !eparent.children)
+                goto fail;
+        }
+    }
+
+    dbg_puts("TREE: self-test PASS (tmpfs + ext2 parent/children)\r\n");
+    return;
+fail:
+    dbg_puts("TREE: self-test FAIL\r\n");
 }

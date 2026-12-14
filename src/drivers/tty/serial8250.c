@@ -11,6 +11,7 @@
  */
 #include <stdint.h>
 #include <gnos/serial8250.h>
+#include <gnos/tty.h> /* tty_inject: feed RX bytes through the line discipline */
 
 #define COM1 0x3F8
 
@@ -67,4 +68,19 @@ void serial8250_puts(const char *s)
         return;
     for (; *s; s++)
         serial8250_putc(*s);
+}
+
+/* Polled receive path.  The driver keeps IER at 0 (no interrupts), so the
+ * periodic timer calls this.  Each byte goes through tty_inject(), i.e. the
+ * same line discipline as a PS/2 keystroke -- erase, CR/NL and cooked-mode
+ * buffering all work, which is what makes a shell on console=ttyS0 usable. */
+void serial8250_poll(void)
+{
+    if (!g_present)
+        return;
+    /* LSR bit 0 (DR): a byte is waiting in the receive buffer / FIFO. */
+    while (inb(COM1 + 5) & 0x01) {
+        char c = (char)inb(COM1 + 0);
+        tty_inject(&c, 1);
+    }
 }

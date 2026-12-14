@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
- * limine_requests.c — Limine boot-protocol requests for GnOSKr.elf. (GPLv2)
+ * limine_requests.c — Limine boot-protocol requests for GNOSKr.elf. (GPLv2)
  *
  * Limine scans the kernel image for the request markers, fills in the
  * responses before calling our entry point, and (via the entry-point

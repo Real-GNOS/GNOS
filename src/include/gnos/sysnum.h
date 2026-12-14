@@ -341,6 +341,21 @@ typedef struct {
 #define FUTEX_WAKE      1
 #define FUTEX_LOCK_PI   6
 #define FUTEX_UNLOCK_PI 7
+/* Bitset variants.  This kernel wakes every waiter on a word unconditionally,
+ * so both reduce safely to their plain counterparts (an over-wake is a legal
+ * spurious wakeup); refusing them with ENOSYS instead leaves callers such as
+ * xfdesktop spinning in a retry loop on the error. */
+#define FUTEX_WAIT_BITSET 9
+#define FUTEX_WAKE_BITSET  10
+/* Remaining Linux futex ops.  GNOS serves them with safe approximations
+ * (cooperative kernel => an over-wake is a legal spurious wakeup); see
+ * sys_futex for how each reduces. */
+#define FUTEX_CMP_REQUEUE     4
+#define FUTEX_WAKE_OP         5
+#define FUTEX_TRYLOCK_PI     8
+#define FUTEX_WAIT_REQUEUE_PI 11
+#define FUTEX_CMP_REQUEUE_PI  12
+#define FUTEX_LOCK_PI2        13
 /* PI futex value conventions (uapi/futex.h). */
 #define FUTEX_TID_MASK    0x3FFFFFFFu
 #define FUTEX_WAITERS_BIT 0x40000000u
@@ -856,6 +871,35 @@ typedef struct {
 #define AT_EMPTY_PATH       0x1000
 #define AT_FDCWD            (-100)
 
+/* mount(2) MS_* flag bits (Linux UAPI). */
+#define MS_RDONLY     0x1
+#define MS_NOSUID     0x2
+#define MS_NODEV      0x4
+#define MS_NOEXEC     0x8
+#define MS_SYNCHRONOUS 0x10
+#define MS_REMOUNT    0x20
+#define MS_MANDLOCK   0x40
+#define MS_DIRSYNC    0x80
+#define MS_NOATIME    0x400
+#define MS_NODIRATIME 0x800
+#define MS_BIND       0x1000
+#define MS_REC        0x4000
+#define MS_SILENT     0x8000
+
+/* open_tree(2) flags. */
+#define OPEN_TREE_CLONE    0x1
+#define OPEN_TREE_CLOEXEC  O_CLOEXEC
+
+/* move_mount(2) flags (Linux UAPI).  GNOS honours F_EMPTY_PATH/T_EMPTY_PATH
+ * (the descriptor/path source forms); the symlink/automount bits are accepted
+ * but meaningless on this kernel and are ignored. */
+#define MOVE_MOUNT_F_SYMLINKS   0x00000001
+#define MOVE_MOUNT_F_AUTOMOUNT  0x00000002
+#define MOVE_MOUNT_F_EMPTY_PATH 0x00000004
+#define MOVE_MOUNT_T_SYMLINKS   0x00000008
+#define MOVE_MOUNT_T_AUTOMOUNT  0x00000010
+#define MOVE_MOUNT_T_EMPTY_PATH 0x00000020
+
 /* renameat2(316) flags.  Only NOREPLACE is implemented -- see the syscall. */
 #define RENAME_NOREPLACE (1u << 0)
 #define RENAME_EXCHANGE  (1u << 1)
@@ -1115,6 +1159,10 @@ struct sock_filter {
 #define SYS_pidfd_open 434
 
 #define SYS_close_range 436
+
+/* open_tree(428)/move_mount(429): mount API (Linux 5.2+). */
+#define SYS_open_tree  428
+#define SYS_move_mount 429
 
 #define SYS_openat2 437
 

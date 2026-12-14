@@ -40,4 +40,14 @@ uint64_t timer_boot_epoch(void);
  * counting IRQ 0.  Drivers use it where a device specifies a settling time. */
 void timer_delay_ms(unsigned ms);
 
+/*
+ * High-resolution monotonic nanoseconds from the TSC.  timer_ticks() alone
+ * has 10 ms granularity, which makes every kernel log timestamp end in
+ * ".000000".  timer_tsc_calibrate() samples the TSC against PIT channel 2
+ * once (works before timer_init); until it is called, timer_tsc_ns() falls
+ * back to the coarse tick counter.
+ */
+void timer_tsc_calibrate(void);
+uint64_t timer_tsc_ns(void);
+
 #endif

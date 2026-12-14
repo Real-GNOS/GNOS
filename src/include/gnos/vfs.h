@@ -179,16 +179,32 @@ typedef struct {
     int64_t (*seek)(struct vfs_node *n, int64_t off, int whence);
 } vfs_ops_t;
 
+/* Opaque persistent dentries: tmpfs nodes (fs/tmpfs.c) and ext2/ext4 inode
+ * objects (fs/ext2/ext2.c).  vfs_node_t carries borrowed aliases to whichever
+ * persistent tree backs the node; device/anon nodes leave them NULL. */
+struct tmpfs_node;
+
 typedef struct vfs_node {
     char             name[VFS_NAME_MAX];
     int              kind;
     uint64_t         size;
     const vfs_ops_t *ops;
     void            *priv;
+    /* Tree links into the persistent dentry pool (tmpfs_node* for tmpfs,
+     * ext2_node_t* for ext2/ext4).  Borrowed, not owning: lifetime is managed
+     * by the backing filesystem; these are copied by value with the rest of
+     * vfs_node_t, so the pointed-to objects must outlive every copy. */
+    void            *parent;
+    void            *children;
+    void            *sibling;
     uint32_t         rdev; /* Linux new_encode_dev() value; 0 = none */
     uint16_t         mode; /* permission bits incl. owner/group/other; 0 = none recorded */
-    uint16_t         uid;  /* owning user  */
-    uint16_t         gid;  /* owning group */
+    /* uid_t/gid_t are 32-bit on x86-64 Linux; keep the full range here so
+     * chown(2) values above 65535 and stat(2)'s st_uid/st_gid agree.  The
+     * ext2 on-disk inode stores 16 bits plus a high half -- GNOS reads the
+     * low half and zero-extends (see ext2.c). */
+    uint32_t         uid;  /* owning user  */
+    uint32_t         gid;  /* owning group */
     ext2_dirent_t    e2;   /* valid when the node lives on the ext2 mount */
 } vfs_node_t;
 
@@ -220,7 +236,7 @@ int vfs_register_dev(const char *name, const vfs_ops_t *ops, void *priv);
 int vfs_register_devnum(const char *name, const vfs_ops_t *ops, void *priv, uint32_t maj,
                         uint32_t min);
 /* Record a /dev node's ownership and mode (from the chrdev registry). */
-int vfs_dev_set_perm(const char *name, uint16_t mode, uint16_t uid, uint16_t gid);
+int vfs_dev_set_perm(const char *name, uint16_t mode, uint32_t uid, uint32_t gid);
 
 /* mknod(133): publish a /dev node for `dev` (Linux new_encode_dev encoding).
  * A node is only useful if a driver owns that device number, so the ops/priv
@@ -282,16 +298,52 @@ int vfs_fstat(int h, lstat_t *st);
  * backing `path` (or the root fs when path is NULL). */
 int vfs_statfs(const char *path, void *out);
 
+/* Tree navigation.  For tmpfs- and ext2/ext4-backed nodes these use the
+ * persistent parent/children links; device/anon nodes have no tree and
+ * return -E_NOENT.  vfs_node_parent fills the parent node; vfs_node_child
+ * finds a child by name. */
+int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out);
+int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out);
+/* True when the node's ops identify a root-image or disk ext2/ext4 volume. */
+int vfs_node_is_ext2(const vfs_node_t *node);
+/* ext2 tree helpers (implemented in vfs.c, using the ext2 inode object pool). */
+int ext2_tree_attach(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t parent_ino,
+                     vfs_node_t *out);
+int ext2_tree_parent(const vfs_node_t *node, vfs_node_t *out);
+int ext2_tree_child(const vfs_node_t *node, const char *name, vfs_node_t *out);
+/* Boot-time self-test of the persistent tree links (no-op if unavailable). */
+void vfs_tree_selftest(void);
+
+/* open_tree(2): return a VFS handle (to be bound with anon_bind) referring to
+ * the mount/subtree at `abs`.  flags: OPEN_TREE_CLONE / OPEN_TREE_CLOEXEC.
+ * The returned handle's .release drops the mount ref. */
+int vfs_open_tree_handle(const char *abs, uint32_t flags);
+
+/* move_mount(2) support.  Ids are stable across mount-table compaction.
+ * vfs_mount_id_for_path finds the mount covering `abs`; vfs_mountfd_id reads
+ * the id from an open mount-fd handle (0 if `h` is not a mount-fd);
+ * vfs_move_mount relocates mount `id` to `to`, refreshing the path cache. */
+uint64_t vfs_mount_id_for_path(const char *abs);
+uint64_t vfs_mountfd_id(int h);
+int vfs_move_mount(uint64_t id, const char *to);
+
 /* Mount a fresh tmpfs instance at `path` (absolute, normalised).  Returns 0 or
  * a negative errno.  This is the VFS side of mount(2); only tmpfs is
  * supported, so any other fstype fails with -E_NODEV at the syscall layer. */
 int vfs_mount_tmpfs(const char *path);
+/* tmpfs mount with mount(2) data= options (size=N, mode/uid/gid, ...). */
+int vfs_mount_tmpfs_data(const char *path, const char *data);
 int vfs_mount_devtmpfs(const char *path);
 
 /* Mount the (single, shared) cgroup v2 hierarchy at `path`, as mount(2)
  * does for fstype "cgroup"/"cgroup2".  Returns 0 or a negative errno.
  * Several mounts of the same hierarchy are allowed at different paths. */
 int vfs_mount_cgroupfs(const char *path);
+
+/* Bind-mount the already-resolvable absolute path `src` at `tgt`: after this,
+ * resolving `tgt` (or anything below it) resolves `src` (+ the same suffix).
+ * Returns 0 or a negative errno.  This is the VFS side of mount(2) MS_BIND. */
+int vfs_mount_bind(const char *tgt, const char *src);
 
 /* Mount an ext2/ext4 volume from a block device (/dev node name, e.g.
  * "nvme0n1p1") at `path`.  Returns 0 or a negative errno. */
@@ -311,6 +363,18 @@ const char *vfs_mount_path(int i);
  * can report what each entry actually is instead of calling everything tmpfs.
  * Returns NULL for an index outside the table. */
 const char *vfs_mount_fstype(int i);
+
+/* For an MT_BIND mount, the source path being aliased; NULL for other mount
+ * types or out-of-range indices.  Used by /proc/mounts. */
+const char *vfs_mount_source(int i);
+
+/* MS_REMOUNT support: query and change the MS_RDONLY flag for the mount
+ * covering `abs` (longest prefix).  vfs_path_is_ro returns non-zero when the
+ * path lies on a read-only mount; vfs_mount_remount updates the mount's flags
+ * from `flags` (a set of MS_*), or the root mount for "/".  Both return 0 or
+ * a negative errno. */
+int vfs_path_is_ro(const char *abs);
+int vfs_mount_remount(const char *abs, uint32_t flags);
 
 /* The absolute path a descriptor names (for fchdir / relative openat).
  * Returns NULL if the handle is not open.  The pointer is into the open-file

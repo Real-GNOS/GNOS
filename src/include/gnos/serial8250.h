@@ -17,4 +17,9 @@ void serial8250_early_init(void);
 void serial8250_putc(char c);
 void serial8250_puts(const char *s);
 
+/* Poll the receive FIFO and feed each byte through the line discipline of
+ * the current terminal.  Called from the periodic timer, so a serial
+ * console is bidirectional without an IRQ handler. */
+void serial8250_poll(void);
+
 #endif

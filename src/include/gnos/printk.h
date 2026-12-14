@@ -102,6 +102,8 @@ struct console {
 
 void register_console(struct console *con);
 void unregister_console(struct console *con);
+/* The framebuffer console is registered separately, once fbcon_init() ran. */
+void printk_register_fbcon_console(void);
 void console_unlock(void); /* [klogd]: drain pending records */
 int  printk_pending(void);
 
@@ -125,6 +127,7 @@ void console_flush_on_panic(void); /* panic: synchronous final drain */
 uint64_t printk_first_seq(void);
 uint64_t printk_next_seq(void);
 int      printk_read_flat(uint64_t seq, char *out, unsigned cap);
+int      printk_read_ts(uint64_t seq, char *out, unsigned cap); /* human [ts] prefix */
 int      printk_read_kmsg(uint64_t seq, char *out, unsigned cap);
 int64_t  printk_syslog(uint64_t op, uint64_t buf, uint64_t len);
 

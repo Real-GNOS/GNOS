@@ -143,6 +143,13 @@ static spinlock_t g_proc_lock;
  * Tasks are enqueued on the caller's CPU and stolen by an idle core when
  * its own queue runs dry.  All queue operations run under g_proc_lock. */
 typedef struct {
+    /* Stage 1 of the scheduler-lock split: each queue carries its own lock.
+     * It is taken *inside* g_proc_lock for now, so every existing caller is
+     * unchanged and the lock order is always g_proc_lock -> rq.lock.  Once
+     * cgroup and the process table have their own locks (stage 2), schedule()
+     * can drop the global lock and let different cores mutate different
+     * queues concurrently. */
+    spinlock_t lock;    /* protects this queue's treap and clocks      */
     proc_t  *root;      /* treap of runnable tasks                     */
     uint64_t vtime;     /* this queue's virtual clock, VIRT units      */
     uint64_t min_vtime; /* placement floor: monotonic                  */
@@ -169,12 +176,6 @@ static kthread_work_t *g_kthread_work_tail;
  */
 #define VIRT_SHIFT 10
 #define VIRT_UNIT  (1ULL << VIRT_SHIFT)
-
-/* The global virtual clock, in VIRT_UNITs.  Advances by the time a process
- * actually runs; an idle CPU advances nothing.  It anchors brand-new tasks
- * when the queue is empty; otherwise they join at the queue's minimum
- * vruntime so a lagging heavyweight cgroup cannot starve fresh tasks. */
-static uint64_t g_vtime;
 
 /* Effective scheduling weight: the cgroup weight, or the PI-boosted floor
  * when futex waiters demand more (see the FUTEX_LOCK_PI path). */
@@ -859,6 +860,21 @@ static char *const g_init_env[] = {
 };
 #define INIT_ENVC ((int)(sizeof(g_init_env) / sizeof(g_init_env[0])) - 1)
 
+/* Kernel-consumed options must not leak into init's argv: a shell used as
+ * `init=/bin/bash` would try to open `console=ttyS0` as a script file.  Only
+ * genuine init arguments (e.g. `single`, or a program's own flags) go through. */
+static int init_arg_is_kernel_opt(const char *tok)
+{
+    static const char *const prefixes[] = {
+        "init=", "console=", "root=", "desktop=", "rootfstype=",
+        "mem=", "quiet", "splash", "ro", "rw",
+    };
+    for (unsigned i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); i++)
+        if (!strncmp(tok, prefixes[i], strlen(prefixes[i])))
+            return 1;
+    return 0;
+}
+
 int proc_spawn_init(const char *path)
 {
     /* Splice the boot command line into init's argv[1..], Linux style.
@@ -892,7 +908,8 @@ int proc_spawn_init(const char *path)
                 p++;
             if (!*p)
                 break;
-            argv[argc++] = p;
+            if (!init_arg_is_kernel_opt(p))
+                argv[argc++] = p;
             while (*p && *p != ' ' && *p != '\t')
                 p++;
             if (*p)
@@ -2098,12 +2115,15 @@ static int proc_futex_waitv_matches(int slot, addrspace_t *as, uint64_t addr, in
     return 0;
 }
 
-int proc_wake_futex(addrspace_t *as, uint64_t addr)
+int proc_wake_futex_n(addrspace_t *as, uint64_t addr, int nr_wake)
 {
     /* Wake waiters by the same rule they slept under: a word on a shared
      * page (POSIX named semaphore) matches on physical address, so a wake
      * in one address space finds waiters parked in others that map the
-     * same frame. */
+     * same frame.  nr_wake < 0 wakes every match (the historical over-wake);
+     * >= 0 stops after that many, exactly like Linux futex_wake's
+     * "if (++ret >= nr_wake) break" -- over-waking a WAKE(word,1) is what
+     * multiplies futex churn by the waiter count on a busy desktop. */
     int      shared = as ? vmm_page_shared(as, addr) : 0;
     uint64_t key    = shared ? vmm_resolve(as, addr) : 0;
     int      n      = 0;
@@ -2123,9 +2143,16 @@ int proc_wake_futex(addrspace_t *as, uint64_t addr)
         if (match) {
             sched_wake(q);
             n++;
+            if (nr_wake >= 0 && n >= nr_wake)
+                break;
         }
     }
     return n;
+}
+
+int proc_wake_futex(addrspace_t *as, uint64_t addr)
+{
+    return proc_wake_futex_n(as, addr, -1);
 }
 
 int proc_waitpid(int pid, int *status, int options)
@@ -2578,6 +2605,7 @@ static void tr_pick(proc_t *root, rq_t *q, proc_t **elig, proc_t **fb, int64_t *
 
 static void rq_enqueue(rq_t *q, proc_t *p)
 {
+    spin_lock(&q->lock);
     /* Refresh the granted slice from the cgroup's effective cpu.latency on
      * every (re)enqueue, so a cpu.latency write takes effect at the very
      * next scheduling point.  g_proc_lock is held here and also protects the
@@ -2597,16 +2625,19 @@ static void rq_enqueue(rq_t *q, proc_t *p)
     proc_t *lm = tr_leftmost(q->root);
     if (lm && (int64_t)(lm->vruntime - q->min_vtime) > 0)
         q->min_vtime = lm->vruntime;
+    spin_unlock(&q->lock);
 }
 
 static void rq_dequeue(rq_t *q, proc_t *p)
 {
+    spin_lock(&q->lock);
     q->root = tr_delete(q->root, p);
     if (q->count)
         q->count--;
     proc_t *lm = tr_leftmost(q->root);
     if (lm && (int64_t)(lm->vruntime - q->min_vtime) > 0)
         q->min_vtime = lm->vruntime;
+    spin_unlock(&q->lock);
 }
 
 /* Pick the next task from one queue and take it off.  The task's vlag is
@@ -2614,12 +2645,15 @@ static void rq_dequeue(rq_t *q, proc_t *p)
  * path can re-base it onto another queue's clock if a steal moved it. */
 static proc_t *rq_pick_best(rq_t *q)
 {
+    spin_lock(&q->lock);
     proc_t *elig = NULL, *fb = NULL;
     int64_t fb_vlag = 0;
     tr_pick(q->root, q, &elig, &fb, &fb_vlag);
     proc_t *pick = elig ? elig : fb;
-    if (!pick)
+    if (!pick) {
+        spin_unlock(&q->lock);
         return NULL;
+    }
     pick->vlag = (int64_t)q->vtime - (int64_t)pick->vruntime;
     q->root    = tr_delete(q->root, pick);
     if (q->count)
@@ -2627,6 +2661,7 @@ static proc_t *rq_pick_best(rq_t *q)
     proc_t *lm = tr_leftmost(q->root);
     if (lm && (int64_t)(lm->vruntime - q->min_vtime) > 0)
         q->min_vtime = lm->vruntime;
+    spin_unlock(&q->lock);
     return pick;
 }
 
@@ -3072,6 +3107,15 @@ void sched_tick(void)
     spin_unlock_irq(&g_proc_lock);
 
     if (preempt) {
+        /* A timer interrupt does NOT take the BKL itself: it runs inside the
+         * preempted ring-3 task's kernel execution, whose bkl_held records
+         * whether that task still owns it.  schedule() only drops the BKL on
+         * paths that actually park a context -- on a self-repick (next == prev)
+         * or when nothing else is runnable it returns without releasing it.
+         * Re-taking unconditionally would then deadlock on our own lock, so
+         * release explicitly here (as sched_yield/sched_block already do) and
+         * let bkl_return_from_switch() re-acquire it on resume. */
+        bkl_leave_for_switch(cur);
         schedule();
         bkl_return_from_switch();
     }
