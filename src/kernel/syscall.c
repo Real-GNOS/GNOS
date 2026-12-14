@@ -46,6 +46,7 @@
 #include <gnos/inotify.h>
 #include <gnos/pty.h>
 #include <gnos/klog.h>
+#include <gnos/printk.h>
 #include <gnos/epoll.h>
 #include <gnos/input.h>
 #include <gnos/unix.h>
@@ -465,27 +466,47 @@ static int64_t sys_fallocate(uint64_t fd, uint64_t mode, uint64_t off, uint64_t 
     return 0;
 }
 
-/* syslog(103): the dmesg door.  GNOS keeps the whole kernel log in the
- * klog ring, so this is a thin reshuffle of klog_syscall ops. */
+/* syslog(103) / klogctl: Linux's SYSLOG_ACTION_* contract.  The legacy
+ * klog(443) op numbers are different, so translate here and never pass a
+ * syslog(2) type straight to klog_syscall(). */
 static int64_t sys_syslog(uint64_t type, uint64_t bufp, uint64_t len)
 {
     switch (type) {
-    case 0:
-    case 1: /* open/close: no state to change */
+    case 0: /* SYSLOG_ACTION_CLOSE */
+    case 1: /* SYSLOG_ACTION_OPEN */
+    case 6: /* SYSLOG_ACTION_CONSOLE_OFF */
+    case 7: /* SYSLOG_ACTION_CONSOLE_ON */
         return 0;
-    case 2: /* read + drain */
-    case 3: /* read without draining */
+    case 2: /* READ: read and drain */
+    case 3: /* READ_ALL: read without draining */
+    case 4: /* READ_CLEAR: read all, then move the clear cursor */
         if (!user_ptr_ok(bufp, len))
             return -E_FAULT;
-        return klog_syscall(type == 2 ? 0 : 2, bufp, len);
-    case 4: /* clear the unread tail */
-        return klog_syscall(3, 0, 0);
-    case 5: /* clear the whole ring */
-        return klog_syscall(6, 0, 0);
-    case 8: /* set console log level: accepted */
+        {
+            int64_t ret = klog_syscall(type == 2 ? 0 : 2, bufp, len);
+            if (type == 4)
+                printk_clear();
+            return ret;
+        }
+    case 5: /* CLEAR: bookkeeping only, leave the ring intact */
+        printk_clear();
         return 0;
-    default: /* 6/7 console control: no-op */
-        return 0;
+    case 8: /* CONSOLE_LEVEL: new level is in len, 1..8 */
+        {
+            int level = (int)len;
+            if (level < minimum_console_loglevel)
+                level = minimum_console_loglevel;
+            if (level > 8)
+                level = 8;
+            console_loglevel = level;
+            return 0;
+        }
+    case 9: /* SIZE_UNREAD */
+        return (int64_t)printk_log_unread_len();
+    case 10: /* SIZE_BUFFER */
+        return (int64_t)printk_log_buffer_size();
+    default:
+        return -E_INVAL;
     }
 }
 

@@ -126,6 +126,9 @@ void console_flush_on_panic(void); /* panic: synchronous final drain */
 /* ---- record readers (syslog(2), /dev/kmsg) ------------------------------ */
 uint64_t printk_first_seq(void);
 uint64_t printk_next_seq(void);
+void     printk_clear(void);           /* SYSLOG_ACTION_CLEAR: log cursor only */
+uint64_t printk_log_unread_len(void);  /* SYSLOG_ACTION_SIZE_UNREAD */
+uint64_t printk_log_buffer_size(void); /* SYSLOG_ACTION_SIZE_BUFFER */
 int      printk_read_flat(uint64_t seq, char *out, unsigned cap);
 int      printk_read_ts(uint64_t seq, char *out, unsigned cap); /* human [ts] prefix */
 int      printk_read_kmsg(uint64_t seq, char *out, unsigned cap);

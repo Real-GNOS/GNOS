@@ -95,6 +95,7 @@ static uint32_t log_bytes;
 static uint64_t log_first_seq;
 static uint64_t log_next_seq;
 static uint64_t syslog_seq;
+static uint64_t clear_seq;
 static uint64_t g_dropped;
 
 static spinlock_t logbuf_lock;
@@ -936,6 +937,52 @@ int printk_read_kmsg(uint64_t seq, char *out, unsigned cap)
     return n;
 }
 
+/* SYSLOG_ACTION_CLEAR only moves the read-all cursor: it does not wipe the
+ * ring and must not disturb SYSLOG_ACTION_READ (which drains via syslog_seq)
+ * or SYSLOG_ACTION_SIZE_UNREAD. */
+void printk_clear(void)
+{
+    unsigned long f;
+    spin_lock_irqsave(&logbuf_lock, &f);
+    clear_seq = log_next_seq;
+    spin_unlock_irqrestore(&logbuf_lock, f);
+}
+
+uint64_t printk_log_buffer_size(void)
+{
+    return g_log_buf_len;
+}
+
+uint64_t printk_log_unread_len(void)
+{
+    struct printk_log h;
+    unsigned long     f;
+    uint64_t          seq, s, n = 0;
+    uint32_t          idx;
+
+    spin_lock_irqsave(&logbuf_lock, &f);
+    seq = syslog_seq < log_first_seq ? log_first_seq : syslog_seq;
+    idx = log_first_idx;
+    s   = log_first_seq;
+    while (s < seq) {
+        ring_copy_out(idx, &h, sizeof(h));
+        if (h.len == 0 || h.len > g_log_buf_len)
+            break;
+        idx = (idx + h.len) & g_log_mask;
+        s++;
+    }
+    while (s < log_next_seq) {
+        ring_copy_out(idx, &h, sizeof(h));
+        if (h.len == 0 || h.len > g_log_buf_len)
+            break;
+        n += h.text_len ? h.text_len - 1 : 0;
+        idx = (idx + h.len) & g_log_mask;
+        s++;
+    }
+    spin_unlock_irqrestore(&logbuf_lock, f);
+    return n;
+}
+
 static int64_t syslog_read(uint64_t buf, uint64_t len, int drain, uint64_t start, int with_ts)
 {
     char          tmp[LOG_LINE_MAX];
@@ -978,6 +1025,7 @@ static int64_t syslog_clear_all(void)
     log_bytes                    = 0;
     log_first_seq = log_next_seq = 0;
     syslog_seq                   = 0;
+    clear_seq                    = 0;
     g_dropped                    = 0;
     g_cont.open                  = 0;
     g_cont.len                   = 0;
@@ -1017,7 +1065,7 @@ int64_t printk_syslog(uint64_t op, uint64_t buf, uint64_t len)
     case 0:
         return syslog_read(buf, len, 1, syslog_seq, 0); /* op 0: raw line */
     case 2:
-        return syslog_read(buf, len, 0, log_first_seq, 1);  /* op 2: [ts] */
+        return syslog_read(buf, len, 0, clear_seq, 1); /* op 2: [ts], from clear cursor */
     case 3: {
         unsigned long f;
         spin_lock_irqsave(&logbuf_lock, &f);
