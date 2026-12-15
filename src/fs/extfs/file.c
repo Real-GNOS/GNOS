@@ -126,13 +126,8 @@ int ext2_truncate(ext2_fs_t *fs, ext2_dirent_t *ent)
         blk_put(fs, ip);
         return EXT2_EINVAL;
     }
-    /* extent inode 的 i_block[] 不是间接块数组；释放前必须拒绝，
-     * 否则 inode_free_blocks() 会按字节内容误释放块。 */
-    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
-        blk_put(fs, ip);
-        return EXT2_EROFS;
-    }
 
+    /* extent inode 由 inode_free_blocks() 走专门的 extent tree 遍历释放。 */
     inode_free_blocks(fs, ip);
     wr32(ip + I_SIZE, 0);
     ent->size = 0;
@@ -187,8 +182,10 @@ int ext2_setsize(ext2_fs_t *fs, ext2_dirent_t *ent, uint64_t len)
         blk_put(fs, ip);
         return EXT2_EINVAL;
     }
-    /* extent inode 的 i_block[] 不是间接块数组；释放前必须拒绝，
-     * 否则 inode_free_blocks() 会按字节内容误释放块。 */
+    /* ftruncate 到非零长度会直接改写数据块来清零尾部，而 extent 文件仍
+     * 只读（extent tree 的部分修改属后续阶段），所以这里拒绝。整文件
+     * 截断请用 truncate(2)：它走 ext2_truncate()，那里能正确释放整棵
+     * extent tree。 */
     if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
         blk_put(fs, ip);
         return EXT2_EROFS;

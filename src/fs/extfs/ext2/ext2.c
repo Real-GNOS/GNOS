@@ -764,14 +764,72 @@ static void free_tree(ext2_fs_t *fs, uint32_t blk, int level)
     bfree(fs, blk);
 }
 
+/*
+ * EXT4 extent-tree release.  An extent inode keeps its block map in a B-tree
+ * rooted at i_block[]: a 12-byte header (magic/entries/max/depth/generation)
+ * followed by either leaf extents (depth 0) or index entries (depth > 0).
+ * A leaf extent is {logical, length, start_hi, start_lo}; an index entry is
+ * {logical, leaf_lo, leaf_hi, unused} pointing to a child block.
+ *
+ * Freeing walks the whole tree: every data block named by a leaf goes back
+ * through bfree() (which updates bitmap and SB/GD counters), and every index
+ * block is released after its subtree.  Unwritten extents still own their
+ * blocks, so the high len bit is masked off rather than treated as empty.
+ * The root lives inside the inode (borrowed by inode_ptr), so only child
+ * index blocks are passed to bfree(), never the root.
+ */
+static void ext4_free_node(ext2_fs_t *fs, const uint8_t *node, uint16_t depth)
+{
+    if (depth > 5)
+        return; /* corrupt depth: bail out rather than free garbage */
+
+    uint16_t entries = rd16(node + 2);
+    for (uint16_t i = 0; i < entries; i++) {
+        const uint8_t *e = node + 12 + i * 12;
+        if (depth == 0) {
+            uint32_t len  = rd16(e + 4) & (EXT4_EXT_MAX_LEN - 1);
+            uint64_t phys = rd32(e + 8) | ((uint64_t)rd16(e + 6) << 32);
+            if (!len || !phys)
+                continue;
+            for (uint32_t b = 0; b < len; b++) {
+                uint64_t blk = phys + b;
+                if (blk > 0xFFFFFFFFull)
+                    break;
+                bfree(fs, (uint32_t)blk);
+            }
+        } else {
+            uint64_t child = rd32(e + 4) | ((uint64_t)rd16(e + 8) << 32);
+            if (!child || child > 0xFFFFFFFFull)
+                continue;
+            uint8_t *p = blk_ptr(fs, (uint32_t)child);
+            if (!p)
+                continue;
+            if (rd16(p) == EXT4_EH_MAGIC)
+                ext4_free_node(fs, p, (uint16_t)(depth - 1));
+            blk_put(fs, p);
+            bfree(fs, (uint32_t)child); /* the index block itself */
+        }
+    }
+}
+
+/* Release an inode's entire extent tree, then clear its block map. */
+static void ext4_free_all(ext2_fs_t *fs, uint8_t *ip)
+{
+    if (rd16(ip + I_BLOCK) != EXT4_EH_MAGIC || rd16(ip + I_BLOCK + 2) == 0)
+        return;
+    ext4_free_node(fs, ip + I_BLOCK, rd16(ip + I_BLOCK + 6));
+    memset(ip + I_BLOCK, 0, EXT2_N_BLOCKS * 4);
+    wr32(ip + I_BLOCKS, 0);
+}
+
 void inode_free_blocks(ext2_fs_t *fs, uint8_t *ip)
 {
-    /* extent inode 的 i_block[] 是 extent tree 的根节点，而不是 15 个
-     * 间接块指针。按间接块解释会把 extent header 的字节当成块号，
-     * 释放掉并不属于这个 inode 的块。调用方应在释放前拒绝 extent
-     * inode（返回 EROFS），这里再挡一层作为最后防线。 */
-    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL))
+    /* extent inode 的 i_block[] 是 extent tree 的根节点，不是 15 个间接块
+     * 指针，必须走专门的树遍历释放，否则会误释放 header 字节指向的块。 */
+    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
+        ext4_free_all(fs, ip);
         return;
+    }
 
     for (int i = 0; i < EXT2_NDIR_BLOCKS; i++)
         free_tree(fs, rd32(ip + I_BLOCK + i * 4), 0);
@@ -1841,12 +1899,6 @@ int ext2_unlink(ext2_fs_t *fs, const char *path)
         return EXT2_ENOENT;
 
     int isdir = (rd16(ip + I_MODE) & EXT2_S_IFMT) == EXT2_S_IFDIR;
-    /* extent inode 的 i_block[] 是 extent tree，不能按间接块释放；
-     * 在 extent 写/释放支持完成之前拒绝 unlink，避免误释放别人的块。 */
-    if (!isdir && fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
-        blk_put(fs, ip);
-        return EXT2_EROFS;
-    }
     if (isdir && !dir_is_empty(fs, ino)) {
         blk_put(fs, ip);
         return EXT2_ENOTEMPTY;
