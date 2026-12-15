@@ -155,7 +155,7 @@ metadata_csum 计算、`journal replay`；对应 Uinxed 的 `extents.c` / `super
 ## 3. 风险与约束
 
 - **BKL 天花板**：大内核锁仍串行化 syscall 派发；新增事务/WAL 并发逻辑必须先明确锁域，不要在 BKL 外假设细粒度锁已存在。
-- **本机无法全量构建**：当前 Termux 环境只有 aarch64 编译器且缺 `gcc-13`；语法检查用 `clang --target=x86_64-unknown-linux-gnu -fsyntax-only`，全量 `make` 需在 x86 开发环境执行。
+- **本机工具链（已实测 2026-12-16）**：Termux/aarch64 无 `gcc-13`，但 clang 21 + lld 可交叉编译并链接完整 x86-64 内核，本机有 `qemu-system-x86_64`；用 `make CC='clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -Wno-unknown-warning-option' ... build/GNOSKr.elf` 即可。缺 `mke2fs`/`e2fsck`，ISO/initrd 与 ext 镜像的 e2fsck 验证仍需 x86 环境。
 - **dbg.log 不可靠**：早期日志有空洞/交错，`make test` 的 PASS/FAIL 不可只靠 marker，需交叉核对具体 trace 或 GUI 启动。
 - **数字口径漂移**：每完成一阶段，同步更新 `docs/GNOS-FACTS.md` 与本文 §1 表格，避免旧数字回流。
 

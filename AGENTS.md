@@ -29,10 +29,13 @@ coreutils、OpenRC）直接跑在内核上。内核为 `-static-pie` ELF，由 L
    - 新增 `.c` 必须把对应 `.o` 加进 `KOBJS`，否则不会链接；
    - 移动源文件后必须删除 `build/` 下对应的陈旧 `.d` **和 `.o`**（`make clean` 不删 `.d`），
      否则 make 会因旧 `.d` 里写死的路径报 “No rule to make target”。
-3. **本机环境限制**：当前 Termux 是 aarch64，只有 aarch64 的 gcc/clang，且没有 `gcc-13`，
-   **无法在本机全量构建或运行 QEMU**。语法/类型检查用：
-   `clang --target=x86_64-unknown-linux-gnu -fsyntax-only <从 make -n 提取的编译参数> <file>`；
-   全量 `make` / `make test` 必须在 x86 开发环境执行，并在汇报中说明本机限制。
+3. **本机工具链（已实测 2026-12-16）**：Termux 是 aarch64，没有 `gcc-13`，但 **clang 21 +
+   lld 可以交叉编译并链接出完整 x86-64 内核**，本机也装有 `qemu-system-x86_64`。
+   Makefile 默认 `CC=gcc-13`，用命令行覆盖即可全量构建内核 ELF：
+   `make CC='clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -Wno-unknown-warning-option' -j$(nproc) build/GNOSKr.elf`
+   （产出 `build/GNOSKr.elf`，应为 x86-64 PIE、`nm -u` 零未定义符号）。
+   缺 `mke2fs`/`e2fsck`，所以 `make`（ISO/initrd）和 ext 镜像相关的 e2fsck 验证仍需 x86 环境；
+   但**内核编译/链接与 QEMU 冒烟可以在本机做**，不要再说"本机无法构建/运行 QEMU"。
 4. **测试判读**：`make test` / `make headless` 的 `dbg.log` 存在早期空洞与行交错
    （见 `.atomcode/memory.md`），**不可只靠日志 marker 判断 PASS/FAIL**；需交叉核对具体 syscall
    trace 计数或 GUI 启动。
@@ -62,10 +65,11 @@ coreutils、OpenRC）直接跑在内核上。内核为 `-static-pie` ELF，由 L
 ## 常用命令
 
 ```bash
-make check-hdrs                      # 头文件 basename 唯一性
-make -j$(nproc) build/GNOSKr.elf     # 仅内核（需 x86 环境 + gcc-13）
-make                                 # 完整 ISO（build/gnos.iso）
-make test / make headless            # QEMU 冒烟
+make check-hdrs                                                          # 头文件 basename 唯一性
+# 本机（Termux/aarch64）用 clang 覆盖 CC 构建内核 ELF：
+make CC='clang --target=x86_64-unknown-linux-gnu -fuse-ld=lld -Wno-unknown-warning-option' -j$(nproc) build/GNOSKr.elf
+make                                 # 完整 ISO（build/gnos.iso，需 mke2fs，本机缺）
+make test / make headless            # QEMU 冒烟（需 ISO/initrd）
 grep -c '^#define SYS_' src/include/gnos/sysnum.h
 grep -rn '<term>' src/               # 定位事实，不靠记忆
 ```
