@@ -99,7 +99,7 @@ static int fs_errno(int e)
     case EXT2_EISDIR:
         return -E_ISDIR;
     case EXT2_EROFS:
-        return -E_ACCES; /* closest errno: read-only fs */
+        return -E_ROFS;
     default:
         return -E_INVAL;
     }

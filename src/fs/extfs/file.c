@@ -126,6 +126,12 @@ int ext2_truncate(ext2_fs_t *fs, ext2_dirent_t *ent)
         blk_put(fs, ip);
         return EXT2_EINVAL;
     }
+    /* extent inode 的 i_block[] 不是间接块数组；释放前必须拒绝，
+     * 否则 inode_free_blocks() 会按字节内容误释放块。 */
+    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
+        blk_put(fs, ip);
+        return EXT2_EROFS;
+    }
 
     inode_free_blocks(fs, ip);
     wr32(ip + I_SIZE, 0);
@@ -180,6 +186,12 @@ int ext2_setsize(ext2_fs_t *fs, ext2_dirent_t *ent, uint64_t len)
     if ((rd16(ip + I_MODE) & EXT2_S_IFMT) == EXT2_S_IFDIR) {
         blk_put(fs, ip);
         return EXT2_EINVAL;
+    }
+    /* extent inode 的 i_block[] 不是间接块数组；释放前必须拒绝，
+     * 否则 inode_free_blocks() 会按字节内容误释放块。 */
+    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
+        blk_put(fs, ip);
+        return EXT2_EROFS;
     }
 
     uint32_t nlen = (uint32_t)len;

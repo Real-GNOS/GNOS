@@ -103,6 +103,11 @@
 #define EXT4_FEATURE_INCOMPAT_MMP     0x0100
 #define EXT4_FEATURE_INCOMPAT_FLEX_BG 0x0200
 #define EXT4_FEATURE_INCOMPAT_INLINE  0x8000
+
+/* RO_COMPAT bit we do not implement: a volume carrying it must never be
+ * written, because every metadata block would need a CRC we never maintain. */
+#define EXT4_FEATURE_RO_COMPAT_METADATA_CSUM 0x0400
+
 #define EXT4_EXTENTS_FL               0x00080000 /* i_flags */
 
 /* i_size_high sits at byte 108 -- the directory-ACL slot on rev-0 ext2,

@@ -766,6 +766,13 @@ static void free_tree(ext2_fs_t *fs, uint32_t blk, int level)
 
 void inode_free_blocks(ext2_fs_t *fs, uint8_t *ip)
 {
+    /* extent inode 的 i_block[] 是 extent tree 的根节点，而不是 15 个
+     * 间接块指针。按间接块解释会把 extent header 的字节当成块号，
+     * 释放掉并不属于这个 inode 的块。调用方应在释放前拒绝 extent
+     * inode（返回 EROFS），这里再挡一层作为最后防线。 */
+    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL))
+        return;
+
     for (int i = 0; i < EXT2_NDIR_BLOCKS; i++)
         free_tree(fs, rd32(ip + I_BLOCK + i * 4), 0);
 
@@ -862,6 +869,15 @@ static int parse_sb(ext2_fs_t *fs, uint8_t *sb, uint64_t byte_cap)
     fs->has_filetype = (incompat & EXT2_FEATURE_INCOMPAT_FILETYPE) ? 1 : 0;
     fs->has_extents  = (incompat & EXT4_FEATURE_INCOMPAT_EXTENTS) ? 1 : 0;
     fs->has_64bit    = (incompat & EXT4_FEATURE_INCOMPAT_64BIT) ? 1 : 0;
+
+    /*
+     * metadata_csum 要求为 superblock、组描述符、inode 和目录块维护 CRC；
+     * 我们既不计算也不校验。按 ext4 规则这类卷只能只读挂载，但当前 VFS
+     * 没有只读卷标志，所以直接拒绝挂载，避免写入后留下 e2fsck 报错的
+     * 镜像。等 checksum 实现落地后再放开。
+     */
+    if (rd32(sb + SB_FEATURE_ROCOMPAT) & EXT4_FEATURE_RO_COMPAT_METADATA_CSUM)
+        return 0;
 
     /*
      * Group descriptor size: 32 bytes on ext2/3, and on a 64BIT volume
@@ -1825,6 +1841,12 @@ int ext2_unlink(ext2_fs_t *fs, const char *path)
         return EXT2_ENOENT;
 
     int isdir = (rd16(ip + I_MODE) & EXT2_S_IFMT) == EXT2_S_IFDIR;
+    /* extent inode 的 i_block[] 是 extent tree，不能按间接块释放；
+     * 在 extent 写/释放支持完成之前拒绝 unlink，避免误释放别人的块。 */
+    if (!isdir && fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
+        blk_put(fs, ip);
+        return EXT2_EROFS;
+    }
     if (isdir && !dir_is_empty(fs, ino)) {
         blk_put(fs, ip);
         return EXT2_ENOTEMPTY;
