@@ -1109,6 +1109,13 @@ int vfs_path_is_ro(const char *abs)
     return (mount_flags_for_path(abs) & MS_RDONLY) != 0;
 }
 
+int vfs_path_is_nosuid(const char *abs)
+{
+    if (!abs || abs[0] != '/')
+        return 0;
+    return (mount_flags_for_path(abs) & MS_NOSUID) != 0;
+}
+
 /* Apply new flags to the mount covering `abs` (longest prefix), or to the
  * synthetic root mount when abs == "/".  MS_REMOUNT only toggles the flag
  * bits it is given; the caller has already merged them with the old flags. */

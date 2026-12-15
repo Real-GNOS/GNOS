@@ -1850,10 +1850,15 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
      * the owner of the binary becomes the effective, and saved, id.  A setuid
      * program that then drops privilege can still get it back via the saved
      * id, which is the whole point of having one.
+     *
+     * A nosuid mount suppresses both bits: the image runs with the caller's
+     * ids.  pathbuf is still the ELF's own path here (no interpreter chase
+     * happened), so it names the mount that actually holds the binary.
      */
     if (!interp_used) {
-        int suid = (f_mode & 04000) != 0;
-        int sgid = (f_mode & 02000) != 0;
+        int nosuid = vfs_path_is_nosuid(pathbuf);
+        int suid   = !nosuid && (f_mode & S_ISUID) != 0;
+        int sgid   = !nosuid && (f_mode & S_ISGID) != 0;
         if (suid) {
             p->euid = f_uid;
             p->suid = f_uid;

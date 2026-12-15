@@ -279,7 +279,7 @@ int ext2_chown(ext2_fs_t *fs, ext2_dirent_t *ent, uint32_t uid, uint32_t gid)
 
     uint16_t m = rd16(ip + I_MODE);
     if ((m & EXT2_S_IFMT) != EXT2_S_IFDIR && (m & 0111)) {
-        m &= (uint16_t)~06000;
+        m &= (uint16_t)~(S_ISUID | S_ISGID);
         wr16(ip + I_MODE, m);
         ent->mode = m;
     }

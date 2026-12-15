@@ -62,6 +62,13 @@
  * 7 is the block device above, 8 is the anonymous node. */
 #define VFS_NETLINK 9
 
+/* POSIX file-mode bits (st_mode / i_mode), Linux encoding.  These live in
+ * the low 12 bits that ext2 keeps in i_mode; exec() consults S_ISUID/S_ISGID
+ * to decide whether to raise the effective ids of the new image. */
+#define S_ISUID 04000 /* set user id on execution */
+#define S_ISGID 02000 /* set group id on execution */
+#define S_ISVTX 01000 /* sticky bit */
+
 /* errno values the syscall layer hands back to user space */
 #define E_PERM  1
 #define E_NOENT 2
@@ -369,12 +376,13 @@ const char *vfs_mount_fstype(int i);
  * types or out-of-range indices.  Used by /proc/mounts. */
 const char *vfs_mount_source(int i);
 
-/* MS_REMOUNT support: query and change the MS_RDONLY flag for the mount
- * covering `abs` (longest prefix).  vfs_path_is_ro returns non-zero when the
- * path lies on a read-only mount; vfs_mount_remount updates the mount's flags
- * from `flags` (a set of MS_*), or the root mount for "/".  Both return 0 or
- * a negative errno. */
+/* Mount-flag queries for the mount covering `abs` (longest prefix, with the
+ * synthetic root mount as fallback).  vfs_path_is_ro reports MS_RDONLY and
+ * vfs_path_is_nosuid reports MS_NOSUID; both return non-zero when the flag is
+ * set.  vfs_mount_remount replaces the mount's flags from `flags` (a set of
+ * MS_*), or the root mount for "/" -- the caller merges old bits itself. */
 int vfs_path_is_ro(const char *abs);
+int vfs_path_is_nosuid(const char *abs);
 int vfs_mount_remount(const char *abs, uint32_t flags);
 
 /* The absolute path a descriptor names (for fchdir / relative openat).
