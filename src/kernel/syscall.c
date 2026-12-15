@@ -4480,9 +4480,15 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
     case FUTEX_WAIT_REQUEUE_PI:
     case FUTEX_WAIT_BITSET:
     case FUTEX_WAIT: {
-        /* Absolute timeout (timespec), or NULL = wait forever.  Converted
-         * to a boot-relative tick count up front, so both sleep paths
-         * share one deadline. */
+        /* NULL timeout = wait forever.  Otherwise convert the timespec to a
+         * tick count up front so both sleep paths share one deadline.
+         *
+         * futex(2) is explicit: FUTEX_WAIT takes a RELATIVE timeout, while
+         * FUTEX_WAIT_BITSET and FUTEX_WAIT_REQUEUE_PI take an ABSOLUTE one
+         * (CLOCK_MONOTONIC, or CLOCK_REALTIME with FUTEX_CLOCK_REALTIME).
+         * Treating a relative {0, 10ms} as an absolute time-since-boot made
+         * it negative and clamped to zero -- every timed FUTEX_WAIT expired
+         * instantly. */
         int64_t ticks = -1;
         if (utimeout) {
             if (!user_ptr_ok(utimeout, 16))
@@ -4492,12 +4498,19 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
                 int64_t tv_nsec;
             } ts;
             memcpy(&ts, (const void *)(uintptr_t)utimeout, sizeof(ts));
-            int64_t base;
-            if (op & FUTEX_CLOCK_REALTIME)
-                base = (int64_t)(timer_ticks() / SCHED_HZ + timer_boot_epoch());
-            else
-                base = (int64_t)(timer_ticks() / SCHED_HZ);
-            ticks = ((int64_t)ts.tv_sec - base) * SCHED_HZ + (int64_t)ts.tv_nsec / 10000000;
+            if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000LL)
+                return -E_INVAL;
+            int opn = (int)(op & 0x7F);
+            if (opn == FUTEX_WAIT) {
+                ticks = (int64_t)ts.tv_sec * SCHED_HZ + ts.tv_nsec / 10000000;
+            } else {
+                int64_t base;
+                if (op & FUTEX_CLOCK_REALTIME)
+                    base = (int64_t)(timer_ticks() / SCHED_HZ + timer_boot_epoch());
+                else
+                    base = (int64_t)(timer_ticks() / SCHED_HZ);
+                ticks = ((int64_t)ts.tv_sec - base) * SCHED_HZ + ts.tv_nsec / 10000000;
+            }
             if (ticks < 0)
                 ticks = 0;
         }
