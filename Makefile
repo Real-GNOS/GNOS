@@ -171,7 +171,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/input_core.o $(BUILD)/evdev.o $(BUILD)/evdev_queue.o \
         $(BUILD)/ps2.o $(BUILD)/keyboard.o $(BUILD)/mouse.o \
         $(BUILD)/xhci.o $(BUILD)/usb_hid.o $(BUILD)/usb_msc.o \
-        $(BUILD)/keys.o \
+        $(BUILD)/bpf.o $(BUILD)/keys.o \
         $(BUILD)/anonfd.o $(BUILD)/epoll.o $(BUILD)/inotify.o $(BUILD)/timerfd.o $(BUILD)/signalfd.o \
         $(BUILD)/mutex.o \
         $(BUILD)/pty.o $(BUILD)/serial8250.o $(BUILD)/calsa.o $(BUILD)/klog.o $(BUILD)/cpuid.o $(BUILD)/pagecache.o \

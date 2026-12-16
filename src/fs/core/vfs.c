@@ -24,6 +24,7 @@
 #include <stdint.h>
 
 #include <gnos/vfs.h>
+#include <gnos/bpf.h>
 #include <gnos/kernfs.h>
 #include <gnos/heap.h>
 #include <gnos/smp.h>
@@ -2261,6 +2262,15 @@ int vfs_file_open(const char *path, int flags)
         else
             ext2_truncate(&g_fs, &node.e2);
         node.size = 0;
+    }
+
+    /* cgroup device filter: a cgroup with a BPF_PROG_TYPE_CGROUP_DEVICE
+     * program attached votes on every device node its tasks open.  No
+     * program anywhere (the normal case) costs one branch. */
+    if (node.kind == VFS_CHARDEV || node.kind == VFS_BLOCKDEV) {
+        int br = bpf_device_guard(&node, path, flags);
+        if (br < 0)
+            return br;
     }
 
     /* The fd is about to hold a reference on this node.  For a tmpfs file

@@ -325,7 +325,14 @@ int64_t __x64_sys_mknodat(regs_t *r)
 
 /* ---- honest stubs ------------------------------------------------------ */
 
-/* pivot_root needs a mount tree to swap; GNOS has one root volume. */
+/* pivot_root stays -ENOSYS, and the reason is not this stub: the VFS holds
+ * exactly one ext2 instance (static ext2_t g_fs in fs/core/vfs.c) and the
+ * mount table has no per-volume backend, so there is no second real
+ * filesystem to make the new root.  Pivoting onto a tmpfs would return 0
+ * and hand the caller an empty root -- the failure systemd cannot recover
+ * from.  The prerequisite is multi-volume support (per-mount ext2_t plus
+ * path routing into it), not a syscall body; see the report shipped with
+ * this change. */
 int64_t __x64_sys_pivot_root(regs_t *r)
 {
     if (!r->rdi || !r->rsi)
@@ -462,12 +469,7 @@ int64_t __x64_sys_clone3(regs_t *r)
     return -E_NOSYS; /* systemd falls back to fork + cgroup.procs */
 }
 
-/* bpf: validate the command range; a cgroup BPF subsystem is separate work.
- * Faking success here would make a unit believe a device filter was installed
- * when it was not, so failure is the honest answer. */
-int64_t __x64_sys_bpf(regs_t *r)
-{
-    if (r->rdi > 24)
-        return -E_INVAL;
-    return -E_NOSYS;
-}
+/* bpf(2) itself now lives in kernel/bpf.c: the cgroup device filter is
+ * implemented (PROG_LOAD / PROG_ATTACH / PROG_DETACH / PROG_QUERY /
+ * OBJ_GET_INFO_BY_FD for BPF_PROG_TYPE_CGROUP_DEVICE); maps, helpers and
+ * every other program type still report -ENOSYS from there. */

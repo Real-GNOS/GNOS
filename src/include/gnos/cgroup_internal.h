@@ -51,6 +51,13 @@ typedef struct cgroup {
      * pid-based singly linked list through proc_t.cg_park_next. */
     int park_head;
 
+    /* bpf device filter: prog_id + 1 of the BPF_PROG_TYPE_CGROUP_DEVICE
+     * program attached here, 0 = none.  Encoded as id+1 so a zeroed static
+     * table means "nothing attached" without an init pass.  The cgroup pool
+     * never reuses a slot within a boot, which is what lets the device-open
+     * path walk the parent chain without the scheduler lock. */
+    int bpf_dev_prog;
+
     int live;
 } cgroup_t;
 

@@ -164,6 +164,7 @@ static int run_init_process(void)
 #include <drm/drm_svga.h>
 #include <gnos/procfs.h>
 #include <gnos/keys.h>
+#include <gnos/bpf.h>
 #include <gnos/xhci.h>
 #include <gnos/usb.h>
 #include <gnos/netlink.h>
@@ -713,7 +714,11 @@ void kernel_main(void)
      * retention service seals every payload under a per-boot master key
      * derived with SHA-256 and tags it with CRC-32. */
     keyring_init();
+    /* bpf(2): the cgroup device filter.  No program is attached yet; this
+     * only establishes the (static, zeroed) bookkeeping. */
+    bpf_init();
     key_selftest();
+    bpf_selftest();
     slab_init();
     pagecache_init();
     pagecache_selftest();
