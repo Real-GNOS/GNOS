@@ -1301,6 +1301,9 @@ static void inherit_creds(proc_t *child, const proc_t *parent)
     child->ctty = parent->ctty;
     strncpy(child->chroot, parent->chroot, GNUOS_PATH_MAX - 1);
     child->chroot[GNUOS_PATH_MAX - 1] = 0;
+    /* The session keyring is credential state, so it follows the same rule
+     * as the chroot: inherited by fork and clone, kept across exec. */
+    child->session_kr = parent->session_kr;
     child->nsproxy = nsproxy_get(parent->nsproxy ? parent->nsproxy : &init_nsproxy);
 }
 
@@ -1389,6 +1392,7 @@ int proc_fork(regs_t *r)
      * that is what lets a shell `cd` once and have every command it forks
      * start there. */
     strncpy(child->cwd, parent->cwd, GNUOS_PATH_MAX - 1);
+    child->session_kr = parent->session_kr;
     child->umask = parent->umask;
     inherit_creds(child, parent);
     strncpy(child->name, parent->name, sizeof(child->name) - 1);
@@ -1516,6 +1520,7 @@ int proc_clone(regs_t *r)
     child->clear_child_tid =
         (flags & CLONE_CHILD_CLEARTID) ? (uintptr_t)child_tid : parent->clear_child_tid;
     strncpy(child->cwd, parent->cwd, GNUOS_PATH_MAX - 1);
+    child->session_kr = parent->session_kr;
     child->umask = parent->umask;
     inherit_creds(child, parent);
     strncpy(child->name, parent->name, sizeof(child->name) - 1);

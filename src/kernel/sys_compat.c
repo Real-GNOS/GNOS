@@ -370,24 +370,6 @@ int64_t __x64_sys_get_mempolicy(regs_t *r)
     return -E_NOSYS;
 }
 
-int64_t __x64_sys_add_key(regs_t *r)
-{
-    (void)r;
-    return -E_NOSYS; /* no key retention service */
-}
-
-int64_t __x64_sys_request_key(regs_t *r)
-{
-    (void)r;
-    return -E_NOSYS;
-}
-
-int64_t __x64_sys_keyctl(regs_t *r)
-{
-    (void)r;
-    return -E_NOSYS;
-}
-
 int64_t __x64_sys_execveat(regs_t *r)
 {
     (void)r;

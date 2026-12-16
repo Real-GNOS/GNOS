@@ -336,6 +336,12 @@ typedef struct proc {
     uint32_t sched_weight; /* hierarchical effective weight, CG_NICE0 base */
     int      cg_park_next; /* pid link on the throttled cgroup's park list */
 
+    /* Session keyring serial (keyctl(KEYCTL_JOIN_SESSION_KEYRING)): the
+     * Linux credential scope that survives exec but not setsid().  0 = none.
+     * Inherited across fork, so a service manager's keyring reaches the
+     * units it spawns. */
+    int32_t session_kr;
+
     /* ---- seccomp-BPF ----------------------------------------------------
      * When secc_mode == SECCOMP_MODE_FILTER the process runs every syscall
      * through a classic-BPF program.  `seccomp_filter` points to a private

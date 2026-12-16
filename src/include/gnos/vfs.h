@@ -105,6 +105,12 @@
 #define E_NOSYS       38
 #define E_NOTEMPTY    39
 #define E_LOOP        40
+/* Key retention (add_key/request_key/keyctl).  A missing key must be
+ * -ENOKEY and not -ENOENT: callers branch on the difference, and a revoked
+ * key is a third state again -- Linux's own numbers, not invented ones. */
+#define E_NOKEY       126
+#define E_KEYEXPIRED  127
+#define E_KEYREVOKED  128
 /* System V IPC errnos (Linux numbers): msgrcv returns ENOMSG when no
  * matching message is waiting, and every blocked IPC call wakes up with
  * EIDRM when its object is removed under it. */
