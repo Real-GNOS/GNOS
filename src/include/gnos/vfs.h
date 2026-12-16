@@ -380,9 +380,9 @@ int vfs_umount(const char *path);
  * keep it alive; two mounts of one buffer do not share a block cache. */
 int         vfs_mount_image(const char *path, uint8_t *img, uint32_t size);
 
-/* pivot_root(2) namespace swing: `new_root' must be a mounted ext2 volume and
- * `put_old' a directory inside it.  On success "/" resolves through the new
- * volume and the old tree is reachable at put_old. */
+/* pivot_root(2) namespace swing: `new_root' must be a mounted volume (ext2 or
+ * tmpfs) and `put_old' a directory inside it.  On success "/" resolves through
+ * the new volume and the old tree is reachable at put_old. */
 int         vfs_pivot_root(const char *new_root, const char *put_old);
 
 /* Boot-time proof that volumes route independently and that pivot_root both

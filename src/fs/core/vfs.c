@@ -74,6 +74,12 @@ static ext2_fs_t  g_boot_fs;
 static ext2_fs_t *g_root_fs = &g_boot_fs;
 static int        g_root_ok;
 
+/* Root mounted as tmpfs instead of ext2.  Set only by pivot_root(2) when the
+ * new root is a tmpfs mount: the ext2 boot volume then lives on as an ordinary
+ * mount under put_old, and "/" resolves through this instance.  g_root_fs
+ * keeps naming the boot volume, because swap is pinned to it. */
+static tmpfs_t *g_root_tfs;
+
 /* Root-image filesystem for the swap backing file (mm/swap.c).  NULL when
  * the image is not mounted. */
 void *vfs_root_image(void)
@@ -600,7 +606,7 @@ static uint32_t g_root_flags   = 0;
 
 int vfs_path_is_root_volume(const char *abs)
 {
-    if (!g_root_ok || !abs || abs[0] != '/')
+    if (!g_root_ok || g_root_tfs || !abs || abs[0] != '/')
         return 0;
 
     size_t best = 0;
@@ -698,6 +704,28 @@ int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt)
     return -1;
 }
 
+/* Longest mount prefix of any type that covers `abs', or 0 if none does.
+ *
+ * A tmpfs *root* cannot be a table entry ("/" matches everything and would
+ * shadow every other mount), so it is a fallback in vfs_route_tmpfs() -- and
+ * that fallback has to know whether something else already claims the path,
+ * or /old/bin under a pivoted tmpfs root would be looked up in RAM and 404.
+ * The mount table is at most eight entries, so this costs nothing. */
+static size_t mount_prefix_len(const char *abs)
+{
+    size_t best = 0;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m  = g_mounts[i].mnt;
+        size_t      ml = strlen(m);
+        if (ml < 2)
+            continue; /* "/" is never an entry */
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            ml > best)
+            best = ml;
+    }
+    return best;
+}
+
 static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
 {
     tmpfs_t *best    = NULL;
@@ -722,6 +750,15 @@ static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
                 rel[GNUOS_PATH_MAX - 1] = 0;
             }
         }
+    }
+
+    /* A tmpfs root has no mount entry to match (its prefix would be "/",
+     * which the loop above cannot express); it is the last resort instead.
+     * Every path that no other mount claims belongs to it. */
+    if (!best && g_root_tfs && !mount_prefix_len(abs)) {
+        strncpy(rel, abs, GNUOS_PATH_MAX - 1);
+        rel[GNUOS_PATH_MAX - 1] = 0;
+        return g_root_tfs;
     }
     return best;
 }
@@ -1050,8 +1087,8 @@ static int vfs_route_ext2(const char *abs, ext2_fs_t **vol, char *rel)
         return 1;
     }
 
-    if (!g_root_ok)
-        return 0;
+    if (!g_root_ok || g_root_tfs)
+        return 0; /* a tmpfs root means nothing below "/" is ext2 */
     *vol = g_root_fs;
     strncpy(rel, abs, GNUOS_PATH_MAX - 1);
     rel[GNUOS_PATH_MAX - 1] = 0;
@@ -1105,10 +1142,14 @@ int vfs_mount_image(const char *path, uint8_t *img, uint32_t size)
  * other mounts) is re-rooted under put_old, and the old volume itself becomes
  * a mount at put_old.  From then on "/" resolves through new_root's instance.
  *
- * Deliberately refused: a new_root that is not a mount point (Linux answers
- * EINVAL, and there is no volume to swing to), and any non-ext2 mount (a
- * tmpfs root would resolve "/" through the tmpfs router, which is keyed by
- * mount path and has no "/" entry to hang it on).
+ * Two kinds of volume can be the new root.  ext2 (the case switch_root hits
+ * on a real disk) and tmpfs -- the RAM-root case, which the tmpfs router
+ * serves through g_root_tfs because a "/"-prefixed mount entry is not
+ * expressible in a longest-prefix table.
+ *
+ * Deliberately refused: a new_root that is not a mount point at all (Linux
+ * answers EINVAL, and there is no volume to swing to), and any other type
+ * (FAT/ISO/tmpfs-as-non-root), because none of them can serve "/".
  */
 int vfs_pivot_root(const char *new_root, const char *put_old)
 {
@@ -1130,13 +1171,24 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
             ni = i;
     if (ni < 0)
         return -E_INVAL; /* not a mount point: nothing to swing to */
-    if (g_mounts[ni].type != MT_EXT2 || !g_mounts[ni].e2)
-        return -E_INVAL;
 
-    ext2_fs_t *new_vol = g_mounts[ni].e2;
-    ext2_dirent_t de;
-    if (!ext2_lookup_ex(new_vol, put_rel, &de, 1, NULL) || !ext2_is_dir(&de))
-        return -E_NOTDIR; /* put_old has to be a real directory */
+    /* Whatever lands at "/" is remembered exactly as the routers need it: an
+     * ext2 instance is a pointer, a tmpfs is the root slot. */
+    ext2_fs_t *new_vol  = NULL;
+    tmpfs_t   *new_tfs  = NULL;
+    if (g_mounts[ni].type == MT_EXT2 && g_mounts[ni].e2) {
+        new_vol = g_mounts[ni].e2;
+        ext2_dirent_t de;
+        if (!ext2_lookup_ex(new_vol, put_rel, &de, 1, NULL) || !ext2_is_dir(&de))
+            return -E_NOTDIR; /* put_old has to be a real directory */
+    } else if (g_mounts[ni].type == MT_TMPFS && g_mounts[ni].fs) {
+        vfs_node_t pn;
+        new_tfs = g_mounts[ni].fs;
+        if (tmpfs_resolve(new_tfs, put_rel, &pn) < 0 || !(pn.kind == VFS_DIR))
+            return -E_NOTDIR;
+    } else {
+        return -E_INVAL;
+    }
 
     /* The rebase table is eight mount entries of two 4 KiB path buffers each
      * -- 68 KiB, which would blow the 32 KiB kernel stack.  Take it from the
@@ -1174,13 +1226,19 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         n++;
     }
 
-    /* The old root becomes a mount at put_old -- not owned, because it is
-     * the boot storage this file holds statically. */
+    /* The old root becomes a mount at put_old.  Not owned when it is the boot
+     * storage this file holds statically -- umount must never free that. */
     memset(&rebased[n], 0, sizeof(rebased[n]));
     strncpy(rebased[n].mnt, put_rel, GNUOS_PATH_MAX - 1);
-    rebased[n].type     = MT_EXT2;
-    rebased[n].e2       = g_root_fs;
-    rebased[n].e2_owned = (g_root_fs != &g_boot_fs);
+    if (g_root_tfs) {
+        /* old root was a tmpfs (a second pivot): keep it as a normal mount */
+        rebased[n].type = MT_TMPFS;
+        rebased[n].fs   = g_root_tfs;
+    } else {
+        rebased[n].type     = MT_EXT2;
+        rebased[n].e2       = g_root_fs;
+        rebased[n].e2_owned = (g_root_fs != &g_boot_fs);
+    }
     /* mount_init_meta() writes through g_mounts, and this entry only exists
      * in the temporary array yet, so stamp it here. */
     rebased[n].id        = g_next_mount_id++;
@@ -1191,12 +1249,16 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     memcpy(g_mounts, rebased, sizeof(g_mounts[0]) * (size_t)n);
     kfree(rebased);
     g_mount_count = n;
-    g_root_fs     = new_vol;
-    g_root_ok     = 1;
+    g_root_tfs    = new_tfs; /* NULL when the new root is ext2 */
+    if (new_vol) {
+        g_root_fs = new_vol;
+        g_root_ok = 1;
+    }
 
     /* Every cached path now names a different object or nothing at all. */
     dcache_flush();
-    ext2_tree_invalidate(g_root_fs);
+    if (new_vol)
+        ext2_tree_invalidate(new_vol);
     return 0;
 }
 
@@ -2167,6 +2229,28 @@ int vfs_statfs(const char *path, void *out)
         }
     }
 
+    /* tmpfs first, root instance included: after a pivot onto tmpfs, statfs("/")
+     * has to describe the RAM filesystem, not the ext2 volume that used to be
+     * there. */
+    {
+        char     rel[GNUOS_PATH_MAX];
+        tmpfs_t *tfs = path ? vfs_route_tmpfs(path, rel) : g_root_tfs;
+        if (tfs) {
+            uint64_t tb = 0, tbf = 0; /* blocks, blocks-free (1 KiB units) */
+            tmpfs_statfs(tfs, &tb, &tbf);
+            st->f_type    = TMPFS_MAGIC;
+            st->f_bsize   = 4096;
+            st->f_frsize  = 4096;
+            st->f_blocks  = tb;
+            st->f_bfree   = tbf;
+            st->f_bavail  = tbf;
+            st->f_files   = 0;
+            st->f_ffree   = 0;
+            st->f_namelen = VFS_NAME_MAX - 1;
+            return 0;
+        }
+    }
+
     ext2_fs_t *vol = NULL;
     {
         char rel[GNUOS_PATH_MAX];
@@ -2745,8 +2829,52 @@ int vfs_selftest(void)
     if (resolve("/tmp/bin", &n, 1) >= 0)
         ok = 0; /* would mean the mount survived */
 
+    /* 7. the same swing, but onto a tmpfs -- the RAM-root case.  The proof is
+     *    a write that must land in RAM and must *not* appear on the ext2 boot
+     *    volume, plus the old tree staying reachable under put_old. */
+    if (vfs_mount_tmpfs("/mnt") < 0) {
+        ok = 0;
+    } else {
+        tmpfs_t *tfs = g_mounts[g_mount_count - 1].fs;
+        if (vfs_mkdir("/mnt/old") < 0)
+            ok = 0;
+
+        memcpy(saved, g_mounts, sizeof(saved[0]) * (size_t)g_mount_count);
+        saved_count  = g_mount_count;
+        saved_root   = g_root_fs;
+        tmpfs_t *saved_tfs = g_root_tfs;
+
+        if (vfs_pivot_root("/mnt", "/mnt/old") < 0) {
+            ok = 0;
+        } else {
+            int fd = vfs_file_open("/fresh", O_CREAT | O_WRONLY);
+            if (fd < 0) {
+                ok = 0;
+            } else {
+                vfs_file_unref(fd);
+                ext2_dirent_t de;
+                if (resolve("/fresh", &n, 1) < 0)
+                    ok = 0;
+                if (ext2_lookup_ex(&g_boot_fs, "/fresh", &de, 1, NULL))
+                    ok = 0; /* it leaked onto the disk volume: not a real root */
+            }
+            if (g_root_tfs != tfs)
+                ok = 0;
+            if (resolve("/old/bin", &n, 1) < 0)
+                ok = 0; /* the old root is not reachable at put_old */
+            vfs_unlink("/fresh");
+        }
+
+        memcpy(g_mounts, saved, sizeof(saved[0]) * (size_t)saved_count);
+        g_mount_count = saved_count;
+        g_root_fs     = saved_root;
+        g_root_tfs    = saved_tfs;
+        dcache_flush();
+        vfs_umount("/mnt");
+    }
+
     dbg_puts("VFS: multi-volume self-test ");
-    dbg_puts(ok ? "PASS (route/write/pivot/refuse/umount)\r\n" : "FAIL\r\n");
+    dbg_puts(ok ? "PASS (route/write/pivot/refuse/umount/tmpfs-root)\r\n" : "FAIL\r\n");
     return ok ? 0 : -E_INVAL;
 }
 
