@@ -26,6 +26,7 @@
 #include <gnos/vfs.h>
 #include <gnos/bpf.h>
 #include <gnos/kernfs.h>
+#include <gnos/namespace.h>
 #include <gnos/heap.h>
 #include <gnos/smp.h>
 #include <gnos/dcache.h>
@@ -71,14 +72,169 @@ typedef struct {
  * put_old.  Swap keeps using the boot volume, because that is where the file
  * it opened at boot lives. */
 static ext2_fs_t  g_boot_fs;
-static ext2_fs_t *g_root_fs = &g_boot_fs;
-static int        g_root_ok;
 
-/* Root mounted as tmpfs instead of ext2.  Set only by pivot_root(2) when the
- * new root is a tmpfs mount: the ext2 boot volume then lives on as an ordinary
- * mount under put_old, and "/" resolves through this instance.  g_root_fs
- * keeps naming the boot volume, because swap is pinned to it. */
-static tmpfs_t *g_root_tfs;
+#define MAX_MOUNTS 8
+#define MT_TMPFS   1
+#define MT_CGROUP  2
+#define MT_EXT2    3 /* an ext2/ext4 volume from a block device */
+#define MT_FAT     4 /* a FAT12/16/32 volume from a block device */
+#define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
+#define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
+#define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
+
+/* A mount that exists but is attached nowhere: fsmount(2) hands one out and
+ * move_mount(2) later gives it a path.  Its name starts with a byte no path
+ * can, so every prefix router (tmpfs, ext2, fat, iso, cgroup, mount-id
+ * lookup) ignores it without needing a special case -- only pivot_root, which
+ * mangles paths wholesale, has to skip it explicitly. */
+#define MOUNT_DETACHED '\001'
+
+typedef struct {
+    char     mnt[GNUOS_PATH_MAX];
+    int      type;
+    tmpfs_t *fs;      /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
+    ext2_fs_t *e2;    /* MT_EXT2 payload: this mount's own instance, heap
+                       * allocated so any number of volumes can be mounted
+                       * at once.  NULL for every other type. */
+    int      e2_owned; /* 0 for the boot storage, which pivot_root hands to a
+                        * mount but which must never be freed by umount */
+    char     src[GNUOS_PATH_MAX]; /* MT_BIND: absolute source path */
+    uint64_t id;        /* unique, monotonic; survives array compaction */
+    uint64_t parent_id; /* parent mount id; 1 = the root mount */
+    uint32_t flags;     /* MS_* ; see sysnum.h */
+    char     data[256]; /* mount(2) data= string (tmpfs size=, ...) */
+    int      refs;      /* open_tree handles + links hold a ref */
+} gfs_mount_t;
+
+/* ---- mount namespaces -----------------------------------------------
+ *
+ * Everything above is per-namespace state: the mount table, which volume sits
+ * at "/" and whether "/" is tmpfs.  One vfs_mntns_t is one namespace's whole
+ * view of the tree, so unshare(CLONE_NEWNS) copies the struct and the two
+ * processes stop seeing each other's mounts -- which is the entire meaning of
+ * a mount namespace.
+ *
+ * 68 KiB per namespace (MAX_MOUNTS times two 4 KiB paths) is why they are
+ * heap allocated and refcounted rather than static: an embedder that never
+ * unshares pays nothing.
+ *
+ * The boot namespace is this struct, statically allocated; proc/sysfs/debugfs
+ * stay global singletons on purpose (see the registry) and bind mounts record
+ * a path rather than a pinned vnode, so neither travels with the copy.  Both
+ * are limits of this kernel, stated rather than hidden.
+ */
+typedef struct vfs_mntns {
+    int         refs;
+    int         count;   /* entries in use in mt[] */
+    int         root_ok; /* "/" is a mounted volume */
+    ext2_fs_t  *root_fs; /* volume at "/" (boot volume unless pivoted) */
+    tmpfs_t    *root_tfs;/* non-NULL when "/" is tmpfs */
+    gfs_mount_t mt[MAX_MOUNTS];
+} vfs_mntns_t;
+
+/* Parameterless namespace hints for the slices of this file that run before a
+ * process exists (early boot) or inside a namespace-agnostic helper. */
+static vfs_mntns_t  g_init_mntns = {.refs = 1};
+static vfs_mntns_t *g_ns_override; /* self-test / explicit switch */
+
+static vfs_mntns_t *mntns_cur(void)
+{
+    if (g_ns_override)
+        return g_ns_override;
+    proc_t *p = proc_current();
+    if (p && p->nsproxy && p->nsproxy->mnt_ns && p->nsproxy->mnt_ns->root_mount)
+        return (vfs_mntns_t *)p->nsproxy->mnt_ns->root_mount;
+    return &g_init_mntns;
+}
+
+/* The three names the rest of this file has always used, now routed through
+ * the current namespace instead of being file-static. */
+#define g_mounts      (mntns_cur()->mt)
+#define g_mount_count (mntns_cur()->count)
+#define g_root_ok     (mntns_cur()->root_ok)
+#define g_root_fs     (mntns_cur()->root_fs)
+#define g_root_tfs    (mntns_cur()->root_tfs)
+
+static int mount_is_detached(int i)
+{
+    return g_mounts[i].mnt[0] == MOUNT_DETACHED;
+}
+
+/* Name a freshly built entry.  An empty path means "detached": live but
+ * unreachable until move_mount(2) attaches it. */
+static void mount_set_name(int idx, const char *path)
+{
+    if (!path || !path[0]) {
+        g_mounts[idx].mnt[0] = MOUNT_DETACHED;
+        g_mounts[idx].mnt[1] = 0;
+        return;
+    }
+    strncpy(g_mounts[idx].mnt, path, GNUOS_PATH_MAX - 1);
+    g_mounts[idx].mnt[GNUOS_PATH_MAX - 1] = 0;
+}
+
+
+void *vfs_mntns_current(void)
+{
+    return mntns_cur();
+}
+
+/* Snapshot of everything a namespace is.  The mount *instances* (tmpfs trees,
+ * ext2 volumes) are shared, not copied -- copying them would duplicate the
+ * data, and Linux does not either; they carry their own refcounts. */
+void *vfs_mntns_clone(void *from)
+{
+    vfs_mntns_t *src = from ? (vfs_mntns_t *)from : mntns_cur();
+    vfs_mntns_t *ns  = kmalloc(sizeof(*ns));
+    if (!ns)
+        return NULL;
+    memcpy(ns, src, sizeof(*ns));
+    ns->refs = 1;
+    for (int i = 0; i < ns->count; i++)
+        if (ns->mt[i].type == MT_EXT2 && ns->mt[i].e2 && ns->mt[i].e2_owned)
+            ns->mt[i].e2->ns_refs++;
+    return ns;
+}
+
+void vfs_mntns_hold(void *ns)
+{
+    if (ns)
+        ((vfs_mntns_t *)ns)->refs++;
+}
+
+/* Release one reference; the last one drops the mount instances the table
+ * still holds, so a namespace that exits does not leak its volumes. */
+void vfs_mntns_put(void *ns)
+{
+    vfs_mntns_t *n = (vfs_mntns_t *)ns;
+    if (!n || n == &g_init_mntns)
+        return;
+    if (--n->refs > 0)
+        return;
+    for (int i = 0; i < n->count; i++) {
+        if (n->mt[i].type == MT_EXT2 && n->mt[i].e2 && n->mt[i].e2_owned) {
+            if (--n->mt[i].e2->ns_refs <= 0)
+                kfree(n->mt[i].e2);
+        }
+        /* tmpfs instances are not freed here for the same reason umount(2)
+         * does not free them: no destructor exists yet.  Known leak, shared
+         * with the umount path rather than silently different. */
+    }
+    kfree(n);
+}
+
+/* Enter a namespace for the calling context.  NULL returns to whatever the
+ * process' nsproxy names (the normal path); a non-NULL value is for the
+ * self-test and for kernel threads that deliberately work on another view. */
+void vfs_mntns_switch(void *ns)
+{
+    g_ns_override = (vfs_mntns_t *)ns;
+}
+
+/* Root mounted as tmpfs instead of ext2: pivot_root(2) sets it when the new
+ * root is a tmpfs mount, and "/" then resolves through that instance.  It is
+ * per-namespace, so one namespace can pivot without moving another's root. */
+
 
 /* Root-image filesystem for the swap backing file (mm/swap.c).  NULL when
  * the image is not mounted. */
@@ -569,59 +725,6 @@ void vfs_kernfs_init(void)
  * /proc overlay, exactly the way the VFS already special-cases /proc.
  * There is no generic filesystem registry beyond these two types.
  */
-#define MAX_MOUNTS 8
-#define MT_TMPFS   1
-#define MT_CGROUP  2
-#define MT_EXT2    3 /* an ext2/ext4 volume from a block device */
-#define MT_FAT     4 /* a FAT12/16/32 volume from a block device */
-#define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
-#define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
-#define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
-
-/* A mount that exists but is attached nowhere: fsmount(2) hands one out and
- * move_mount(2) later gives it a path.  Its name starts with a byte no path
- * can, so every prefix router (tmpfs, ext2, fat, iso, cgroup, mount-id
- * lookup) ignores it without needing a special case -- only pivot_root, which
- * mangles paths wholesale, has to skip it explicitly. */
-#define MOUNT_DETACHED '\001'
-
-typedef struct {
-    char     mnt[GNUOS_PATH_MAX];
-    int      type;
-    tmpfs_t *fs;      /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
-    ext2_fs_t *e2;    /* MT_EXT2 payload: this mount's own instance, heap
-                       * allocated so any number of volumes can be mounted
-                       * at once.  NULL for every other type. */
-    int      e2_owned; /* 0 for the boot storage, which pivot_root hands to a
-                        * mount but which must never be freed by umount */
-    char     src[GNUOS_PATH_MAX]; /* MT_BIND: absolute source path */
-    uint64_t id;        /* unique, monotonic; survives array compaction */
-    uint64_t parent_id; /* parent mount id; 1 = the root mount */
-    uint32_t flags;     /* MS_* ; see sysnum.h */
-    char     data[256]; /* mount(2) data= string (tmpfs size=, ...) */
-    int      refs;      /* open_tree handles + links hold a ref */
-} gfs_mount_t;
-static gfs_mount_t g_mounts[MAX_MOUNTS];
-
-static int mount_is_detached(int i)
-{
-    return g_mounts[i].mnt[0] == MOUNT_DETACHED;
-}
-
-/* Name a freshly built entry.  An empty path means "detached": live but
- * unreachable until move_mount(2) attaches it. */
-static void mount_set_name(int idx, const char *path)
-{
-    if (!path || !path[0]) {
-        g_mounts[idx].mnt[0] = MOUNT_DETACHED;
-        g_mounts[idx].mnt[1] = 0;
-        return;
-    }
-    strncpy(g_mounts[idx].mnt, path, GNUOS_PATH_MAX - 1);
-    g_mounts[idx].mnt[GNUOS_PATH_MAX - 1] = 0;
-}
-
-static int         g_mount_count = 0;
 
 /* Mount IDs are stable identities: the array is compacted by assignment on
  * umount, so nothing may keep a raw index across a call.  id 1 is reserved
@@ -629,7 +732,9 @@ static int         g_mount_count = 0;
  * flags live in g_root_flags.  First real mount therefore gets id 2. */
 #define GNOS_ROOT_MOUNT_ID 1
 static uint64_t g_next_mount_id = GNOS_ROOT_MOUNT_ID + 1;
-static uint32_t g_root_flags   = 0;
+static uint32_t g_root_flags   = 0; /* MS_* on the root mount; not per-namespace
+ * (a pivoted root keeps the boot root's flag word, which is what the
+ * remount path expects to find) */
 
 int vfs_path_is_root_volume(const char *abs)
 {
@@ -1057,6 +1162,7 @@ int vfs_mount_bdev(const char *path, const char *devname)
     g_mounts[g_mount_count].fs                      = NULL;
     g_mounts[g_mount_count].e2                      = vol;
     g_mounts[g_mount_count].e2_owned                = 1;
+    vol->ns_refs                                    = 1;
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
     dcache_flush();
@@ -1151,6 +1257,7 @@ int vfs_mount_image(const char *path, uint8_t *img, uint32_t size)
     g_mounts[g_mount_count].fs       = NULL;
     g_mounts[g_mount_count].e2       = vol;
     g_mounts[g_mount_count].e2_owned = 1;
+    vol->ns_refs                     = 1;
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
     dcache_flush();
@@ -1408,7 +1515,10 @@ static int umount_rest(const char *path)
     for (int i = 0; i < g_mount_count; i++) {
         if (strcmp(g_mounts[i].mnt, path) == 0) {
             int type = g_mounts[i].type;
-            if (type == MT_EXT2 && g_mounts[i].e2 && g_mounts[i].e2_owned)
+            /* Last namespace out frees the volume; the others still route
+             * through it until their own umount or teardown. */
+            if (type == MT_EXT2 && g_mounts[i].e2 && g_mounts[i].e2_owned &&
+                --g_mounts[i].e2->ns_refs <= 0)
                 kfree(g_mounts[i].e2);
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
@@ -3870,7 +3980,27 @@ int vfs_mount_api_selftest(void)
     if (fh2 >= 0)
         vfs_file_unref(fh2);
 
-    /* 5. the registry resolves every alias mount(2) depends on */
+    /* 5. a mount namespace is a private mount table, not a shell */
+    void *mine  = vfs_mntns_current();
+    void *other = vfs_mntns_clone(NULL);
+    CHK(other && other != mine, "namespace clone");
+    if (other) {
+        vfs_mntns_switch(other);
+        CHK(vfs_mount_tmpfs_data("/tmp", NULL) == 0, "mount inside the new namespace");
+        /* ... the parent must not inherit it ... */
+        vfs_mntns_switch(mine);
+        kstatfs_t st2;
+        CHK(vfs_statfs("/tmp", &st2) == 0 && st2.f_type == EXT2_SUPER_MAGIC,
+            "new namespace's mount leaked into the parent");
+        /* ... and inside its own namespace it is there. */
+        vfs_mntns_switch(other);
+        CHK(vfs_statfs("/tmp", &st2) == 0 && st2.f_type == TMPFS_MAGIC,
+            "mount missing from its own namespace");
+        vfs_mntns_switch(NULL);
+        vfs_mntns_put(other);
+    }
+
+    /* 6. the registry resolves every alias mount(2) depends on */
     CHK(vfs_find_fstype("tmpfs") && vfs_find_fstype("ext4") &&
             vfs_find_fstype("ext2") && vfs_find_fstype("vfat") &&
             vfs_find_fstype("msdos") && vfs_find_fstype("iso9660") &&
@@ -3878,11 +4008,11 @@ int vfs_mount_api_selftest(void)
         "alias missing from registry");
     CHK(!vfs_find_fstype("reiserfs"), "unknown type found in registry");
 
-    /* 6. mount(2)'s new path: unknown type -> ENODEV, no strcmp fallthrough */
+    /* 7. mount(2)'s new path: unknown type -> ENODEV, no strcmp fallthrough */
     CHK(vfs_mount_fs("/tmp", "nosuchfs", NULL, NULL) == -E_NODEV,
         "mount(2) unknown type");
 
-    /* 7. singleton types refuse detachment instead of faking it */
+    /* 8. singleton types refuse detachment instead of faking it */
     int ph = vfs_fsopen("proc");
     CHK(ph >= 0, "fsopen(proc)");
     CHK(vfs_fsconfig(ph, FSCONFIG_CMD_CREATE, NULL, NULL, 0) == -E_OPNOTSUPP,

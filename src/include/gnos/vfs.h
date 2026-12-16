@@ -429,6 +429,16 @@ int vfs_fspick(const char *path, unsigned flags);
 int vfs_mount_api_selftest(void);
 int vfs_detached_mount_count(void);
 
+/* Mount namespaces.  One namespace == one mount table (vfs.c: vfs_mntns_t).
+ * The VFS keeps the table; namespace.c's mnt_namespace_t::root_mount holds the
+ * pointer, so unshare(CLONE_NEWNS) is a table copy. */
+void *vfs_mntns_current(void);
+void *vfs_mntns_clone(void *from);
+void  vfs_mntns_hold(void *ns);
+void  vfs_mntns_put(void *ns);
+/* NULL = back to the process' own namespace (the normal case). */
+void  vfs_mntns_switch(void *ns);
+
 int         vfs_selftest(void);
 
 int         vfs_mount_count(void);

@@ -193,8 +193,11 @@ void mnt_ns_put(mnt_namespace_t *ns)
 {
     if (!ns || ns == &init_mnt_ns)
         return;
-    if (ns_ref_put(&ns->ns))
+    if (ns_ref_put(&ns->ns)) {
+        vfs_mntns_put(ns->root_mount);
+        ns->root_mount = NULL;
         kfree(ns);
+    }
 }
 
 /* Pid ns get. */
@@ -300,14 +303,23 @@ static ipc_namespace_t *clone_ipc_ns(ipc_namespace_t *old)
 }
 
 /* Clone a mnt ns namespace. */
+/* A mount namespace is only a namespace if it has its own mount table; the
+ * struct itself is a shell otherwise.  The VFS keeps that table (vfs.c:
+ * vfs_mntns_t) and hands back a private copy of the *table* -- the mount
+ * instances are shared by reference count, since duplicating a tmpfs tree or
+ * an ext2 volume per namespace would copy the data, which no kernel does. */
 static mnt_namespace_t *clone_mnt_ns(mnt_namespace_t *old)
 {
-    (void)old;
     mnt_namespace_t *ns = kcalloc(1, sizeof(*ns));
     if (!ns)
         return NULL;
     ns->id          = next_mnt_id++;
     ns->ns.refcount = 1;
+    ns->root_mount  = vfs_mntns_clone(old ? old->root_mount : NULL);
+    if (!ns->root_mount) {
+        kfree(ns);
+        return NULL;
+    }
     return ns;
 }
 

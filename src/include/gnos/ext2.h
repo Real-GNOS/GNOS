@@ -172,6 +172,12 @@ typedef struct {
 
     /* Lazy inode-object pool backing vfs_node_t.parent/children/sibling. */
     ext2_node_t *node_hash[EXT2_NODE_HASH];
+
+    /* How many mount tables reference this instance.  A mount namespace is a
+     * copy of a mount table, so one volume can be visible in several at once;
+     * umount in one namespace must not free the instance the others still
+     * route through.  Reaches 1 at mount time. */
+    int ns_refs;
 } ext2_fs_t;
 
 /*
