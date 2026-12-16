@@ -130,10 +130,11 @@ void wr32(uint8_t *p, uint32_t v)
  *   - EXT2_CACHE_SLOTS must exceed the deepest simultaneous borrow
  *     nesting; the worst walker is rename, which pins seven blocks.
  */
-/* Every device access goes through the page cache: a block is fetched
- * from the disk once and served from memory after that (see
- * pagecache.c).  Writes stay write-through, so a failure here is a
- * failure the caller can see. */
+/* Every device access goes through the page cache: a block is fetched from
+ * the disk once and served from memory after that (see pagecache.c).  A write
+ * only *dirties* a page -- the caller does not learn when the device actually
+ * accepted it, because it has not yet.  ext2_sync() at the bottom of this file
+ * is the point where that becomes true, and it is the only one. */
 static int blkio_rd(ext2_fs_t *fs, uint32_t blk, void *buf)
 {
     return pagecache_read(fs->blkio.ctx, fs->blkio.read, (uint64_t)blk * fs->block_size, buf,
@@ -2319,4 +2320,31 @@ int ext2_child_name(ext2_fs_t *fs, uint32_t parent_ino, uint32_t child_ino,
         return 0;
     }
     return -1;
+}
+
+/* ---- durability -------------------------------------------------------
+ *
+ * Writes do not reach the device when they are issued: blkio_wr() goes into
+ * the page cache (pagecache.c), which marks pages dirty and hands them to the
+ * device only on flush or eviction.  That is a deliberate write-back policy --
+ * it is what makes a burst of directory/inode updates cost one flush instead
+ * of N -- but it means a caller that returns to user space has no idea whether
+ * anything is on the medium yet.
+ *
+ * ext2_sync() is the boundary: everything this volume has dirty goes to the
+ * device, and the return value says whether it did.  This is the only place
+ * the driver promises "it is out".  What it explicitly does NOT promise is
+ * *order* between two flushes, or atomicity of a multi-block update -- both
+ * need a journal, and ext2 has none.
+ *
+ * Image-mode mounts (initrd, mount_image) borrow a RAM buffer, which is its
+ * own storage: nothing to flush.
+ */
+int ext2_sync(ext2_fs_t *fs)
+{
+    if (!fs)
+        return -1;
+    if (!fs->blkio.write || !fs->blkio.ctx)
+        return 0;
+    return pagecache_flush_ctx(fs->blkio.ctx) < 0 ? -1 : 0;
 }

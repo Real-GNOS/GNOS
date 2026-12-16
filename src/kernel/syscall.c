@@ -5522,8 +5522,11 @@ int64_t __x64_sys_sync(regs_t *r)
     proc_t  *p __attribute__((unused))  = proc_current();
     int64_t  ret                        = 0;
     do {
-        /* 162: flush every dirty page */
-        ret = pagecache_flush_all();
+        /* 162: every volume, not just the page cache.  A volume also has
+         * state the cache does not own (nothing today, but the boundary is
+         * the volume's to define), and the page cache holds pages whose
+         * context is not any mounted volume. */
+        ret = vfs_sync_all();
         break;
     } while (0);
     return ret;
@@ -6210,15 +6213,27 @@ int64_t __x64_sys_fsync(regs_t *r)
     int64_t  ret                        = 0;
     do {
         {
-            /* Every filesystem here lives entirely in RAM: writes hit the
-             * buffers immediately, so there is nothing to flush.  Return
-             * success rather than ENOSYS -- editors (nano) call fsync after
-             * every save and would report "Function not implemented". */
-            ret = fd_handle((int)a1) >= 0 ? 0 : -E_BADF;
+            /* 74/75.  The old body returned success for any valid fd, on the
+             * theory that "every filesystem here lives entirely in RAM".
+             * That stopped being true when block-device volumes arrived:
+             * ext2 writes go into the page cache and stay dirty, so fsync
+             * returning 0 promised a durability that did not exist.  Now it
+             * flushes the volume behind the handle and reports failure.
+             *
+             * fdatasync shares this body on purpose: this VFS has no
+             * "metadata that need not be written" distinction to exploit,
+             * so the stronger guarantee is the honest one. */
+            ret = vfs_sync_file((int)a1);
             break;
         }
     } while (0);
     return ret;
+}
+
+int64_t __x64_sys_syncfs(regs_t *r)
+{
+    /* 306: flush the filesystem holding this descriptor, not all of them. */
+    return vfs_sync_fs_of((int)r->rdi);
 }
 
 int64_t __x64_sys_flock(regs_t *r)

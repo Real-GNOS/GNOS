@@ -1286,4 +1286,5 @@ struct sock_filter {
 #define SYS_fsconfig          431
 #define SYS_fsmount           432
 #define SYS_fspick            433
+#define SYS_syncfs            306
 #define SYS_clone3            435

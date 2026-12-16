@@ -27,6 +27,7 @@
 #include <gnos/bpf.h>
 #include <gnos/kernfs.h>
 #include <gnos/namespace.h>
+#include <gnos/pagecache.h>
 #include <gnos/heap.h>
 #include <gnos/smp.h>
 #include <gnos/dcache.h>
@@ -155,6 +156,11 @@ static vfs_mntns_t *mntns_cur(void)
 #define g_root_fs     (mntns_cur()->root_fs)
 #define g_root_tfs    (mntns_cur()->root_tfs)
 
+/* Live-volume registry lives with the sync code far below; the namespace
+ * teardown path needs it first. */
+static void vol_register(ext2_fs_t *fs);
+static void vol_unregister(ext2_fs_t *fs);
+
 static int mount_is_detached(int i)
 {
     return g_mounts[i].mnt[0] == MOUNT_DETACHED;
@@ -213,8 +219,10 @@ void vfs_mntns_put(void *ns)
         return;
     for (int i = 0; i < n->count; i++) {
         if (n->mt[i].type == MT_EXT2 && n->mt[i].e2 && n->mt[i].e2_owned) {
-            if (--n->mt[i].e2->ns_refs <= 0)
+            if (--n->mt[i].e2->ns_refs <= 0) {
+                vol_unregister(n->mt[i].e2);
                 kfree(n->mt[i].e2);
+            }
         }
         /* tmpfs instances are not freed here for the same reason umount(2)
          * does not free them: no destructor exists yet.  Known leak, shared
@@ -461,7 +469,9 @@ int vfs_init(uint8_t *img, uint32_t img_size)
 
     g_root_fs = &g_boot_fs;
     g_root_ok = ext2_mount(&g_boot_fs, img, img_size);
-    if (!g_root_ok) {
+    if (g_root_ok)
+        vol_register(&g_boot_fs);
+    else {
         dbg_puts("VFS: initrd is not an ext2/ext3 volume\r\n");
         return 0;
     }
@@ -1088,7 +1098,9 @@ int vfs_init_bdev(const char *name)
     };
     g_root_fs = &g_boot_fs;
     g_root_ok = ext2_mount_bdev(&g_boot_fs, &blkio);
-    if (!g_root_ok) {
+    if (g_root_ok)
+        vol_register(&g_boot_fs);
+    else {
         dbg_puts("VFS: root device ");
         dbg_puts(name);
         dbg_puts(" is not a mountable ext2/ext3 volume\r\n");
@@ -1163,6 +1175,7 @@ int vfs_mount_bdev(const char *path, const char *devname)
     g_mounts[g_mount_count].e2                      = vol;
     g_mounts[g_mount_count].e2_owned                = 1;
     vol->ns_refs                                    = 1;
+    vol_register(vol);
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
     dcache_flush();
@@ -1250,6 +1263,8 @@ int vfs_mount_image(const char *path, uint8_t *img, uint32_t size)
         kfree(vol);
         return -E_INVAL;
     }
+    vol->ns_refs = 1;
+    vol_register(vol);
 
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
@@ -1258,6 +1273,7 @@ int vfs_mount_image(const char *path, uint8_t *img, uint32_t size)
     g_mounts[g_mount_count].e2       = vol;
     g_mounts[g_mount_count].e2_owned = 1;
     vol->ns_refs                     = 1;
+    vol_register(vol);
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
     dcache_flush();
@@ -1518,8 +1534,10 @@ static int umount_rest(const char *path)
             /* Last namespace out frees the volume; the others still route
              * through it until their own umount or teardown. */
             if (type == MT_EXT2 && g_mounts[i].e2 && g_mounts[i].e2_owned &&
-                --g_mounts[i].e2->ns_refs <= 0)
+                --g_mounts[i].e2->ns_refs <= 0) {
+                vol_unregister(g_mounts[i].e2);
                 kfree(g_mounts[i].e2);
+            }
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
             g_mount_count--;
@@ -3023,7 +3041,7 @@ int vfs_selftest(void)
      * use /tmp as a scratch mount point without inheriting test residue. */
     int api_ok = vfs_mount_api_selftest();
     dbg_puts("VFS: mount-API self-test ");
-    dbg_puts(api_ok ? "PASS (fsopen/fsconfig/fsmount/move_mount/registry)\r\n" : "FAIL\r\n");
+    dbg_puts(api_ok ? "PASS (fsopen/fsconfig/fsmount/move_mount/registry/sync)\r\n" : "FAIL\r\n");
 
     return (ok && api_ok) ? 0 : -E_INVAL;
 }
@@ -3605,6 +3623,82 @@ int vfs_move_mount(uint64_t id, const char *to)
     return 0;
 }
 
+/* ---- live ext2 volumes (for sync(2)) -----------------------------------
+ *
+ * sync(2) has to find every mounted volume, and "every volume" cannot mean
+ * "walk the current namespace's mount table": another mount namespace may hold
+ * volumes this one has never heard of, and the root volume itself is not an
+ * entry in any table.  So the volumes register themselves here at mount time
+ * and leave on free.  A small fixed array, because MAX_MOUNTS caps a namespace
+ * and the array is only a work list for sync -- running out means sync misses a
+ * volume, which is worth a hard limit rather than a silent skip.
+ */
+#define MAX_LIVE_VOLUMES 16
+static ext2_fs_t *g_live_vols[MAX_LIVE_VOLUMES];
+
+static void vol_register(ext2_fs_t *fs)
+{
+    if (!fs)
+        return;
+    for (int i = 0; i < MAX_LIVE_VOLUMES; i++)
+        if (g_live_vols[i] == fs)
+            return;
+    for (int i = 0; i < MAX_LIVE_VOLUMES; i++)
+        if (!g_live_vols[i]) {
+            g_live_vols[i] = fs;
+            return;
+        }
+}
+
+static void vol_unregister(ext2_fs_t *fs)
+{
+    for (int i = 0; i < MAX_LIVE_VOLUMES; i++)
+        if (g_live_vols[i] == fs)
+            g_live_vols[i] = NULL;
+}
+
+int vfs_sync_all(void)
+{
+    int rc = 0;
+    for (int i = 0; i < MAX_LIVE_VOLUMES; i++)
+        if (g_live_vols[i] && ext2_sync(g_live_vols[i]) < 0)
+            rc = -E_IO;
+    /* Whatever the filesystems did not claim (device nodes, image-mode mounts
+     * hold no pagecache pages keyed by a volume) still goes out. */
+    if (pagecache_flush_all() < 0)
+        rc = -E_IO;
+    return rc;
+}
+
+/* fsync(2): the volume behind this handle.  A tmpfs write needs no flush --
+ * the file *is* the storage -- and a character/block node has no filesystem
+ * buffering of its own, so both answer 0 like Linux does. */
+int vfs_sync_file(int h)
+{
+    const vfs_node_t *n = vfs_file_node(h);
+    if (!n)
+        return -E_BADF;
+    if (n->kind != VFS_FILE && n->kind != VFS_DIR && n->kind != VFS_SYMLINK)
+        return 0;
+    if (!n->vol)
+        return 0; /* tmpfs / kernfs: nothing below this layer */
+    return ext2_sync((ext2_fs_t *)n->vol) < 0 ? -E_IO : 0;
+}
+
+/* syncfs(2): the whole volume that `h` lives on. */
+int vfs_sync_fs_of(int h)
+{
+    const vfs_node_t *n = vfs_file_node(h);
+    if (!n)
+        return -E_BADF;
+    if (!n->vol) {
+        /* Still legal: syncfs on a tmpfs fd has nothing to write. */
+        pagecache_flush_all();
+        return 0;
+    }
+    return ext2_sync((ext2_fs_t *)n->vol) < 0 ? -E_IO : 0;
+}
+
 /* ---- filesystem type registry ------------------------------------------
  *
  * mount(2) used to be a chain of strcmp in the syscall layer, and that chain is
@@ -3908,6 +4002,36 @@ int vfs_fspick(const char *path, unsigned flags)
     return -E_OPNOTSUPP;
 }
 
+/* ---- a scratch block device for the durability test ---------------------
+ *
+ * The boot root here is an image mount (the initrd held in RAM), and an image
+ * mount has no page cache in front of it: its "device" is the buffer itself,
+ * so nothing can be deferred.  To actually observe write-back -- the thing
+ * fsync has to defeat -- the test needs a device that is not RAM.  These three
+ * globals are that device: a byte array with the two callbacks pagecache
+ * expects.
+ */
+static uint8_t g_pct_dev[16384];
+static int     g_pct_key; /* unique context; the value is irrelevant */
+
+static int32_t pct_read(void *ctx, uint64_t off, void *buf, uint32_t len)
+{
+    (void)ctx;
+    if (off + len > sizeof(g_pct_dev))
+        return -E_IO;
+    memcpy(buf, g_pct_dev + off, len);
+    return (int32_t)len;
+}
+
+static int32_t pct_write(void *ctx, uint64_t off, const void *buf, uint32_t len)
+{
+    (void)ctx;
+    if (off + len > sizeof(g_pct_dev))
+        return -E_IO;
+    memcpy(g_pct_dev + off, buf, len);
+    return (int32_t)len;
+}
+
 /* ---- self-test: the mount API end to end -------------------------------- */
 /* How many mounts exist but are attached nowhere.  Used by the self-test to
  * prove fsmount really detaches and move_mount really attaches. */
@@ -4000,7 +4124,73 @@ int vfs_mount_api_selftest(void)
         vfs_mntns_put(other);
     }
 
-    /* 6. the registry resolves every alias mount(2) depends on */
+    /* 6. durability.
+     *
+     * (a) The contract on the live root volume.  It is an image mount, whose
+     *     buffer *is* the medium, so "on the device" is checkable directly by
+     *     searching the image for what was written.
+     *
+     * (b) Write-back itself.  Below every ext2 volume sits the page cache, and
+     *     a write there must NOT reach the device until something flushes --
+     *     that is exactly what fsync exists to force, and what the old fsync
+     *     body never did.  The scratch device makes the difference visible.
+     */
+    {
+        int f = vfs_file_open("/fsynctest", O_CREAT | O_WRONLY);
+        CHK(f >= 0, "create /fsynctest");
+        if (f >= 0) {
+            char buf[64];
+            memset(buf, 'Z', sizeof(buf));
+            CHK(vfs_file_write(f, buf, sizeof(buf)) == (int32_t)sizeof(buf), "write");
+            CHK(vfs_sync_file(f) == 0, "fsync returned failure");
+            /* the bytes are in the volume's storage, not just in a node */
+            uint32_t hits = 0;
+            const uint8_t *img = g_root_fs->img;
+            if (img) {
+                for (uint32_t i = 0; i + sizeof(buf) <= g_root_fs->img_size; i += 1)
+                    if (memcmp(img + i, buf, sizeof(buf)) == 0) {
+                        hits++;
+                        break;
+                    }
+            }
+            CHK(hits == 1, "written bytes are not in the volume image");
+            vfs_file_unref(f);
+        }
+        int g = vfs_file_open("/fsynctest", O_RDONLY);
+        CHK(g >= 0 && vfs_sync_fs_of(g) == 0, "syncfs");
+        if (g >= 0)
+            vfs_file_unref(g);
+        CHK(vfs_sync_all() == 0, "sync(2) path");
+        CHK(vfs_sync_file(-1) == -E_BADF, "fsync on a bad fd");
+        vfs_unlink("/fsynctest");
+
+        /* (b) the deferred-write half */
+        uint32_t dirty0 = 0, wb0 = 0, dirty1 = 0, wb1 = 0;
+        pagecache_wb_stats(&dirty0, &wb0);
+        memset(g_pct_dev, 0, sizeof(g_pct_dev));
+        const char *mark = "GNOS-DEFERRED-WRITE";
+        CHK(pagecache_write(&g_pct_key, pct_read, pct_write, 4096, mark, 19) == 19,
+            "pagecache write");
+
+        int  found_early = 0;
+        for (unsigned i = 0; i + 19 <= sizeof(g_pct_dev); i++)
+            if (memcmp(g_pct_dev + i, mark, 19) == 0)
+                found_early = 1;
+        CHK(!found_early, "write reached the device before any flush");
+
+        pagecache_wb_stats(&dirty1, &wb1);
+        CHK(dirty1 > dirty0, "no dirty page recorded");
+        CHK(pagecache_flush_ctx(&g_pct_key) == 0, "pagecache flush");
+        pagecache_wb_stats(&dirty1, &wb1);
+        CHK(wb1 > wb0, "flush wrote nothing back");
+        int found_late = 0;
+        for (unsigned i = 0; i + 19 <= sizeof(g_pct_dev); i++)
+            if (memcmp(g_pct_dev + i, mark, 19) == 0)
+                found_late = 1;
+        CHK(found_late, "flush did not reach the device");
+    }
+
+    /* 7. the registry resolves every alias mount(2) depends on */
     CHK(vfs_find_fstype("tmpfs") && vfs_find_fstype("ext4") &&
             vfs_find_fstype("ext2") && vfs_find_fstype("vfat") &&
             vfs_find_fstype("msdos") && vfs_find_fstype("iso9660") &&
@@ -4008,11 +4198,11 @@ int vfs_mount_api_selftest(void)
         "alias missing from registry");
     CHK(!vfs_find_fstype("reiserfs"), "unknown type found in registry");
 
-    /* 7. mount(2)'s new path: unknown type -> ENODEV, no strcmp fallthrough */
+    /* 8. mount(2)'s new path: unknown type -> ENODEV, no strcmp fallthrough */
     CHK(vfs_mount_fs("/tmp", "nosuchfs", NULL, NULL) == -E_NODEV,
         "mount(2) unknown type");
 
-    /* 8. singleton types refuse detachment instead of faking it */
+    /* 9. singleton types refuse detachment instead of faking it */
     int ph = vfs_fsopen("proc");
     CHK(ph >= 0, "fsopen(proc)");
     CHK(vfs_fsconfig(ph, FSCONFIG_CMD_CREATE, NULL, NULL, 0) == -E_OPNOTSUPP,

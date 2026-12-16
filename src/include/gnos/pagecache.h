@@ -3,9 +3,11 @@
  * pagecache.h — a block-device page cache below the filesystems. (GPLv2)
  *
  * Keyed by (device context, byte_offset >> 12) over 4 KiB pages, with an
- * LRU victim list.  Reads are cached; writes are write-through (the page
- * is updated when it is cached, so a later read is served from memory),
- * which keeps the driver honest -- there is no writeback thread yet.
+ * LRU victim list.  Reads are cached; writes are write-BACK: the page is
+ * updated in memory and marked dirty, and the device sees nothing until a
+ * flush (pagecache_flush_ctx / _all, eviction, or fsync/sync) runs.  There is
+ * no writeback thread yet, so nothing flushes in the background -- a caller
+ * that wants durability has to ask for it.
  */
 #ifndef GNUCOS_PAGECACHE_H
 #define GNUCOS_PAGECACHE_H

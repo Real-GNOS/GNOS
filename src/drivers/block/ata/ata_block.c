@@ -25,6 +25,7 @@
 #include <gnos/ahci.h>
 #include <gnos/satapi.h>
 #include <gnos/vfs.h>
+#include <gnos/pagecache.h>
 #include <gnos/subsys.h>
 #include <gnos/kstring.h>
 #include <gnos/debugcon.h>
@@ -275,7 +276,12 @@ static int32_t bdev_ioctl(vfs_node_t *n, uint64_t cmd, uint64_t arg)
         return 0;
 
     case BLKFLSBUF:
-        return 0; /* nothing is cached to flush */
+        /* The driver caches nothing -- but the page cache in front of it does,
+         * and that is where every ext2 block write lands.  Answering 0 here
+         * told `sync`-style callers the device was clean when dirty pages were
+         * still in RAM.  `n` is the cache's context, so flush exactly this
+         * device. */
+        return pagecache_flush_ctx(n) < 0 ? -E_IO : 0;
 
     case BLKRRPART:
         /* Re-reading the table of a partition makes no sense; only the whole
