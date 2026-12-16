@@ -1029,28 +1029,82 @@ int64_t __x64_sys_io_uring_register(regs_t *r)
     return -E_NOSYS;
 }
 
+/* ---- fsopen(430) / fsconfig(431) / fsmount(432) / fspick(433) ----------
+ *
+ * The "new mount API" split in four.  GNOS mounts through one table now
+ * (vfs_find_fstype), so these are thin: a context holds the type plus its
+ * parameters, CMD_CREATE makes the instance, fsmount hands out a detached
+ * mount, and move_mount(2) -- already implemented -- attaches it.
+ *
+ * fspick only reports EOPNOTSUPP: its purpose is reconfiguring a live mount,
+ * and reconfiguration by context does not exist here.  Returning a handle that
+ * could not change anything would be the "number filled in, ability not" case
+ * this kernel already has too many of.
+ */
 int64_t __x64_sys_fsopen(regs_t *r)
 {
-    (void)r;
-    return -E_NOSYS;
+    uint64_t ufs = r->rdi;
+    if (!ufs || !user_ptr_ok(ufs, 1))
+        return -E_FAULT;
+    char fst[32];
+    strncpy(fst, (const char *)(uintptr_t)ufs, sizeof(fst) - 1);
+    fst[sizeof(fst) - 1] = 0;
+    return vfs_fsopen(fst);
 }
 
 int64_t __x64_sys_fsconfig(regs_t *r)
 {
-    (void)r;
-    return -E_NOSYS;
+    int      fd  = (int)r->rdi;
+    unsigned cmd = (unsigned)r->rsi;
+    uint64_t key = r->rdx;
+    uint64_t val = r->r10;
+    int      aux = (int)r->r8;
+
+    char kbuf[64];
+    const char *k = NULL;
+    if (key) {
+        if (!user_ptr_ok(key, 1))
+            return -E_FAULT;
+        strncpy(kbuf, (const char *)(uintptr_t)key, sizeof(kbuf) - 1);
+        kbuf[sizeof(kbuf) - 1] = 0;
+        k = kbuf;
+    }
+
+    /* val is a user string for SET_STRING / SET_PATH; binary and fd forms are
+     * refused by the VFS before the pointer is ever dereferenced as a string. */
+    if (cmd == FSCONFIG_SET_BINARY || cmd == FSCONFIG_SET_FD)
+        return vfs_fsconfig(fd, cmd, k, NULL, aux);
+
+    char vbuf[128];
+    const void *v = NULL;
+    if (val) {
+        if (!user_ptr_ok(val, 1))
+            return -E_FAULT;
+        strncpy(vbuf, (const char *)(uintptr_t)val, sizeof(vbuf) - 1);
+        vbuf[sizeof(vbuf) - 1] = 0;
+        v = vbuf;
+    }
+    return vfs_fsconfig(fd, cmd, k, v, aux);
 }
 
 int64_t __x64_sys_fsmount(regs_t *r)
 {
-    (void)r;
-    return -E_NOSYS;
+    int      fd    = (int)r->rdi;
+    unsigned mflag = (unsigned)r->rsi;
+    unsigned msflag = (unsigned)r->rdx;
+    return vfs_fsmount(fd, mflag, msflag);
 }
 
 int64_t __x64_sys_fspick(regs_t *r)
 {
-    (void)r;
-    return -E_NOSYS;
+    uint64_t upath = r->rsi;
+    unsigned flags = (unsigned)r->rdx;
+    if (!upath || !user_ptr_ok(upath, 1))
+        return -E_FAULT;
+    char path[GNUOS_PATH_MAX];
+    strncpy(path, (const char *)(uintptr_t)upath, sizeof(path) - 1);
+    path[sizeof(path) - 1] = 0;
+    return vfs_fspick(path, flags);
 }
 
 /* ---- clone3(435) -----------------------------------------------------

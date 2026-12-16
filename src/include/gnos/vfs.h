@@ -388,6 +388,47 @@ int         vfs_pivot_root(const char *new_root, const char *put_old);
 /* Boot-time proof that volumes route independently and that pivot_root both
  * refuses bad input and swings correctly.  0 on pass, -1 when there is no
  * image to test against, -EINVAL on a failed assertion. */
+
+/* ---- filesystem types and the mount API (fsopen family) ----------------
+ *
+ * FS_TYPES is the registry mount(2) dispatches through; the alias table is why
+ * "ext4"/"vfat"/"iso9660" all reach the same block-device probe.  The fsconfig
+ * command numbers are Linux's, not ours: systemd passes them straight through.
+ */
+#define MAX_FSTYPE_NAMES   8
+
+#define FSCONFIG_SET_FLAG        0
+#define FSCONFIG_SET_STRING      1
+#define FSCONFIG_SET_BINARY      2
+#define FSCONFIG_SET_PATH        3
+#define FSCONFIG_SET_PATH_EMPTY  4
+#define FSCONFIG_SET_FD          5
+#define FSCONFIG_CMD_CREATE      6
+#define FSCONFIG_CMD_RECONFIGURE 7
+
+#define FSPICK_CLOEXEC          0x0001
+#define FSPICK_SYMLINK_NOFOLLOW 0x0002
+#define FSPICK_NO_AUTOMOUNT     0x0004
+#define FSPICK_EMPTY_PATH       0x0008
+
+typedef struct vfs_fstype vfs_fstype_t;
+
+/* Registry lookup by any alias; NULL when the type does not exist. */
+const vfs_fstype_t *vfs_find_fstype(const char *name);
+
+/* mount(2) through the registry (tgt, fstype, dev, data). */
+int vfs_mount_fs(const char *tgt, const char *fstype, const char *dev, const char *data);
+
+/* fsopen(2)/fsconfig(2)/fsmount(2)/fspick(2).  fsmount returns an open-file
+ * handle for a *detached* mount; move_mount(2) attaches it by mount id
+ * (vfs_mountfd_id + vfs_move_mount). */
+int vfs_fsopen(const char *fstype);
+int vfs_fsconfig(int h, unsigned cmd, const char *key, const void *val, int aux);
+int vfs_fsmount(int h, unsigned mflags, unsigned ms_flags);
+int vfs_fspick(const char *path, unsigned flags);
+int vfs_mount_api_selftest(void);
+int vfs_detached_mount_count(void);
+
 int         vfs_selftest(void);
 
 int         vfs_mount_count(void);

@@ -577,6 +577,14 @@ void vfs_kernfs_init(void)
 #define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
 #define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
 #define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
+
+/* A mount that exists but is attached nowhere: fsmount(2) hands one out and
+ * move_mount(2) later gives it a path.  Its name starts with a byte no path
+ * can, so every prefix router (tmpfs, ext2, fat, iso, cgroup, mount-id
+ * lookup) ignores it without needing a special case -- only pivot_root, which
+ * mangles paths wholesale, has to skip it explicitly. */
+#define MOUNT_DETACHED '\001'
+
 typedef struct {
     char     mnt[GNUOS_PATH_MAX];
     int      type;
@@ -594,6 +602,25 @@ typedef struct {
     int      refs;      /* open_tree handles + links hold a ref */
 } gfs_mount_t;
 static gfs_mount_t g_mounts[MAX_MOUNTS];
+
+static int mount_is_detached(int i)
+{
+    return g_mounts[i].mnt[0] == MOUNT_DETACHED;
+}
+
+/* Name a freshly built entry.  An empty path means "detached": live but
+ * unreachable until move_mount(2) attaches it. */
+static void mount_set_name(int idx, const char *path)
+{
+    if (!path || !path[0]) {
+        g_mounts[idx].mnt[0] = MOUNT_DETACHED;
+        g_mounts[idx].mnt[1] = 0;
+        return;
+    }
+    strncpy(g_mounts[idx].mnt, path, GNUOS_PATH_MAX - 1);
+    g_mounts[idx].mnt[GNUOS_PATH_MAX - 1] = 0;
+}
+
 static int         g_mount_count = 0;
 
 /* Mount IDs are stable identities: the array is compacted by assignment on
@@ -796,7 +823,7 @@ int vfs_mount_tmpfs_data(const char *path, const char *data)
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
     for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, path) == 0)
+        if (!mount_is_detached(i) && strcmp(g_mounts[i].mnt, path) == 0)
             return -E_EXIST;
     tmpfs_t *fs = tmpfs_create();
     if (!fs)
@@ -807,8 +834,7 @@ int vfs_mount_tmpfs_data(const char *path, const char *data)
     if (size_bytes)
         tmpfs_set_size_limit(fs, size_bytes);
 
-    strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
-    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    mount_set_name(g_mount_count, path);
     g_mounts[g_mount_count].type                    = MT_TMPFS;
     g_mounts[g_mount_count].fs                      = fs;
     mount_init_meta(g_mount_count, 0);
@@ -974,7 +1000,7 @@ int vfs_mount_bdev(const char *path, const char *devname)
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
     for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, path) == 0)
+        if (!mount_is_detached(i) && strcmp(g_mounts[i].mnt, path) == 0)
             return -E_EXIST;
 
     vfs_node_t *d = dev_lookup(devname);
@@ -999,8 +1025,7 @@ int vfs_mount_bdev(const char *path, const char *devname)
          * device node serves either. */
         int fr = fatfs_mount_bdev(path, d, d->size / 512);
         if (fr == 0) {
-            strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
-            g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+            mount_set_name(g_mount_count, path);
             g_mounts[g_mount_count].type                    = MT_FAT;
             g_mounts[g_mount_count].fs                      = NULL;
             mount_init_meta(g_mount_count, 0);
@@ -1010,8 +1035,7 @@ int vfs_mount_bdev(const char *path, const char *devname)
         }
         /* Last resort: an ISO9660 volume (the boot CD). */
         if (iso9660_mount_bdev(path, d, d->size / 2048) == 0) {
-            strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
-            g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+            mount_set_name(g_mount_count, path);
             g_mounts[g_mount_count].type                    = MT_ISO;
             g_mounts[g_mount_count].fs                      = NULL;
             mount_init_meta(g_mount_count, 0);
@@ -1028,8 +1052,7 @@ int vfs_mount_bdev(const char *path, const char *devname)
     /* This used to evict every previous MT_EXT2 entry -- "a second attempt
      * replaces the first" -- which is exactly what made two volumes
      * impossible.  Each mount now keeps its own instance. */
-    strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
-    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    mount_set_name(g_mount_count, path);
     g_mounts[g_mount_count].type                    = MT_EXT2;
     g_mounts[g_mount_count].fs                      = NULL;
     g_mounts[g_mount_count].e2                      = vol;
@@ -1205,6 +1228,11 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         char np[GNUOS_PATH_MAX];
         const char *m = g_mounts[i].mnt;
 
+        if (mount_is_detached(i)) {
+            /* Never in any namespace yet: leave it exactly as it is. */
+            rebased[n++] = g_mounts[i];
+            continue;
+        }
         if (strncmp(m, new_root, nlen) == 0 && m[nlen] == '/') {
             strncpy(np, m + nlen, GNUOS_PATH_MAX - 1);
             np[GNUOS_PATH_MAX - 1] = 0;
@@ -2218,7 +2246,10 @@ int vfs_statfs(const char *path, void *out)
         if (best >= 0) {
             uint64_t blocks = 0, bfree = 0;
             tmpfs_statfs(g_mounts[best].fs, &blocks, &bfree);
-            st->f_type   = 0x858458f6; /* TMPFS_MAGIC */
+            /* Was 0x858458f6 -- RAMFS_MAGIC, not TMPFS_MAGIC -- so the same
+             * filesystem reported two different magics depending on which
+             * branch answered.  coreutils keys its "tmpfs" label off this. */
+            st->f_type   = TMPFS_MAGIC;
             st->f_bsize  = 1024;
             st->f_frsize = 1024;
             st->f_blocks = blocks;
@@ -2238,9 +2269,11 @@ int vfs_statfs(const char *path, void *out)
         if (tfs) {
             uint64_t tb = 0, tbf = 0; /* blocks, blocks-free (1 KiB units) */
             tmpfs_statfs(tfs, &tb, &tbf);
+            /* tmpfs_statfs counts 1 KiB blocks; claiming f_bsize 4096 next to
+             * those counts overstated every tmpfs by 4x. */
             st->f_type    = TMPFS_MAGIC;
-            st->f_bsize   = 4096;
-            st->f_frsize  = 4096;
+            st->f_bsize   = 1024;
+            st->f_frsize  = 1024;
             st->f_blocks  = tb;
             st->f_bfree   = tbf;
             st->f_bavail  = tbf;
@@ -2875,7 +2908,14 @@ int vfs_selftest(void)
 
     dbg_puts("VFS: multi-volume self-test ");
     dbg_puts(ok ? "PASS (route/write/pivot/refuse/umount/tmpfs-root)\r\n" : "FAIL\r\n");
-    return ok ? 0 : -E_INVAL;
+
+    /* The mount API runs after the tree is back to its boot shape, so it can
+     * use /tmp as a scratch mount point without inheriting test residue. */
+    int api_ok = vfs_mount_api_selftest();
+    dbg_puts("VFS: mount-API self-test ");
+    dbg_puts(api_ok ? "PASS (fsopen/fsconfig/fsmount/move_mount/registry)\r\n" : "FAIL\r\n");
+
+    return (ok && api_ok) ? 0 : -E_INVAL;
 }
 
 void vfs_set_creator(uint32_t uid, uint32_t gid)
@@ -3453,4 +3493,403 @@ int vfs_move_mount(uint64_t id, const char *to)
     g_mounts[idx].parent_id = vfs_mount_id_for_path(pp);
     dcache_flush(); /* paths below the old and new mount points were cached */
     return 0;
+}
+
+/* ---- filesystem type registry ------------------------------------------
+ *
+ * mount(2) used to be a chain of strcmp in the syscall layer, and that chain is
+ * the reason fsopen/fsconfig/fsmount could not be implemented: those calls need
+ * a *type object* to open a context on, and a strcmp chain has no object to
+ * hand out.  This table is the missing object.
+ *
+ * One deliberate consolidation: ext2/ext3/ext4 and vfat/fat/msdos/iso9660 are
+ * two registry entries, because the block-device mount probes ext2, then FAT,
+ * then ISO9660 -- the volume decides its own layout.  A caller asking for
+ * "ext4" gets whatever the device actually holds, which is all this kernel can
+ * honestly promise.
+ */
+typedef struct vfs_fstype {
+    const char *names[MAX_FSTYPE_NAMES]; /* aliases, NULL-terminated */
+    int (*mount)(const char *tgt, const char *dev, const char *data);
+    int needs_path; /* 1 = global singleton tree, cannot be detached */
+} vfs_fstype_t;
+
+static int ft_tmpfs(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    return vfs_mount_tmpfs_data(tgt, data);
+}
+
+static int ft_devtmpfs(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    (void)data;
+    return vfs_mount_devtmpfs(tgt);
+}
+
+static int ft_cgroupfs(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    (void)data;
+    return vfs_mount_cgroupfs(tgt);
+}
+
+static int ft_procfs(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    (void)data;
+    return kernfs_mount(tgt);
+}
+
+static int ft_sysfs(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    (void)data;
+    return kernfs_mount(tgt);
+}
+
+static int ft_debugfs(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    (void)data;
+    return kernfs_mount(tgt);
+}
+
+/* The block-device family.  `dev' may arrive as "/dev/x" or "x": the VFS dev
+ * table names nodes without the prefix. */
+static int ft_blockdev(const char *tgt, const char *dev, const char *data)
+{
+    (void)data;
+    if (!dev || !dev[0])
+        return -E_NODEV; /* a disk volume with no device to read */
+    const char *d = dev;
+    if (strncmp(d, "/dev/", 5) == 0)
+        d += 5;
+    return vfs_mount_bdev(tgt, d);
+}
+
+static const vfs_fstype_t g_fs_types[] = {
+    { {"tmpfs", NULL}, ft_tmpfs, 0 },
+    { {"devtmpfs", NULL}, ft_devtmpfs, 1 },
+    { {"cgroup2", "cgroup", NULL}, ft_cgroupfs, 1 },
+    { {"proc", "procfs", NULL}, ft_procfs, 1 },
+    { {"sysfs", NULL}, ft_sysfs, 1 },
+    { {"debugfs", NULL}, ft_debugfs, 1 },
+    { {"ext2", "ext3", "ext4", "vfat", "fat", "msdos", "iso9660", NULL}, ft_blockdev, 0 },
+};
+
+#define FS_TYPE_COUNT   ((int)(sizeof(g_fs_types) / sizeof(g_fs_types[0])))
+#define FS_TYPE_BLOCKDEV (&g_fs_types[6])
+
+const vfs_fstype_t *vfs_find_fstype(const char *name)
+{
+    if (!name || !name[0])
+        return NULL;
+    for (int i = 0; i < FS_TYPE_COUNT; i++)
+        for (int k = 0; g_fs_types[i].names[k]; k++)
+            if (strcmp(g_fs_types[i].names[k], name) == 0)
+                return &g_fs_types[i];
+    return NULL;
+}
+
+/* mount(2) through the registry: one dispatch, no strcmp chain. */
+int vfs_mount_fs(const char *tgt, const char *fstype, const char *dev, const char *data)
+{
+    const vfs_fstype_t *t = vfs_find_fstype(fstype);
+    if (!t)
+        return -E_NODEV; /* Linux answers ENODEV for an unknown fs type */
+    if (!tgt || tgt[0] != '/')
+        return -E_INVAL;
+    return t->mount(tgt, dev, data);
+}
+
+/* ---- fsopen(2) / fsconfig(2) / fsmount(2) / fspick(2) -------------------
+ *
+ * A filesystem context is the object all four share: fsopen names a type and
+ * hands back a descriptor, fsconfig sets parameters on it,
+ * fsconfig(CMD_CREATE) makes it real, and fsmount turns it into a *detached*
+ * mount -- a live mount entry with no place in the tree.  move_mount(2),
+ * which already existed for open_tree(2), is what attaches it.  That split is
+ * the whole point: build, validate and commit are three separately failing
+ * steps instead of one imperative call that cannot report which part failed.
+ *
+ * Types that are global singletons here -- proc, sysfs, debugfs, devtmpfs,
+ * cgroup2; this kernel switches a built-in tree on rather than instantiating
+ * one -- refuse to be detached instead of pretending otherwise.
+ */
+#define FSC_MAX 8
+
+typedef struct {
+    int                 used;
+    const vfs_fstype_t *type;
+    char                dev[64];
+    char                data[128];
+    int                 created;
+} fsctx_t;
+
+static fsctx_t g_fsctx[FSC_MAX];
+
+static void fsctx_release(vfs_node_t *n)
+{
+    fsctx_t *c = (fsctx_t *)n->priv;
+    if (c)
+        c->used = 0;
+}
+
+static const vfs_ops_t g_fsctx_ops = {.release = fsctx_release};
+
+static fsctx_t *fsctx_of(int h)
+{
+    if (h < 0 || h >= VFS_MAX_FILES)
+        return NULL;
+    const vfs_node_t *n = vfs_file_node(h);
+    if (!n || n->ops != &g_fsctx_ops || !n->priv)
+        return NULL;
+    fsctx_t *c = (fsctx_t *)n->priv;
+    return c->used ? c : NULL;
+}
+
+/* Wrap a mount id in a descriptor.  Same construction open_tree(2) uses. */
+static int mountfd_open(uint64_t id)
+{
+    mountfd_t *m = kmalloc(sizeof(*m));
+    if (!m)
+        return -E_NOMEM;
+    m->mount_id = id;
+    int h = vfs_anon_open(VFS_ANON, &g_mountfd_ops, m, O_RDONLY);
+    if (h < 0) {
+        kfree(m);
+        return h;
+    }
+    g_files[h].node.kind = VFS_DIR;
+    g_files[h].node.mode = 0755;
+    strncpy(g_files[h].node.name, "/", VFS_NAME_MAX - 1);
+    return h;
+}
+
+int vfs_fsopen(const char *fstype)
+{
+    const vfs_fstype_t *t = vfs_find_fstype(fstype);
+    if (!t)
+        return -E_NODEV;
+
+    int slot = -1;
+    for (int i = 0; i < FSC_MAX; i++)
+        if (!g_fsctx[i].used) {
+            slot = i;
+            break;
+        }
+    if (slot < 0)
+        return -E_NFILE; /* Linux: ENFILE when the context table is full */
+
+    fsctx_t *c = &g_fsctx[slot];
+    memset(c, 0, sizeof(*c));
+    c->used = 1;
+    c->type = t;
+
+    int h = vfs_anon_open(VFS_ANON, &g_fsctx_ops, c, O_RDONLY);
+    if (h < 0) {
+        c->used = 0;
+        return h;
+    }
+    return h;
+}
+
+/* Append "k=v" to the parameter string.  Only tmpfs reads these, so an unknown
+ * key is refused rather than stored and dropped: a caller that thinks it set
+ * `nr_inodes` and silently got the default pool has been lied to. */
+static int fsctx_set_string(fsctx_t *c, const char *key, const char *val)
+{
+    if (!key || !val)
+        return -E_INVAL;
+    if (strcmp(key, "size") != 0 && strcmp(key, "mode") != 0 &&
+        strcmp(key, "uid") != 0 && strcmp(key, "gid") != 0)
+        return -E_INVAL;
+
+    size_t kl = strlen(key), vl = strlen(val), dl = strlen(c->data);
+    if (kl + vl + dl + 2 + 1 > sizeof(c->data))
+        return -E_INVAL;
+    char *w = c->data + dl;
+    if (dl)
+        *w++ = ',';
+    memcpy(w, key, kl);
+    w += kl;
+    *w++ = '=';
+    memcpy(w, val, vl + 1);
+    return 0;
+}
+
+int vfs_fsconfig(int h, unsigned cmd, const char *key, const void *val, int aux)
+{
+    (void)aux;
+    fsctx_t *c = fsctx_of(h);
+    if (!c)
+        return -E_BADF;
+    if (c->created)
+        return -E_INVAL; /* parameters freeze once the instance exists */
+
+    switch (cmd) {
+    case FSCONFIG_SET_FLAG:
+        return -E_INVAL; /* no type here has a boolean parameter yet */
+    case FSCONFIG_SET_STRING:
+        return fsctx_set_string(c, key, (const char *)val);
+    case FSCONFIG_SET_PATH:
+    case FSCONFIG_SET_PATH_EMPTY:
+        if (!key || strcmp(key, "source") != 0 || !val)
+            return -E_INVAL;
+        strncpy(c->dev, (const char *)val, sizeof(c->dev) - 1);
+        c->dev[sizeof(c->dev) - 1] = 0;
+        return 0;
+    case FSCONFIG_SET_BINARY:
+    case FSCONFIG_SET_FD:
+        return -E_OPNOTSUPP; /* nothing here takes a blob or an fd */
+    case FSCONFIG_CMD_CREATE:
+        if (c->type->needs_path)
+            return -E_OPNOTSUPP; /* singleton tree: nothing to instantiate */
+        if (c->type == FS_TYPE_BLOCKDEV && !c->dev[0])
+            return -E_NODEV; /* a disk volume needs a device */
+        c->created = 1;
+        return 0;
+    case FSCONFIG_CMD_RECONFIGURE:
+        return -E_OPNOTSUPP; /* remount-by-context is not implemented */
+    default:
+        return -E_INVAL;
+    }
+}
+
+int vfs_fsmount(int h, unsigned mflags, unsigned ms_flags)
+{
+    fsctx_t *c = fsctx_of(h);
+    if (!c)
+        return -E_BADF;
+    if (!c->created)
+        return -E_INVAL; /* fsmount before fsconfig(CMD_CREATE) */
+
+    /* MOUNT_ATTR_RDONLY and friends need per-mount flag enforcement the VFS
+     * does not have.  Accepting them and ignoring them would be exactly the
+     * kind of promise this kernel should not make. */
+    if (ms_flags)
+        return -E_OPNOTSUPP;
+    if (mflags & ~1u) /* FSMOUNT_CLOEXEC is the only one that means anything */
+        return -E_INVAL;
+
+    /* Empty target == detached: the mark every router in this file skips. */
+    int r = c->type->mount("", c->dev[0] ? c->dev : NULL, c->data[0] ? c->data : NULL);
+    if (r < 0)
+        return r;
+
+    int fd = mountfd_open(g_mounts[g_mount_count - 1].id);
+    if (fd < 0)
+        return fd;
+    if (mflags & 1u)
+        g_files[fd].flags |= O_CLOEXEC;
+    return fd;
+}
+
+int vfs_fspick(const char *path, unsigned flags)
+{
+    (void)path;
+    if (flags & ~(FSPICK_CLOEXEC | FSPICK_SYMLINK_NOFOLLOW | FSPICK_NO_AUTOMOUNT |
+                  FSPICK_EMPTY_PATH))
+        return -E_INVAL;
+    /* Picking means "I want to reconfigure this existing mount".  There is no
+     * reconfigure path, so handing back a handle that can do nothing would be
+     * worse than saying so. */
+    return -E_OPNOTSUPP;
+}
+
+/* ---- self-test: the mount API end to end -------------------------------- */
+/* How many mounts exist but are attached nowhere.  Used by the self-test to
+ * prove fsmount really detaches and move_mount really attaches. */
+int vfs_detached_mount_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_mount_count; i++)
+        if (mount_is_detached(i))
+            n++;
+    return n;
+}
+
+int vfs_mount_api_selftest(void)
+{
+    int ok = 1;
+
+#define CHK(cond, why)                                                         \
+    do {                                                                       \
+        if (!(cond)) {                                                         \
+            ok = 0;                                                            \
+            dbg_puts("VFS: mount-API step failed: " why "\r\n");                \
+        }                                                                      \
+    } while (0)
+
+    /* 1. an unknown type is refused at fsopen, not half-way through */
+    CHK(vfs_fsopen("nosuchfs") == -E_NODEV, "unknown type accepted");
+
+    int fh = vfs_fsopen("tmpfs");
+    CHK(fh >= 0, "fsopen(tmpfs)");
+    CHK(vfs_fsconfig(fh, FSCONFIG_SET_STRING, "size", "1M", 0) == 0, "set size=");
+    CHK(vfs_fsconfig(fh, FSCONFIG_SET_STRING, "bogus", "1", 0) == -E_INVAL,
+        "unknown parameter not rejected");
+    CHK(vfs_fsconfig(fh, FSCONFIG_CMD_RECONFIGURE, NULL, NULL, 0) == -E_OPNOTSUPP,
+        "reconfigure accepted");
+    CHK(vfs_fsmount(fh, 0, 0) == -E_INVAL, "fsmount before CMD_CREATE");
+    CHK(vfs_fsconfig(fh, FSCONFIG_CMD_CREATE, NULL, NULL, 0) == 0, "CMD_CREATE");
+    CHK(vfs_fsconfig(fh, FSCONFIG_SET_STRING, "size", "2M", 0) == -E_INVAL,
+        "parameter accepted after CMD_CREATE");
+
+    int detached_before = vfs_detached_mount_count();
+    int mf = vfs_fsmount(fh, 0, 0);
+    CHK(mf >= 0, "fsmount");
+    uint64_t id = vfs_mountfd_id(mf);
+    CHK(id != 0, "mount fd carries no mount id");
+
+    /* 2. fsmount leaves it attached nowhere -- that is the whole point */
+    CHK(vfs_detached_mount_count() == detached_before + 1,
+        "fsmount did not produce a detached mount");
+
+    /* 3. attaching is move_mount's job */
+    CHK(vfs_move_mount(id, "/tmp") == 0, "move_mount onto /tmp");
+    CHK(vfs_detached_mount_count() == detached_before, "move_mount left it detached");
+    int f = vfs_file_open("/tmp/probe", O_CREAT | O_WRONLY);
+    CHK(f >= 0, "create file in the new mount");
+    if (f >= 0)
+        vfs_file_unref(f);
+
+    kstatfs_t st;
+    CHK(vfs_statfs("/tmp", &st) == 0, "statfs on the new mount");
+    CHK(st.f_type == TMPFS_MAGIC, "statfs type is not tmpfs");
+    /* size=1M, tmpfs reports 1 KiB units: 1024 blocks.  If the parameter had
+     * been dropped, the shared default pool would report its own size. */
+    CHK(st.f_blocks == 1024, "size= did not reach the instance");
+    CHK(vfs_umount("/tmp") == 0, "umount");
+    vfs_file_unref(mf);
+
+    /* 4. a second context still works -- the first one's slot came back */
+    int fh2 = vfs_fsopen("tmpfs");
+    CHK(fh2 >= 0, "fsopen after release");
+    if (fh2 >= 0)
+        vfs_file_unref(fh2);
+
+    /* 5. the registry resolves every alias mount(2) depends on */
+    CHK(vfs_find_fstype("tmpfs") && vfs_find_fstype("ext4") &&
+            vfs_find_fstype("ext2") && vfs_find_fstype("vfat") &&
+            vfs_find_fstype("msdos") && vfs_find_fstype("iso9660") &&
+            vfs_find_fstype("proc") && vfs_find_fstype("cgroup2"),
+        "alias missing from registry");
+    CHK(!vfs_find_fstype("reiserfs"), "unknown type found in registry");
+
+    /* 6. mount(2)'s new path: unknown type -> ENODEV, no strcmp fallthrough */
+    CHK(vfs_mount_fs("/tmp", "nosuchfs", NULL, NULL) == -E_NODEV,
+        "mount(2) unknown type");
+
+    /* 7. singleton types refuse detachment instead of faking it */
+    int ph = vfs_fsopen("proc");
+    CHK(ph >= 0, "fsopen(proc)");
+    CHK(vfs_fsconfig(ph, FSCONFIG_CMD_CREATE, NULL, NULL, 0) == -E_OPNOTSUPP,
+        "proc claimed to be detachable");
+    if (ph >= 0)
+        vfs_file_unref(ph);
+
+#undef CHK
+    return ok;
 }

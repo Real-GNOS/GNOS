@@ -1575,44 +1575,26 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_remount(abs, flags);
     }
 
-    if (strcmp(fst, "tmpfs") == 0) {
-        const char *mdata = udata ? (const char *)(uintptr_t)udata : NULL;
-        if (mdata && !user_ptr_ok((uint64_t)(uintptr_t)mdata, 1))
-            return -E_FAULT;
-        return vfs_mount_tmpfs_data(abs, mdata);
-    }
-    if (strcmp(fst, "devtmpfs") == 0)
-        return vfs_mount_devtmpfs(abs);
-    if (strcmp(fst, "cgroup2") == 0 || strcmp(fst, "cgroup") == 0)
-        return vfs_mount_cgroupfs(abs);
-    /* procfs and sysfs trees are built early but only become visible at
-     * their formal paths when mount(2) activates them (Linux model). */
-    if (strcmp(fst, "proc") == 0 || strcmp(fst, "procfs") == 0)
-        return kernfs_mount("/proc");
-    if (strcmp(fst, "sysfs") == 0)
-        return kernfs_mount("/sys");
-    if (strcmp(fst, "debugfs") == 0)
-        return kernfs_mount("/debug");
-    /* ext2/ext3/ext4 all name the same on-disk family this kernel reads;
-     * the volume itself decides which layout its files use.  src must be
-     * a /dev block device. */
-    /* vfat/fat/msdos name the FAT family, which vfs_mount_bdev tries when
-     * the volume is not ext2 -- the same call covers both. */
-    if (strcmp(fst, "ext4") == 0 || strcmp(fst, "ext3") == 0 || strcmp(fst, "ext2") == 0 ||
-        strcmp(fst, "vfat") == 0 || strcmp(fst, "fat") == 0 || strcmp(fst, "msdos") == 0 ||
-        strcmp(fst, "iso9660") == 0) {
+    /* Type dispatch is the registry's job now -- one table lookup instead of
+     * this strcmp chain, and the very same table fsopen(2) resolves through.
+     * proc/sys/debug use the target path as their prefix (they used to ignore
+     * it and always activate at /proc, /sys, /debug). */
+    char src[GNUOS_PATH_MAX];
+    const char *dev = NULL;
+    if (usrc) {
         if (!user_ptr_ok(usrc, 1))
             return -E_FAULT;
-        char src[32];
         strncpy(src, (const char *)(uintptr_t)usrc, sizeof(src) - 1);
         src[sizeof(src) - 1] = 0;
-        const char *dev      = src;
-        if (strncmp(dev, "/dev/", 5) == 0)
-            dev += 5; /* the VFS dev table drops the prefix */
-        return vfs_mount_bdev(abs, dev);
+        dev = src;
     }
-
-    return -E_NODEV;
+    const char *mdata = NULL;
+    if (udata) {
+        if (!user_ptr_ok(udata, 1))
+            return -E_FAULT;
+        mdata = (const char *)(uintptr_t)udata;
+    }
+    return vfs_mount_fs(abs, fst, dev, mdata);
 }
 
 static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
