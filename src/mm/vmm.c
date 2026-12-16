@@ -1360,6 +1360,18 @@ int vmm_swap_restore(addrspace_t *as, uint64_t vaddr)
     return 1;
 }
 
+/* mlockall(2)/munlockall(2).  Per-address-space granularity is exactly what
+ * those two calls promise; mlock(2)/munlock(2) on a byte range would need
+ * per-PTE bookkeeping the evictor does not keep, so those stay unimplemented
+ * rather than pretending a range was pinned. */
+int vmm_mlock_all(addrspace_t *as, int on)
+{
+    if (!as)
+        return -1;
+    as->mlock_all = on ? 1 : 0;
+    return 0;
+}
+
 /* Evict a few anonymous user pages.  Called from the tick when free memory
  * dips under SWAP_LOWMARK_FRAMES.  One pass touches one address space
  * (round robin) and evicts at most a handful of pages, so the tick never
@@ -1376,6 +1388,10 @@ int vmm_swap_scan(void)
         unsigned     slot = (cursor + n) % MAX_ADDRSPACES;
         addrspace_t *as   = &g_spaces[slot];
         if (!as->refs || !as->pml4_phys)
+            continue;
+        /* mlockall(MCL_CURRENT|MCL_FUTURE): the owner pinned this space, so
+         * every page in it is off limits to the evictor until munlockall. */
+        if (as->mlock_all)
             continue;
 
         for (int r = 0; r < as->nmmaps && evicted < 8; r++) {

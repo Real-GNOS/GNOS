@@ -99,6 +99,16 @@ typedef struct addrspace {
     int cg;
 
     /*
+     * mlockall(2): the owner asked for this whole address space to stay
+     * resident.  Honouring it is one line in the swap scan -- vmm_swap_scan()
+     * skips a pinned space entirely -- because the eviction pass works per
+     * address space, not per PTE.  The flag deliberately does not survive
+     * fork(): a fresh space starts at zero, exactly as Linux drops the lock
+     * across fork(2); threads share the space and therefore share the flag.
+     */
+    uint8_t mlock_all;
+
+    /*
      * Anonymous/file mappings handed out in this address space, shared by
      * every thread that runs on it (clone(CLONE_VM) shares the page tables
      * and these records).  Keeping them here -- not per-proc -- means a
@@ -249,6 +259,12 @@ int vmm_cow_break(addrspace_t *as, uint64_t va);
 /* Swap: evict a few anonymous user pages (tick callback under memory
  * pressure) and restore a swapped page on fault (fault_back_lazy hook). */
 int vmm_swap_scan(void);
+
+/* mlockall(2)/munlockall(2): pin or unpin the whole space.  This only flips
+ * the swap-scan bypass -- it does not prefault, so pages the process never
+ * touched stay non-resident, exactly like Linux' MCL_CURRENT on an untouched
+ * mapping.  Returns 0 on success, -1 on a NULL space. */
+int vmm_mlock_all(addrspace_t *as, int on);
 int vmm_swap_restore(addrspace_t *as, uint64_t vaddr);
 
 /* True when the page holding `va` is a fork() page still being shared, i.e.

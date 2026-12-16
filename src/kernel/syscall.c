@@ -7807,6 +7807,69 @@ int64_t __x64_sys_execve(regs_t *r)
     return ret;
 }
 
+/* execveat(322): execve with a dirfd and flags.
+ *
+ * Two forms matter in practice: (dirfd, "relative/path") which is how
+ * fexecve-free code re-execs a sibling binary, and AT_EMPTY_PATH on an fd
+ * that is already open, which is the fexecve() path.  The empty form resolves
+ * backwards through vfs_file_path() -- the same trick path_at() uses for a
+ * dirfd, but applied to the file itself.  AT_SYMLINK_NOFOLLOW is accepted and
+ * ignored: resolve() here does not follow symlinks on the final component
+ * anyway, so refusing the flag would reject a call we do honour.
+ */
+int64_t __x64_sys_execveat(regs_t *r)
+{
+    int      dirfd = (int)r->rdi;
+    uint64_t upath = r->rsi;
+    uint64_t a2    = r->rdx;
+    uint64_t a3    = r->r10;
+    uint64_t flags = r->r8;
+    char     abs[GNUOS_PATH_MAX];
+    int64_t  ret;
+
+    if (flags & ~(uint64_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
+        return -E_INVAL;
+    if (!upath || !user_ptr_ok(upath, 1))
+        return -E_FAULT;
+
+    const char *path = (const char *)(uintptr_t)upath;
+    if (path[0] == '\0') {
+        if (!(flags & AT_EMPTY_PATH))
+            return -E_NOENT;
+        if (dirfd == AT_FDCWD)
+            return -E_BADF;
+        const char *self = vfs_file_path(fd_handle(dirfd));
+        if (!self)
+            return -E_BADF;
+        strncpy(abs, self, GNUOS_PATH_MAX - 1);
+        abs[GNUOS_PATH_MAX - 1] = '\0';
+    } else {
+        ret = path_at(dirfd, upath, abs);
+        if (ret < 0)
+            return ret;
+        /* Same magic link execve honours: the kernel knows the answer. */
+        if (strcmp(abs, "/proc/self/exe") == 0) {
+            proc_t *cp = proc_current();
+            if (!cp || !cp->exe_path[0])
+                return -E_NOENT;
+            strncpy(abs, cp->exe_path, sizeof(abs) - 1);
+            abs[sizeof(abs) - 1] = '\0';
+        }
+    }
+
+    int n = collect_vec(a2, g_argv);
+    if (n < 0)
+        return n;
+    n = collect_vec(a3, g_envp);
+    if (n < 0)
+        return n;
+
+    ret = proc_execve(abs, g_argv, g_envp, r);
+    if (ret == 0)
+        return SYS_FRAME_REPLACED;
+    return ret;
+}
+
 int64_t __x64_sys_wait4(regs_t *r)
 {
     uint64_t nr __attribute__((unused)) = r->rax;

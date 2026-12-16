@@ -1258,6 +1258,7 @@ struct sock_filter {
 #define SYS_lremovexattr      198
 #define SYS_fremovexattr      199
 #define SYS_mlockall          151
+#define SYS_munlockall        152
 #define SYS_pivot_root        155
 #define SYS_swapoff           168
 #define SYS_quotactl          179
