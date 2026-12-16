@@ -17,10 +17,9 @@
  *     without that feature, so the fallback engages.  For calls with no
  *     fallback the stub is intentionally a failure: silently pretending
  *     success would leave a caller believing a filter, a mount or a new root
- *     was installed when it was not.  Still stubbed: pivot_root (blocked on
- *     a single-volume VFS, see its comment), quotactl, name_to_handle_at /
- *     open_by_handle_at, fanotify_*, fsopen/fsconfig/fsmount/fspick and
- *     io_uring_*.
+ *     was installed when it was not.  Still stubbed: quotactl, fanotify_*,
+ *     fsopen/fsconfig/fsmount/fspick and io_uring_* (pivot_root used to live
+ *     on this list: it needed a multi-volume VFS, which now exists).
  *
  * The xattr table is kernel-global and volatile: it survives neither reboot
  * nor re-mount.  That is enough for systemd's cgroup bookkeeping, which sets
@@ -337,19 +336,89 @@ int64_t __x64_sys_mknodat(regs_t *r)
 
 /* ---- honest stubs ------------------------------------------------------ */
 
-/* pivot_root stays -ENOSYS, and the reason is not this stub: the VFS holds
- * exactly one ext2 instance (static ext2_t g_fs in fs/core/vfs.c) and the
- * mount table has no per-volume backend, so there is no second real
- * filesystem to make the new root.  Pivoting onto a tmpfs would return 0
- * and hand the caller an empty root -- the failure systemd cannot recover
- * from.  The prerequisite is multi-volume support (per-mount ext2_t plus
- * path routing into it), not a syscall body; see the report shipped with
- * this change. */
+/* pivot_root(2) -------------------------------------------------------
+ *
+ * vfs_pivot_root() does the namespace swing; what lives here is the part the
+ * VFS cannot know -- permission, and what the swing means for each task's
+ * cwd and root.  Both the "someone would be stranded" refusal (EBUSY) and the
+ * caller's own path fix-up are Linux behaviour, not conveniences.
+ */
+static int path_under(const char *path, const char *root)
+{
+    size_t n = strlen(root);
+    if (!path || !path[0] || !root || !root[0])
+        return 0;
+    if (strncmp(path, root, n) != 0)
+        return 0;
+    return path[n] == 0 || path[n] == '/';
+}
+
+/* Re-express one namespace path after the swing: inside the new root it loses
+ * that prefix, outside it the whole old tree is now under put_rel. */
+static void path_rebase(char *path, const char *new_root, const char *put_rel)
+{
+    size_t n = strlen(new_root);
+    if (path_under(path, new_root)) {
+        if (path[n] == 0) {
+            path[0] = '/';
+            path[1] = 0;
+            return;
+        }
+        memmove(path, path + n, strlen(path + n) + 1);
+        return;
+    }
+    size_t a = strlen(put_rel), b = strlen(path);
+    if (a + b + 1 > GNUOS_PATH_MAX) {
+        strncpy(path, put_rel, GNUOS_PATH_MAX - 1);
+        path[GNUOS_PATH_MAX - 1] = 0;
+        return;
+    }
+    char tmp[GNUOS_PATH_MAX];
+    memcpy(tmp, put_rel, a);
+    memcpy(tmp + a, path, b + 1);
+    memcpy(path, tmp, a + b + 1);
+}
+
 int64_t __x64_sys_pivot_root(regs_t *r)
 {
-    if (!r->rdi || !r->rsi)
+    proc_t *p = proc_current();
+    if (!p)
         return -E_INVAL;
-    return -E_NOSYS;
+    if (!(p->cap_effective & CAP_TO_BIT(CAP_SYS_ADMIN)))
+        return -E_PERM;
+
+    char new_root[GNUOS_PATH_MAX], put_old[GNUOS_PATH_MAX];
+    int  rc = path_abs(r->rdi, new_root);
+    if (rc < 0)
+        return rc;
+    rc = path_abs(r->rsi, put_old);
+    if (rc < 0)
+        return rc;
+
+    /* Linux refuses to strand anyone: if another task's root or cwd would end
+     * up outside the new root, the swing is EBUSY.  This is the check Debian's
+     * switch_root never trips (run from init, alone), and the reason a busy
+     * box cannot pivot out from under its own processes. */
+    for (int pid = 1; pid < MAX_PROCS; pid++) {
+        proc_t *q = proc_by_pid(pid);
+        if (!q || q == p)
+            continue;
+        if (!path_under(q->cwd, new_root))
+            return -E_BUSY;
+        if (q->chroot[0] && !path_under(q->chroot, new_root))
+            return -E_BUSY;
+    }
+
+    rc = vfs_pivot_root(new_root, put_old);
+    if (rc < 0)
+        return rc;
+
+    /* The caller survives the swing with paths that still mean something. */
+    const char *put_rel = put_old + strlen(new_root);
+    path_rebase(p->cwd, new_root, put_rel);
+    if (p->chroot[0])
+        path_rebase(p->chroot, new_root, put_rel);
+    return 0;
 }
 
 /* ---- mlockall(151) / munlockall(152) ---------------------------------

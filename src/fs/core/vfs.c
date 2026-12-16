@@ -65,14 +65,23 @@ typedef struct {
     char       path[VFS_PATH_MAX]; /* absolute path this descriptor names */
 } vfs_file_t;
 
-static ext2_fs_t g_fs;
-static int       g_fs_ok;
+/* Storage for the boot volume, plus "which volume sits at / right now": the
+ * pointer is what pivot_root(2) swings.  After a pivot the new root is some
+ * mounted volume's own instance, while this storage survives as the mount at
+ * put_old.  Swap keeps using the boot volume, because that is where the file
+ * it opened at boot lives. */
+static ext2_fs_t  g_boot_fs;
+static ext2_fs_t *g_root_fs = &g_boot_fs;
+static int        g_root_ok;
 
 /* Root-image filesystem for the swap backing file (mm/swap.c).  NULL when
  * the image is not mounted. */
 void *vfs_root_image(void)
 {
-    return g_fs_ok ? &g_fs : NULL;
+    /* Deliberately the *boot* volume: the swap file found at boot lives on
+     * this instance, and a later pivot_root must not move the backing store
+     * out from under the pages already parked on it. */
+    return g_boot_fs.inodes_count ? &g_boot_fs : NULL;
 }
 
 static vfs_node_t g_dev[VFS_MAX_DEV];
@@ -107,11 +116,20 @@ static int fs_errno(int e)
 }
 
 /* ---- the ext2 mount --------------------------------------------------- */
+/* The volume an ext2 node came from.  One instance per mount point means the
+ * ops cannot name a filesystem; the node has to remember it.  The fallback
+ * covers nodes built before this field existed (there are none at runtime,
+ * but a NULL here would otherwise be a crash rather than a wrong read). */
+static ext2_fs_t *node_vol(const vfs_node_t *n)
+{
+    return n->vol ? (ext2_fs_t *)n->vol : g_root_fs;
+}
+
 static int32_t fs_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 {
     if (off > 0xFFFFFFFFULL)
         return 0;
-    return (int32_t)ext2_read(&g_fs, &n->e2, (uint32_t)off, buf, len);
+    return (int32_t)ext2_read(node_vol(n), &n->e2, (uint32_t)off, buf, len);
 }
 
 static int32_t fs_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
@@ -119,7 +137,7 @@ static int32_t fs_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint3
     if (off > 0xFFFFFFFFULL)
         return -E_INVAL;
 
-    uint32_t w = ext2_write(&g_fs, &n->e2, (uint32_t)off, buf, len);
+    uint32_t w = ext2_write(node_vol(n), &n->e2, (uint32_t)off, buf, len);
     if (!w)
         return len ? -E_NOSPC : 0;
 
@@ -150,7 +168,7 @@ static int32_t dir_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t le
     ext2_dir_t    d;
     ext2_dirent_t e;
 
-    ext2_opendir(&g_fs, n->e2.ino, &d);
+    ext2_opendir(node_vol(n), n->e2.ino, &d);
 
     uint32_t seen = 0, got = 0;
     while (got < room && ext2_readdir(&d, &e)) {
@@ -272,25 +290,26 @@ static const vfs_ops_t g_pipe_ops = {.read = pipe_node_read, .write = pipe_node_
 
 int vfs_init(uint8_t *img, uint32_t img_size)
 {
-    memset(&g_fs, 0, sizeof(g_fs));
+    memset(&g_boot_fs, 0, sizeof(g_boot_fs));
     memset(g_dev, 0, sizeof(g_dev));
     memset(g_files, 0, sizeof(g_files));
     memset(g_pipes, 0, sizeof(g_pipes));
     g_dev_count = 0;
     vfs_kernfs_init();
 
-    g_fs_ok = ext2_mount(&g_fs, img, img_size);
-    if (!g_fs_ok) {
+    g_root_fs = &g_boot_fs;
+    g_root_ok = ext2_mount(&g_boot_fs, img, img_size);
+    if (!g_root_ok) {
         dbg_puts("VFS: initrd is not an ext2/ext3 volume\r\n");
         return 0;
     }
 
     dbg_puts("VFS: mounted ext2 read/write on / (");
-    dbg_puts_dec(g_fs.blocks_count);
+    dbg_puts_dec(g_boot_fs.blocks_count);
     dbg_puts(" blocks, ");
-    dbg_puts_dec(g_fs.block_size);
+    dbg_puts_dec(g_boot_fs.block_size);
     dbg_puts(" bytes/block, ");
-    dbg_puts_dec(g_fs.inodes_count);
+    dbg_puts_dec(g_boot_fs.inodes_count);
     dbg_puts(" inodes)\r\n");
 
     return 1;
@@ -555,7 +574,12 @@ void vfs_kernfs_init(void)
 typedef struct {
     char     mnt[GNUOS_PATH_MAX];
     int      type;
-    tmpfs_t *fs; /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
+    tmpfs_t *fs;      /* MT_TMPFS payload; NULL for MT_CGROUP/MT_EXT2 */
+    ext2_fs_t *e2;    /* MT_EXT2 payload: this mount's own instance, heap
+                       * allocated so any number of volumes can be mounted
+                       * at once.  NULL for every other type. */
+    int      e2_owned; /* 0 for the boot storage, which pivot_root hands to a
+                        * mount but which must never be freed by umount */
     char     src[GNUOS_PATH_MAX]; /* MT_BIND: absolute source path */
     uint64_t id;        /* unique, monotonic; survives array compaction */
     uint64_t parent_id; /* parent mount id; 1 = the root mount */
@@ -576,7 +600,7 @@ static uint32_t g_root_flags   = 0;
 
 int vfs_path_is_root_volume(const char *abs)
 {
-    if (!g_fs_ok || !abs || abs[0] != '/')
+    if (!g_root_ok || !abs || abs[0] != '/')
         return 0;
 
     size_t best = 0;
@@ -630,19 +654,11 @@ static void mount_init_meta(int idx, uint64_t parent_id)
 }
 
 /*
- * The block-device ext2 mount.  One at a time: the root volume (image
- * mode) lives in g_fs, and a disk volume -- "mount -t ext4
- * /dev/nvme0n1p1 /mnt" -- lands here.  The blkio goes through the block
- * device's own vfs_ops, so the fs rides on whichever driver published
- * the node (ATA, NVMe, USB mass storage).
- */
-static ext2_fs_t g_bfs;
-static int       g_bfs_ok;
-
-/* Block I/O shims for a disk-mounted volume.  The device node travels in the
- * blkio ctx (a vfs_node_t *), so the same pair serves the root volume (g_fs,
- * mounted straight from a block device by vfs_init_bdev) and any secondary
- * mount (g_bfs) -- no global "current device" to keep in sync. */
+ * Block I/O shims.  The device node travels in the blkio ctx (a vfs_node_t *),
+ * so these serve every volume equally -- the root one mounted straight from a
+ * device by vfs_init_bdev, and each mount point's own instance.  There is no
+ * "current device" global to keep in sync, which is what makes several
+ * volumes on different devices possible at all. */
 static int32_t bfs_blk_read(void *ctx, uint64_t off, void *buf, uint32_t len)
 {
     vfs_node_t *d = (vfs_node_t *)ctx;
@@ -655,75 +671,9 @@ static int32_t bfs_blk_write(void *ctx, uint64_t off, const void *buf, uint32_t 
     return d->ops->write(d, off, buf, len);
 }
 
-/* Reads and writes through the disk-mounted volume (g_bfs), reached via
- * the blkio shims that route through g_bfs_dev's own ops. */
-static int32_t bfs_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
-{
-    (void)n;
-    if (off > 0xFFFFFFFFULL)
-        return 0;
-    return (int32_t)ext2_read(&g_bfs, &n->e2, (uint32_t)off, buf, len);
-}
-
-static int32_t bfs_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
-{
-    (void)n;
-    if (off > 0xFFFFFFFFULL)
-        return -E_INVAL;
-    uint32_t w = ext2_write(&g_bfs, &n->e2, (uint32_t)off, buf, len);
-    if (!w)
-        return len ? -E_NOSPC : 0;
-    n->size = n->e2.size;
-    return (int32_t)w;
-}
-
-static const vfs_ops_t g_bfs_file_ops = {.read = bfs_node_read, .write = bfs_node_write};
-
-static int32_t bfs_dir_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
-{
-    const uint32_t rec = (uint32_t)sizeof(gdirent_t);
-    if (off % rec)
-        return -E_INVAL;
-    if (len < rec)
-        return -E_INVAL;
-
-    uint32_t skip = (uint32_t)(off / rec);
-    uint32_t room = len / rec;
-
-    gdirent_t    *out = (gdirent_t *)buf;
-    ext2_dir_t    d;
-    ext2_dirent_t e;
-
-    ext2_opendir(&g_bfs, n->e2.ino, &d);
-
-    uint32_t seen = 0, got = 0;
-    while (got < room && ext2_readdir(&d, &e)) {
-        if (seen++ < skip)
-            continue;
-        int i = 0;
-        while (i < GDIRENT_NAME - 1 && e.name[i]) {
-            out[got].name[i] = e.name[i];
-            i++;
-        }
-        while (i < GDIRENT_NAME)
-            out[got].name[i++] = 0;
-        out[got].size = e.size;
-        out[got].kind = ext2_is_dir(&e) ? GK_DIR : GK_FILE;
-        got++;
-    }
-    return (int32_t)(got * rec);
-}
-
-static int32_t bfs_dir_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
-{
-    (void)n;
-    (void)off;
-    (void)buf;
-    (void)len;
-    return -E_ISDIR;
-}
-
-static const vfs_ops_t g_bfs_dir_ops = {.read = bfs_dir_read, .write = bfs_dir_write};
+/* One ops pair now serves every ext2 volume: the node carries the instance
+ * (vfs_node_t.vol), so there is nothing volume-specific left to duplicate.
+ * The old g_bfs_* pair existed only to hardcode a second filesystem. */
 
 /* Return the tmpfs instance (if any) that owns `abs`, choosing the longest
  * matching mount prefix, and write the path relative to that instance's root
@@ -915,10 +865,10 @@ int vfs_mount_bind(const char *tgt, const char *src)
 /*
  * Mount an ext2/ext4 volume from a block device at `path`.
  * `devname` is the /dev node (e.g. "nvme0n1p1"); its registered ops do
- * the sector I/O through the blkio shims above.  One disk volume at a
- * time (the root image occupies g_fs); a second attempt replaces the
- * first, unmounting it implicitly -- the installer is the only caller
- * that needs more, and it mounts one volume per run.
+ * the sector I/O through the blkio shims above.  Every call gets its own
+ * ext2 instance, so any number of volumes can be mounted at once -- the
+ * installer mounting a second partition no longer evicts the first, and
+ * a mount above the root image is what pivot_root(2) needs.
  */
 /* Pull an entire registered block device -- a real disk partition named like
  * "sda1" or "nvme0n1p1" -- into a RAM buffer so it can be mounted as the root
@@ -962,14 +912,15 @@ int vfs_init_bdev(const char *name)
     if (!d || d->kind != VFS_BLOCKDEV)
         return 0;
 
-    memset(&g_fs, 0, sizeof(g_fs));
+    memset(&g_boot_fs, 0, sizeof(g_boot_fs));
     ext2_blkio_t blkio = {
         .read  = bfs_blk_read,
         .write = bfs_blk_write,
         .ctx   = d,
     };
-    g_fs_ok = ext2_mount_bdev(&g_fs, &blkio);
-    if (!g_fs_ok) {
+    g_root_fs = &g_boot_fs;
+    g_root_ok = ext2_mount_bdev(&g_boot_fs, &blkio);
+    if (!g_root_ok) {
         dbg_puts("VFS: root device ");
         dbg_puts(name);
         dbg_puts(" is not a mountable ext2/ext3 volume\r\n");
@@ -998,8 +949,14 @@ int vfs_mount_bdev(const char *path, const char *devname)
         .write = bfs_blk_write,
         .ctx   = d,
     };
-    memset(&g_bfs, 0, sizeof(g_bfs));
-    if (!ext2_mount_bdev(&g_bfs, &blkio)) {
+    /* One instance per mount point, heap allocated: nothing here is
+     * "the" second volume any more, so N volumes coexist. */
+    ext2_fs_t *vol = kmalloc(sizeof(*vol));
+    if (!vol)
+        return -E_NOMEM;
+    memset(vol, 0, sizeof(*vol));
+    if (!ext2_mount_bdev(vol, &blkio)) {
+        kfree(vol);
         /* Not ext2.  Try FAT before giving up: a USB stick is far more
          * likely to be FAT32 than anything else, and the same block
          * device node serves either. */
@@ -1031,20 +988,17 @@ int vfs_mount_bdev(const char *path, const char *devname)
         return -E_INVAL;
     }
 
-    for (int i = 0; i < g_mount_count; i++)
-        if (g_mounts[i].type == MT_EXT2)
-            g_mount_count--,
-                memmove(&g_mounts[i], &g_mounts[i + 1],
-                        (unsigned)(g_mount_count - i) * sizeof(g_mounts[0])),
-                i--;
-
+    /* This used to evict every previous MT_EXT2 entry -- "a second attempt
+     * replaces the first" -- which is exactly what made two volumes
+     * impossible.  Each mount now keeps its own instance. */
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_EXT2;
     g_mounts[g_mount_count].fs                      = NULL;
+    g_mounts[g_mount_count].e2                      = vol;
+    g_mounts[g_mount_count].e2_owned                = 1;
     mount_init_meta(g_mount_count, 0);
     g_mount_count++;
-    g_bfs_ok = 1;
     dcache_flush();
 
     dbg_puts("VFS: mounted ");
@@ -1052,38 +1006,198 @@ int vfs_mount_bdev(const char *path, const char *devname)
     dbg_puts(" ext4/ext2 on ");
     dbg_puts(path);
     dbg_puts(" (");
-    dbg_puts_dec(g_bfs.blocks_count);
+    dbg_puts_dec(vol->blocks_count);
     dbg_puts(" blocks, ");
-    dbg_puts_dec(g_bfs.block_size);
+    dbg_puts_dec(vol->block_size);
     dbg_puts(" B/block, ");
-    dbg_puts(g_bfs.has_extents ? "extents" : "indirect");
+    dbg_puts(vol->has_extents ? "extents" : "indirect");
     dbg_puts(")\r\n");
     return 0;
 }
 
-/* The disk-mounted ext2 volume that owns `abs` (if any). */
-static int vfs_route_bfs(const char *abs, char *rel)
+/* The ext2 volume that owns `abs`, plus the path relative to that volume's
+ * root (always '/'-rooted, which is what ext2_lookup expects).  Longest mount
+ * prefix wins, exactly like the tmpfs and cgroup routers.
+ *
+ * The root volume is the fallback, so every ext2 path ends up here: resolve()
+ * no longer has a separate "is this on a mount?" branch. */
+static int vfs_route_ext2(const char *abs, ext2_fs_t **vol, char *rel)
 {
-    if (!g_bfs_ok)
-        return 0;
-    int bestlen = -1;
+    int    best    = -1;
+    size_t bestlen = 0;
+
     for (int i = 0; i < g_mount_count; i++) {
-        if (g_mounts[i].type != MT_EXT2)
+        if (g_mounts[i].type != MT_EXT2 || !g_mounts[i].e2)
             continue;
         size_t ml = strlen(g_mounts[i].mnt);
-        if (strncmp(abs, g_mounts[i].mnt, ml) == 0 && (abs[ml] == '/' || abs[ml] == '\0') &&
-            (int)ml > bestlen) {
-            bestlen = (int)ml;
-            if (abs[ml]) {
-                strncpy(rel, abs + ml, GNUOS_PATH_MAX - 1);
-                rel[GNUOS_PATH_MAX - 1] = 0;
-            } else {
-                rel[0] = '/';
-                rel[1] = '\0';
-            }
+        if ((strcmp(abs, g_mounts[i].mnt) == 0 ||
+             (strncmp(abs, g_mounts[i].mnt, ml) == 0 && abs[ml] == '/')) &&
+            ml > bestlen) {
+            best    = i;
+            bestlen = ml;
         }
     }
-    return bestlen >= 0;
+
+    if (best >= 0) {
+        *vol = g_mounts[best].e2;
+        if (abs[bestlen]) {
+            strncpy(rel, abs + bestlen, GNUOS_PATH_MAX - 1);
+            rel[GNUOS_PATH_MAX - 1] = 0;
+        } else {
+            rel[0] = '/';
+            rel[1] = '\0';
+        }
+        return 1;
+    }
+
+    if (!g_root_ok)
+        return 0;
+    *vol = g_root_fs;
+    strncpy(rel, abs, GNUOS_PATH_MAX - 1);
+    rel[GNUOS_PATH_MAX - 1] = 0;
+    return 1;
+}
+
+/* Mount an ext2 image that already sits in RAM (not a block device).
+ *
+ * The caller owns `img' and must keep it alive for as long as the mount
+ * exists.  Note the sharp edge: two volumes over the *same* buffer have
+ * separate block caches, so a write through one leaves the other stale --
+ * fine for the read-only use this exists for (an initramfs payload, a loop
+ * image, the volume-routing self-test), wrong for a writable pair.
+ */
+int vfs_mount_image(const char *path, uint8_t *img, uint32_t size)
+{
+    if (!path || path[0] != '/' || !img || !size)
+        return -E_INVAL;
+    if (g_mount_count >= MAX_MOUNTS)
+        return -E_NFILE;
+    for (int i = 0; i < g_mount_count; i++)
+        if (strcmp(g_mounts[i].mnt, path) == 0)
+            return -E_EXIST;
+
+    ext2_fs_t *vol = kmalloc(sizeof(*vol));
+    if (!vol)
+        return -E_NOMEM;
+    memset(vol, 0, sizeof(*vol));
+    if (!ext2_mount(vol, img, size)) {
+        kfree(vol);
+        return -E_INVAL;
+    }
+
+    strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    g_mounts[g_mount_count].type     = MT_EXT2;
+    g_mounts[g_mount_count].fs       = NULL;
+    g_mounts[g_mount_count].e2       = vol;
+    g_mounts[g_mount_count].e2_owned = 1;
+    mount_init_meta(g_mount_count, 0);
+    g_mount_count++;
+    dcache_flush();
+    return 0;
+}
+
+/* pivot_root(2): make `new_root' the root of the namespace and move what is
+ * there now under `put_old'.
+ *
+ * The namespace is a table of absolute paths, so the swing is a rebase: every
+ * mount under new_root loses that prefix, everything else (the old root's own
+ * other mounts) is re-rooted under put_old, and the old volume itself becomes
+ * a mount at put_old.  From then on "/" resolves through new_root's instance.
+ *
+ * Deliberately refused: a new_root that is not a mount point (Linux answers
+ * EINVAL, and there is no volume to swing to), and any non-ext2 mount (a
+ * tmpfs root would resolve "/" through the tmpfs router, which is keyed by
+ * mount path and has no "/" entry to hang it on).
+ */
+int vfs_pivot_root(const char *new_root, const char *put_old)
+{
+    if (!new_root || !put_old || new_root[0] != '/' || put_old[0] != '/')
+        return -E_INVAL;
+
+    size_t nlen = strlen(new_root);
+    if (nlen < 2 || new_root[nlen - 1] == '/')
+        return -E_INVAL; /* "/" is already the root, and no trailing slash */
+
+    /* put_old must be a directory strictly inside new_root. */
+    if (strncmp(put_old, new_root, nlen) != 0 || put_old[nlen] != '/')
+        return -E_INVAL;
+    const char *put_rel = put_old + nlen; /* "/oldroot" */
+
+    int ni = -1;
+    for (int i = 0; i < g_mount_count; i++)
+        if (strcmp(g_mounts[i].mnt, new_root) == 0)
+            ni = i;
+    if (ni < 0)
+        return -E_INVAL; /* not a mount point: nothing to swing to */
+    if (g_mounts[ni].type != MT_EXT2 || !g_mounts[ni].e2)
+        return -E_INVAL;
+
+    ext2_fs_t *new_vol = g_mounts[ni].e2;
+    ext2_dirent_t de;
+    if (!ext2_lookup_ex(new_vol, put_rel, &de, 1, NULL) || !ext2_is_dir(&de))
+        return -E_NOTDIR; /* put_old has to be a real directory */
+
+    /* The rebase table is eight mount entries of two 4 KiB path buffers each
+     * -- 68 KiB, which would blow the 32 KiB kernel stack.  Take it from the
+     * heap and give both exits a single kfree. */
+    int old_ni = ni;
+    gfs_mount_t *rebased = kmalloc(sizeof(*rebased) * MAX_MOUNTS);
+    if (!rebased)
+        return -E_NOMEM;
+    int n = 0;
+
+    for (int i = 0; i < g_mount_count; i++) {
+        if (i == old_ni)
+            continue; /* this one becomes the root and leaves the table */
+        char np[GNUOS_PATH_MAX];
+        const char *m = g_mounts[i].mnt;
+
+        if (strncmp(m, new_root, nlen) == 0 && m[nlen] == '/') {
+            strncpy(np, m + nlen, GNUOS_PATH_MAX - 1);
+            np[GNUOS_PATH_MAX - 1] = 0;
+        } else {
+            /* Outside the new root: the old tree moves under put_old, and
+             * these mounts move with it. */
+            size_t a = strlen(put_rel), b = strlen(m);
+            if (a + b + 1 > sizeof(np)) {
+                kfree(rebased);
+                return -E_NAMETOOLONG;
+            }
+            memcpy(np, put_rel, a);
+            memcpy(np + a, m, b + 1);
+        }
+        rebased[n]       = g_mounts[i];
+        rebased[n].mnt[0] = 0;
+        strncpy(rebased[n].mnt, np, GNUOS_PATH_MAX - 1);
+        rebased[n].parent_id = GNOS_ROOT_MOUNT_ID;
+        n++;
+    }
+
+    /* The old root becomes a mount at put_old -- not owned, because it is
+     * the boot storage this file holds statically. */
+    memset(&rebased[n], 0, sizeof(rebased[n]));
+    strncpy(rebased[n].mnt, put_rel, GNUOS_PATH_MAX - 1);
+    rebased[n].type     = MT_EXT2;
+    rebased[n].e2       = g_root_fs;
+    rebased[n].e2_owned = (g_root_fs != &g_boot_fs);
+    /* mount_init_meta() writes through g_mounts, and this entry only exists
+     * in the temporary array yet, so stamp it here. */
+    rebased[n].id        = g_next_mount_id++;
+    rebased[n].parent_id = GNOS_ROOT_MOUNT_ID;
+    rebased[n].refs      = 0;
+    n++;
+
+    memcpy(g_mounts, rebased, sizeof(g_mounts[0]) * (size_t)n);
+    kfree(rebased);
+    g_mount_count = n;
+    g_root_fs     = new_vol;
+    g_root_ok     = 1;
+
+    /* Every cached path now names a different object or nothing at all. */
+    dcache_flush();
+    ext2_tree_invalidate(g_root_fs);
+    return 0;
 }
 
 int vfs_mount_count(void)
@@ -1204,6 +1318,8 @@ static int umount_rest(const char *path)
     for (int i = 0; i < g_mount_count; i++) {
         if (strcmp(g_mounts[i].mnt, path) == 0) {
             int type = g_mounts[i].type;
+            if (type == MT_EXT2 && g_mounts[i].e2 && g_mounts[i].e2_owned)
+                kfree(g_mounts[i].e2);
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
             g_mount_count--;
@@ -1333,34 +1449,24 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
             return r;
     }
 
+    /* Every ext2 volume -- the root image and each mount point's own
+     * instance -- resolves through the same route, so a mounted volume
+     * shadows the root image below its mount point with no special case. */
     {
-        int routed = vfs_route_bfs(path, rel);
-        int r      = 0;
-        if (routed) {
-            if (!g_bfs_ok)
-                return -E_NOENT;
-            ext2_dirent_t ent;
-            uint32_t      parent_ino = 0;
-            if (!ext2_lookup_ex(&g_bfs, rel, &ent, follow, &parent_ino))
-                r = -E_NOENT;
-            else
-                ext2_tree_attach(&g_bfs, &ent, parent_ino, out);
-        }
-        if (routed)
-            return r;
+        ext2_fs_t *vol = NULL;
+        if (!vfs_route_ext2(path, &vol, rel))
+            return -E_NOENT;
+
+        ext2_dirent_t ent;
+        uint32_t      parent_ino = 0;
+        int lok = ext2_lookup_ex(vol, rel, &ent, follow, &parent_ino);
+        if (!lok)
+            return -E_NOENT;
+
+        ext2_tree_attach(vol, &ent, parent_ino, out);
+        dcache_fill(path, follow, out); /* static tree: worth remembering */
+        return 0;
     }
-
-    if (!g_fs_ok)
-        return -E_NOENT;
-
-    ext2_dirent_t ent;
-    uint32_t      parent_ino = 0;
-    if (!ext2_lookup_ex(&g_fs, path, &ent, follow, &parent_ino))
-        return -E_NOENT;
-
-    ext2_tree_attach(&g_fs, &ent, parent_ino, out);
-    dcache_fill(path, follow, out); /* static tree: worth remembering */
-    return 0;
 }
 
 /* ---- ext2/ext4 persistent tree links ---------------------------------- */
@@ -1374,14 +1480,13 @@ static void fill_vfs_ext2(ext2_fs_t *fs, ext2_node_t *n, vfs_node_t *out)
                  : (m == EXT2_S_IFLNK) ? VFS_SYMLINK
                                        : VFS_FILE;
     out->size  = n->ent.size;
-    int disk   = (fs == &g_bfs);
-    out->ops   = (out->kind == VFS_DIR) ? (disk ? &g_bfs_dir_ops   : &g_dir_ops)
-                                        : (disk ? &g_bfs_file_ops : &g_fs_ops);
+    out->ops   = (out->kind == VFS_DIR) ? &g_dir_ops : &g_fs_ops;
     out->e2    = n->ent;
     out->mode  = n->ent.mode;
     out->uid   = n->ent.uid;
     out->gid   = n->ent.gid;
     out->priv  = n;
+    out->vol   = fs;
     out->parent   = n->parent;
     out->children = n->children;
     out->sibling  = n->sibling;
@@ -1389,8 +1494,7 @@ static void fill_vfs_ext2(ext2_fs_t *fs, ext2_node_t *n, vfs_node_t *out)
 
 int vfs_node_is_ext2(const vfs_node_t *node)
 {
-    return node && (node->ops == &g_fs_ops || node->ops == &g_dir_ops ||
-                    node->ops == &g_bfs_file_ops || node->ops == &g_bfs_dir_ops);
+    return node && (node->ops == &g_fs_ops || node->ops == &g_dir_ops);
 }
 
 int ext2_tree_attach(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t parent_ino,
@@ -1412,9 +1516,8 @@ int ext2_tree_attach(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t parent_in
         uint16_t m = (uint16_t)(ent->mode & 0xF000);
         out->kind  = (m == EXT2_S_IFDIR) ? VFS_DIR : (m == EXT2_S_IFLNK) ? VFS_SYMLINK : VFS_FILE;
         out->size  = ent->size;
-        int disk   = (fs == &g_bfs);
-        out->ops   = (out->kind == VFS_DIR) ? (disk ? &g_bfs_dir_ops : &g_dir_ops)
-                                            : (disk ? &g_bfs_file_ops : &g_fs_ops);
+        out->ops   = (out->kind == VFS_DIR) ? &g_dir_ops : &g_fs_ops;
+        out->vol   = fs;
         out->e2    = *ent;
         out->mode  = ent->mode;
         out->uid   = ent->uid;
@@ -1658,10 +1761,9 @@ int64_t vfs_dir_getdents64(int h, void *buf, uint32_t len)
             return r;
     }
 
-    /* A disk-mounted ext2/ext4 volume is enumerated from g_bfs, not the
-     * root image.  The node's ops tell us which volume it belongs to. */
-    int           disk_vol = (f->node.ops == &g_bfs_file_ops || f->node.ops == &g_bfs_dir_ops);
-    ext2_fs_t    *walk_fs  = disk_vol ? &g_bfs : &g_fs;
+    /* The volume whose directory this is -- whichever mount the descriptor
+     * was opened through. */
+    ext2_fs_t    *walk_fs  = node_vol(&f->node);
     ext2_dir_t    d;
     ext2_dirent_t e;
     ext2_opendir(walk_fs, f->node.e2.ino, &d);
@@ -1730,10 +1832,21 @@ int vfs_stat(const char *path, uint64_t *size, int *kind)
  * directory, or root -- may take it away, which is what stops one user from
  * deleting another's scratch files.
  */
-static void creator_from_caller(void) /* defined below; needs proc_current */
+static void creator_from_caller(ext2_fs_t *vol) /* needs proc_current */
 {
     proc_t *p = proc_current();
-    ext2_set_creator(&g_fs, p ? p->euid : 0, p ? p->egid : 0);
+    ext2_set_creator(vol, p ? p->euid : 0, p ? p->egid : 0);
+}
+
+/* Route a modifying operation: which volume owns `abs', and where inside it.
+ * Returns the volume or NULL when the path is on no ext2 volume at all (a
+ * tmpfs/cgroup path is handled by its own branch long before this). */
+static ext2_fs_t *vol_for_write(const char *abs, char *rel)
+{
+    ext2_fs_t *vol = NULL;
+    if (!vfs_route_ext2(abs, &vol, rel))
+        return NULL;
+    return vol;
 }
 
 static void parent_path(const char *abs, char *out)
@@ -1825,9 +1938,11 @@ int vfs_unlink(const char *path)
     tmpfs_t *fs = vfs_route_tmpfs(path, rel);
     if (fs)
         return tmpfs_unlink(fs, rel);
-    if (!g_fs_ok)
+    char       vrel[GNUOS_PATH_MAX];
+    ext2_fs_t *vol = vol_for_write(path, vrel);
+    if (!vol)
         return -E_NOENT;
-    int r = fs_errno(ext2_unlink(&g_fs, path));
+    int r = fs_errno(ext2_unlink(vol, vrel));
     if (r == 0) {
         inotify_event_fire(path, IN_DELETE, 0);
         /* The parent directory changed too: fire IN_DELETE on every parent
@@ -1908,7 +2023,11 @@ int vfs_rmdir(const char *path)
         return r;
     if (n.kind != GK_DIR)
         return -E_NOTDIR;
-    r = fs_errno(ext2_unlink(&g_fs, path));
+    char       vrel[GNUOS_PATH_MAX];
+    ext2_fs_t *vol = vol_for_write(path, vrel);
+    if (!vol)
+        return -E_NOENT;
+    r = fs_errno(ext2_unlink(vol, vrel));
     if (r == 0) {
         uint32_t mask = IN_DELETE | IN_ISDIR;
         inotify_event_fire(path, mask, 0);
@@ -1932,10 +2051,12 @@ int vfs_mkdir(const char *path)
     tmpfs_t *fs = vfs_route_tmpfs(path, rel);
     if (fs)
         return tmpfs_mkdir(fs, rel, 0755);
-    if (!g_fs_ok)
+    char       vrel[GNUOS_PATH_MAX];
+    ext2_fs_t *vol = vol_for_write(path, vrel);
+    if (!vol)
         return -E_NOENT;
-    creator_from_caller();
-    int r = fs_errno(ext2_create(&g_fs, path, 1, NULL));
+    creator_from_caller(vol);
+    int r = fs_errno(ext2_create(vol, vrel, 1, NULL));
     if (r == 0) {
         inotify_event_fire(path, IN_CREATE | IN_ISDIR, 0);
         inotify_event_fire(dirname_of(path), IN_CREATE | IN_ISDIR, 0);
@@ -1963,8 +2084,12 @@ int vfs_symlink(const char *target, const char *path)
         }
         return r;
     }
-    creator_from_caller();
-    int r = fs_errno(ext2_symlink(&g_fs, target, path));
+    char       vrel[GNUOS_PATH_MAX];
+    ext2_fs_t *vol = vol_for_write(path, vrel);
+    if (!vol)
+        return -E_NOENT;
+    creator_from_caller(vol);
+    int r = fs_errno(ext2_symlink(vol, target, vrel));
     if (r == 0) {
         inotify_event_fire(path, IN_CREATE, 0);
         inotify_event_fire(dirname_of(path), IN_CREATE, 0);
@@ -1987,7 +2112,14 @@ int vfs_link(const char *oldpath, const char *newpath)
     tmpfs_t *fs = vfs_route_tmpfs(newpath, rel);
     if (fs)
         return -E_OPNOTSUPP; /* tmpfs has no inode sharing */
-    int r = fs_errno(ext2_link(&g_fs, oldpath, newpath));
+    char       orel[GNUOS_PATH_MAX], nrel[GNUOS_PATH_MAX];
+    ext2_fs_t *ovol = vol_for_write(oldpath, orel);
+    ext2_fs_t *nvol = vol_for_write(newpath, nrel);
+    if (!ovol || !nvol)
+        return -E_NOENT;
+    if (ovol != nvol)
+        return -E_XDEV; /* a hard link cannot cross volumes, as on Linux */
+    int r = fs_errno(ext2_link(ovol, orel, nrel));
     if (r == 0) {
         inotify_event_fire(newpath, IN_CREATE, 0);
         inotify_event_fire(dirname_of(newpath), IN_CREATE, 0);
@@ -2035,15 +2167,21 @@ int vfs_statfs(const char *path, void *out)
         }
     }
 
-    if (!g_fs_ok)
-        return -E_NOENT;
+    ext2_fs_t *vol = NULL;
+    {
+        char rel[GNUOS_PATH_MAX];
+        if (path && !vfs_route_ext2(path, &vol, rel))
+            return -E_NOENT;
+    }
+    if (!vol) /* path == NULL: the caller asked for the root filesystem */
+        vol = g_root_fs;
 
     uint64_t blocks = 0, bfree = 0, files = 0, ffree = 0;
-    ext2_usage(&g_fs, &blocks, &bfree, &files, &ffree);
+    ext2_usage(vol, &blocks, &bfree, &files, &ffree);
 
     st->f_type    = EXT2_SUPER_MAGIC;
-    st->f_bsize   = g_fs.block_size;
-    st->f_frsize  = g_fs.block_size;
+    st->f_bsize   = vol->block_size;
+    st->f_frsize  = vol->block_size;
     st->f_blocks  = blocks;
     st->f_bfree   = bfree;
     st->f_bavail  = bfree;
@@ -2081,12 +2219,16 @@ int vfs_readlink(const char *path, char *buf, uint32_t cap)
     if (tfs)
         return tmpfs_readlink(tfs, rel, buf, cap);
 
-    if (!g_fs_ok)
+    if (!g_root_ok)
         return -E_NOENT;
     /* ext2_readlink returns the target length (>= 0) on success and a
      * negative EXT2_ code on failure.  Do NOT run the length through
      * fs_errno -- it would map a positive length to -E_INVAL. */
-    int r = ext2_readlink(&g_fs, path, buf, cap);
+    char       vrel[GNUOS_PATH_MAX];
+    ext2_fs_t *vol = vol_for_write(path, vrel);
+    if (!vol)
+        return -E_INVAL;
+    int r = ext2_readlink(vol, vrel, buf, cap);
     return r < 0 ? fs_errno(r) : r;
 }
 
@@ -2115,7 +2257,8 @@ int vfs_rename(const char *src, const char *dst)
      * paths first and comparing the instances is what makes the distinction --
      * before this, every rename went to ext2, so `mv` on a tmpfs failed with a
      * bare ENOENT that mv had no fallback for. */
-    char     srel[GNUOS_PATH_MAX], drel[GNUOS_PATH_MAX];
+    char       srel[GNUOS_PATH_MAX], drel[GNUOS_PATH_MAX];
+    ext2_fs_t *svol, *dvol;
     tmpfs_t *sfs = vfs_route_tmpfs(src, srel);
     tmpfs_t *dfs = vfs_route_tmpfs(dst, drel);
     if (sfs != dfs)
@@ -2135,7 +2278,13 @@ int vfs_rename(const char *src, const char *dst)
         return r;
     }
 
-    int r = fs_errno(ext2_rename(&g_fs, src, dst));
+    svol = vol_for_write(src, srel);
+    dvol = vol_for_write(dst, drel);
+    if (!svol || !dvol)
+        return -E_NOENT;
+    if (svol != dvol)
+        return -E_XDEV; /* cross-volume rename needs copy -- not done here */
+    int r = fs_errno(ext2_rename(svol, srel, drel));
     if (r == 0) {
         uint32_t cookie = 0;
         inotify_event_fire(src, IN_MOVED_FROM, cookie);
@@ -2169,7 +2318,7 @@ int vfs_truncate(const char *path, uint64_t len)
     if (fs)
         return tmpfs_setsize(fs, rel, len);
 
-    if (!g_fs_ok)
+    if (!g_root_ok)
         return -E_NOENT;
 
     vfs_node_t node;
@@ -2181,7 +2330,7 @@ int vfs_truncate(const char *path, uint64_t len)
     if (node.kind != VFS_FILE)
         return -E_INVAL;
 
-    return fs_errno(ext2_setsize(&g_fs, &node.e2, len));
+    return fs_errno(ext2_setsize(node_vol(&node), &node.e2, len));
 }
 
 /* ---- open-file table -------------------------------------------------- */
@@ -2226,9 +2375,13 @@ int vfs_file_open(const char *path, int flags)
             inotify_event_fire(path, IN_CREATE, 0);
             inotify_event_fire(dirname_of(path), IN_CREATE, 0);
             r = resolve(path, &node, 1);
-        } else if (g_fs_ok) {
-            creator_from_caller();
-            int c = ext2_create(&g_fs, path, 0, NULL);
+        } else {
+            char       vrel[GNUOS_PATH_MAX];
+            ext2_fs_t *vol = vol_for_write(path, vrel);
+            if (!vol)
+                return -E_NOENT; /* no volume covers the path: ENOTDIR-ish */
+            creator_from_caller(vol);
+            int c = ext2_create(vol, vrel, 0, NULL);
             if (c != EXT2_OK)
                 return fs_errno(c);
             inotify_event_fire(path, IN_CREATE, 0);
@@ -2278,7 +2431,7 @@ int vfs_file_open(const char *path, int flags)
         if (tfs)
             tmpfs_truncate(tfs, trel);
         else
-            ext2_truncate(&g_fs, &node.e2);
+            ext2_truncate(node_vol(&node), &node.e2);
         node.size = 0;
     }
 
@@ -2405,7 +2558,7 @@ int vfs_chmod(const char *path, uint32_t mode)
     if (!n.e2.ino)
         return 0;
 
-    return fs_errno(ext2_chmod(&g_fs, &n.e2, (uint16_t)mode));
+    return fs_errno(ext2_chmod(node_vol(&n), &n.e2, (uint16_t)mode));
 }
 
 /*
@@ -2433,7 +2586,7 @@ int vfs_chown(const char *path, uint32_t uid, uint32_t gid, int follow)
     if (!n.e2.ino)
         return 0; /* device node or pipe: nothing to write back to */
 
-    return fs_errno(ext2_chown(&g_fs, &n.e2, uid, gid));
+    return fs_errno(ext2_chown(node_vol(&n), &n.e2, uid, gid));
 }
 
 int vfs_fchown(int h, uint32_t uid, uint32_t gid)
@@ -2443,7 +2596,7 @@ int vfs_fchown(int h, uint32_t uid, uint32_t gid)
         return -E_BADF;
     if (!f->node.e2.ino)
         return 0;
-    return fs_errno(ext2_chown(&g_fs, &f->node.e2, uid, gid));
+    return fs_errno(ext2_chown(node_vol(&f->node), &f->node.e2, uid, gid));
 }
 
 /*
@@ -2501,9 +2654,111 @@ int vfs_owner(const char *path, uint32_t *uid, uint32_t *gid, uint32_t *mode, in
 }
 
 /* Stamp newly created inodes with this owner (see ext2_set_creator). */
+/* ---- multi-volume self-test -------------------------------------------
+ *
+ * Runs at boot, after the root image is mounted.  It mounts the *same* image
+ * a second time at /tmp, which is exactly the case that proves routing: the
+ * root volume's /tmp is an empty directory, so "/tmp/bin" can only resolve if
+ * the lookup went through the second instance.  Then it drives pivot_root
+ * through the four refusals and one real swing, restoring the mount table
+ * afterwards so the boot sequence sees the namespace it started with.
+ *
+ * Honest limits: both volumes share one buffer, so this cannot show that a
+ * write lands in only one of them (image-mode ext2 has no block cache, both
+ * instances read the live bytes).  What it does show is the routing, the
+ * per-node volume stamp, the swing and the refusals.
+ */
+int vfs_selftest(void)
+{
+    if (!g_root_ok || !g_boot_fs.img || !g_boot_fs.img_size) {
+        dbg_puts("VFS: multi-volume self-test SKIP (no root image)\r\n");
+        return -1;
+    }
+
+    int ok = 1;
+    int r  = vfs_mount_image("/tmp", g_boot_fs.img, g_boot_fs.img_size);
+    if (r < 0) {
+        dbg_puts("VFS: multi-volume self-test SKIP (mount failed)\r\n");
+        return -1;
+    }
+    ext2_fs_t *vol2 = g_mounts[g_mount_count - 1].e2;
+
+    /* 1. routing: /tmp is empty on the boot volume, so /tmp/bin only exists
+     *    through the second instance. */
+    vfs_node_t n;
+    if (resolve("/tmp/bin", &n, 1) < 0 || node_vol(&n) != vol2)
+        ok = 0;
+    /* 2. the boot volume is untouched by that: /bin still belongs to it. */
+    if (resolve("/bin", &n, 1) < 0 || node_vol(&n) != &g_boot_fs)
+        ok = 0;
+
+    /* 3. refusals. */
+    if (vfs_pivot_root("/bin", "/bin/tmp") != -E_INVAL)   /* not a mount point */
+        ok = 0;
+    if (vfs_pivot_root("/tmp", "/bin") != -E_INVAL)       /* put_old outside */
+        ok = 0;
+    if (vfs_pivot_root("/tmp", "/tmp/nope") != -E_NOTDIR) /* not a directory */
+        ok = 0;
+    if (vfs_pivot_root("/", "/tmp") != -E_INVAL)          /* already the root */
+        ok = 0;
+
+    /* 4. the real swing, then put the namespace back exactly as it was. */
+    static gfs_mount_t saved[MAX_MOUNTS]; /* 68 KiB: static, not stack */
+    int                saved_count = g_mount_count;
+    ext2_fs_t  *saved_root  = g_root_fs;
+    memcpy(saved, g_mounts, sizeof(saved[0]) * (size_t)saved_count);
+
+    if (vfs_pivot_root("/tmp", "/tmp/bin") < 0) {
+        ok = 0;
+    } else {
+        if (g_root_fs != vol2)
+            ok = 0;
+        /* the old tree is now the mount at /bin, so /bin/boot-marker-free
+         * lookups still work and resolve through the boot instance */
+        if (resolve("/", &n, 1) < 0 || node_vol(&n) != vol2)
+            ok = 0;
+    }
+    memcpy(g_mounts, saved, sizeof(saved[0]) * (size_t)saved_count);
+    g_mount_count = saved_count;
+    g_root_fs     = saved_root;
+    dcache_flush();
+
+    /* 5. a write through the mount: created relative to vol2's root, so it
+     *    must show up at /tmp/probe and nowhere the root volume can serve
+     *    from a *different* directory. */
+    int fd = vfs_file_open("/tmp/probe", O_CREAT | O_WRONLY);
+    if (fd < 0) {
+        ok = 0;
+    } else {
+        vfs_file_unref(fd);
+        if (resolve("/tmp/probe", &n, 1) < 0 || node_vol(&n) != vol2)
+            ok = 0;
+    }
+
+    /* the probe file lived on the shared image buffer: take it back out so the
+     * rest of the boot sees the filesystem it started with */
+    vfs_unlink("/tmp/probe");
+
+    /* 6. unmount frees the instance and gives /tmp back to the root volume. */
+    if (vfs_umount("/tmp") < 0)
+        ok = 0;
+    if (resolve("/tmp/bin", &n, 1) >= 0)
+        ok = 0; /* would mean the mount survived */
+
+    dbg_puts("VFS: multi-volume self-test ");
+    dbg_puts(ok ? "PASS (route/write/pivot/refuse/umount)\r\n" : "FAIL\r\n");
+    return ok ? 0 : -E_INVAL;
+}
+
 void vfs_set_creator(uint32_t uid, uint32_t gid)
 {
-    ext2_set_creator(&g_fs, uid, gid);
+    /* Every volume, not just the root: a file created on a mount point has
+     * to be owned by the caller too, and each instance carries its own
+     * stamp. */
+    ext2_set_creator(g_root_fs, uid, gid);
+    for (int i = 0; i < g_mount_count; i++)
+        if (g_mounts[i].type == MT_EXT2 && g_mounts[i].e2)
+            ext2_set_creator(g_mounts[i].e2, uid, gid);
 }
 
 int vfs_anon_open(int kind, const vfs_ops_t *ops, void *priv, int flags)

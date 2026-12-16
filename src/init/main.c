@@ -723,6 +723,10 @@ void kernel_main(void)
     /* syscall compatibility layer: the parts that need no process context
      * (clock anchor, mlockall flag, mempolicy rule, clone3 validation). */
     sys_compat_selftest();
+    /* VFS: mount the root image a second time, prove lookups and writes route
+     * per volume, then swing the namespace with pivot_root and put it back.
+     * Runs here because the root image is mounted and no task exists yet. */
+    vfs_selftest();
     slab_init();
     pagecache_init();
     pagecache_selftest();

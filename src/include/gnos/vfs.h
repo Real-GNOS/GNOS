@@ -221,6 +221,11 @@ typedef struct vfs_node {
     uint32_t         uid;  /* owning user  */
     uint32_t         gid;  /* owning group */
     ext2_dirent_t    e2;   /* valid when the node lives on the ext2 mount */
+    /* The volume this node lives on (ext2_fs_t*).  One ext2 instance per
+     * mount point means the ops can no longer hardcode "the" filesystem:
+     * every read/write has to go back to the volume the inode came from.
+     * NULL for tmpfs/kernfs/devtmpfs nodes, which carry their own state. */
+    void            *vol;
 } vfs_node_t;
 
 /* The absolute path a descriptor was opened with.  Lets fchdir() and a
@@ -371,6 +376,20 @@ int vfs_umount(const char *path);
  * Without this the file lists only the three static entries, and anything
  * that consults it to decide what is already mounted -- `mount -a`, OpenRC's
  * localmount -- would mount /run a second time on every pass. */
+/* Mount an in-RAM ext2 image at `path'.  The caller owns the buffer and must
+ * keep it alive; two mounts of one buffer do not share a block cache. */
+int         vfs_mount_image(const char *path, uint8_t *img, uint32_t size);
+
+/* pivot_root(2) namespace swing: `new_root' must be a mounted ext2 volume and
+ * `put_old' a directory inside it.  On success "/" resolves through the new
+ * volume and the old tree is reachable at put_old. */
+int         vfs_pivot_root(const char *new_root, const char *put_old);
+
+/* Boot-time proof that volumes route independently and that pivot_root both
+ * refuses bad input and swings correctly.  0 on pass, -1 when there is no
+ * image to test against, -EINVAL on a failed assertion. */
+int         vfs_selftest(void);
+
 int         vfs_mount_count(void);
 const char *vfs_mount_path(int i);
 
