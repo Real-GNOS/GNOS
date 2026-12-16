@@ -41,6 +41,8 @@
 #include <gnos/timer.h>     /* timer_ticks, timer_boot_epoch, SCHED_HZ */
 #include <gnos/capabilities.h> /* CAP_IPC_LOCK, CAP_SYS_TIME */
 #include <gnos/debugcon.h>  /* dbg_puts: boot self-test output */
+#include <gnos/ext2.h>      /* inode identity for open_by_handle_at */
+#include <gnos/swap.h>      /* swap_off for swapoff(168) */
 
 /* The v2 handlers are generated in syscall.c.  preadv/pwritev differ from
  * v2 only by the absence of the flags argument, which the v2 handler ignores
@@ -390,13 +392,40 @@ int64_t __x64_sys_munlockall(regs_t *r)
     return vmm_mlock_all(p->as, 0) < 0 ? -E_INVAL : 0;
 }
 
-/* swap is a fixed /swapfile managed internally; accept the teardown. */
+/* ---- swapoff(168) ----------------------------------------------------
+ *
+ * This used to `return 0` while doing nothing, which is the worst answer
+ * available: `swapoff -a` reported success with every swapped page still
+ * parked on /swapfile.  Now it drains first -- every swapped PTE in every
+ * address space is faulted back in -- and only then disables the area; if a
+ * page cannot be brought back (out of memory) it refuses with E_BUSY instead
+ * of leaving dangling references to a store it just turned off.
+ *
+ * One-way: there is no swapon(2) on this kernel (/swapfile is found at boot
+ * by swap_init), so once the area is off it stays off until reboot.
+ */
 int64_t __x64_sys_swapoff(regs_t *r)
 {
-    (void)r;
-    return 0;
+    char abs[GNUOS_PATH_MAX];
+    int  rc = path_abs(r->rdi, abs);
+
+    if (rc < 0)
+        return rc;
+    if (strcmp(abs, "/swapfile") != 0)
+        return -E_INVAL; /* Linux: swapoff on a non-swap path is EINVAL */
+    return swap_off();
 }
 
+/* ---- quotactl(179) ---------------------------------------------------
+ *
+ * Stays -ENOSYS on purpose.  There is no quota subsystem here: no dquot
+ * objects, no per-inode usage accounting, no Q_QUOTAON to open a quota file
+ * against.  A "no limits configured" reply (zeros from Q_GETINFO) would be
+ * literally true and still wrong, because callers read it as "quota is
+ * supported and currently unset" and then try to set limits -- which would
+ * return success and enforce nothing.  ENOSYS is what Linux returns from a
+ * kernel built without CONFIG_QUOTA, and that is the honest description.
+ */
 int64_t __x64_sys_quotactl(regs_t *r)
 {
     (void)r;
@@ -523,12 +552,47 @@ int64_t __x64_sys_get_mempolicy(regs_t *r)
     return 0;
 }
 
-/* KCMP_FILE: two fds are "equal" only when numerically equal. */
+/* ---- kcmp(312) -------------------------------------------------------
+ *
+ * KCMP_FILE asks "do these two descriptors, possibly in two different
+ * processes, refer to the same open file description?"  Comparing the
+ * numbers answers a different question -- 3 and 3 in two processes are
+ * almost never the same file -- so this walks both PCBs and compares the
+ * handles the VFS issued.  That is exactly the identity Linux compares
+ * (struct file *), just named differently here.
+ *
+ * Permission follows ptrace: you may compare yourself against anyone, and
+ * anyone against anybody only with CAP_SYS_PTRACE.
+ */
 int64_t __x64_sys_kcmp(regs_t *r)
 {
-    if ((uint32_t)r->rdx != 0) /* only type 0 (KCMP_FILE) is meaningful */
+    int    pid1 = (int)r->rdi;
+    int    pid2 = (int)r->rsi;
+    int    type = (int)r->rdx;
+    int    fd1  = (int)r->r10;
+    int    fd2  = (int)r->r8;
+    proc_t *self = proc_current();
+
+    if (type != 0 /* KCMP_FILE */)
         return -E_INVAL;
-    return (r->r10 == r->r8) ? 0 : 1;
+
+    proc_t *p1 = proc_by_pid(pid1);
+    proc_t *p2 = proc_by_pid(pid2);
+    if (!p1 || !p2)
+        return -E_SRCH;
+
+    int can_peek = self && (self == p1 || self == p2);
+    if (!can_peek && !(self && (self->cap_effective & CAP_TO_BIT(CAP_SYS_PTRACE))))
+        return -E_PERM;
+
+    if (fd1 < 0 || fd2 < 0 || fd1 >= PROC_MAX_FD || fd2 >= PROC_MAX_FD)
+        return -E_BADF;
+    int h1 = p1->fds[fd1];
+    int h2 = p2->fds[fd2];
+    if (h1 < 0 || h2 < 0)
+        return -E_BADF;
+
+    return h1 == h2 ? 0 : 1;
 }
 
 int64_t __x64_sys_fanotify_init(regs_t *r)
@@ -543,16 +607,197 @@ int64_t __x64_sys_fanotify_mark(regs_t *r)
     return -E_NOSYS;
 }
 
+/* ---- name_to_handle_at(303) / open_by_handle_at(304) -----------------
+ *
+ * A file handle has to name an inode rather than a path, because the caller
+ * is explicitly allowed to rename or unlink between the two calls -- that is
+ * the entire contract, and it is what makes a path-hash "handle" useless.
+ * So the payload is ext2's own identity: {i_ino, i_generation}.  Generation
+ * is what catches an inode number being reused after an unlink; when the
+ * volume was made by tools that left i_generation at 0 the check degrades to
+ * inode-number-only, which the comment on ext2_inode_info() spells out.
+ *
+ * Path round trip: ext2_parent_ino() walks up (each directory's own ".."),
+ * ext2_child_name() recovers the component name inside each parent.  Depth is
+ * capped so a corrupt parent chain cannot spin here.
+ *
+ * Only the boot ext2 volume can hand out handles.  For a path that a
+ * tmpfs/fat/iso/dev/bind mount covers, name_to_handle_at answers EOPNOTSUPP
+ * rather than handing out an inode number from the *shadowed* ext2 entry --
+ * which would be a handle to the wrong file.
+ */
+#define FILEID_INO32_GEN   1
+#define MAX_HANDLE_SZ      128
+#define K_HANDLE_PAYLOAD   8 /* u32 ino + u32 generation */
+#define K_HANDLE_DEPTH     16
+
+typedef struct {
+    uint32_t handle_bytes;
+    int32_t  handle_type;
+} kfile_handle_hdr_t;
+
+static ext2_fs_t *root_volume(void)
+{
+    return (ext2_fs_t *)vfs_root_image();
+}
+
+/* Walks an inode number back into an absolute path.  Returns 0 and fills
+ * `out', or a negative errno when the chain is broken (renamed out from
+ * under us, deleted, or hopelessly deep). */
+static int64_t handle_to_path(ext2_fs_t *fs, uint32_t ino, char *out)
+{
+    char     comp[K_HANDLE_DEPTH][EXT2_NAME_MAX];
+    int      n   = 0;
+    uint32_t cur = ino;
+
+    while (cur != EXT2_ROOT_INO) {
+        if (n >= K_HANDLE_DEPTH)
+            return -E_STALE;
+
+        ext2_inode_info_t ii;
+        if (ext2_inode_info(fs, cur, &ii) < 0)
+            return -E_STALE;
+        if (!ii.parent || ii.parent == cur)
+            return -E_STALE;
+        if (ext2_child_name(fs, ii.parent, cur, comp[n], EXT2_NAME_MAX) < 0)
+            return -E_STALE;
+
+        n++;
+        cur = ii.parent;
+    }
+
+    size_t len = 0;
+    out[len++] = '/';
+    for (int i = n - 1; i >= 0; i--) {
+        size_t l = strlen(comp[i]);
+        if (len + l + 2 > GNUOS_PATH_MAX)
+            return -E_INVAL;
+        memcpy(out + len, comp[i], l);
+        len += l;
+        if (i)
+            out[len++] = '/';
+    }
+    out[len] = '\0';
+    return 0;
+}
+
 int64_t __x64_sys_name_to_handle_at(regs_t *r)
 {
-    (void)r;
-    return -E_NOSYS;
+    int      dfd   = (int)r->rdi;
+    uint64_t upath = r->rsi;
+    uint64_t ufh   = r->rdx;
+    uint64_t umnt  = r->r10;
+    uint64_t flags = r->r8;
+    char     abs[GNUOS_PATH_MAX];
+
+    if (flags & ~(uint64_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
+        return -E_INVAL;
+    if (!ufh || !umnt || !user_ptr_ok(ufh, sizeof(kfile_handle_hdr_t)))
+        return -E_FAULT;
+
+    uint32_t hb = *(const uint32_t *)(uintptr_t)ufh;
+    if (hb > MAX_HANDLE_SZ)
+        return -E_INVAL;
+
+    if (!upath || !user_ptr_ok(upath, 1))
+        return -E_FAULT;
+    if (*(const char *)(uintptr_t)upath == '\0') {
+        if (!(flags & AT_EMPTY_PATH))
+            return -E_NOENT;
+        if (dfd == AT_FDCWD)
+            return -E_BADF;
+        const char *self = vfs_file_path(fd_handle(dfd));
+        if (!self)
+            return -E_BADF;
+        strncpy(abs, self, GNUOS_PATH_MAX - 1);
+        abs[GNUOS_PATH_MAX - 1] = '\0';
+    } else {
+        int64_t rc = path_at(dfd, upath, abs);
+        if (rc < 0)
+            return rc;
+    }
+
+    ext2_fs_t *fs = root_volume();
+    if (!fs || !vfs_path_is_root_volume(abs))
+        return -E_OPNOTSUPP;
+
+    ext2_dirent_t de;
+    if (ext2_lookup(fs, abs, &de, 0) < 0 || !de.ino)
+        return -E_NOENT;
+
+    ext2_inode_info_t ii;
+    if (ext2_inode_info(fs, de.ino, &ii) < 0)
+        return -E_STALE;
+
+    /* Linux contract: a too-small buffer returns EOVERFLOW with the needed
+     * size written back, so a caller can retry with the right size. */
+    if (hb < K_HANDLE_PAYLOAD) {
+        *(uint32_t *)(uintptr_t)ufh = K_HANDLE_PAYLOAD;
+        return -E_OVERFLOW;
+    }
+    if (!user_ptr_ok(ufh, sizeof(kfile_handle_hdr_t) + K_HANDLE_PAYLOAD))
+        return -E_FAULT;
+
+    uint8_t *out = (uint8_t *)(uintptr_t)ufh;
+    *(uint32_t *)out = K_HANDLE_PAYLOAD;
+    *(int32_t *)(out + 4) = FILEID_INO32_GEN;
+    *(uint32_t *)(out + 8) = ii.ino;
+    *(uint32_t *)(out + 12) = ii.generation;
+    *(int *)(uintptr_t)umnt = 1; /* GNOS_ROOT_MOUNT_ID */
+    return 0;
 }
 
 int64_t __x64_sys_open_by_handle_at(regs_t *r)
 {
-    (void)r;
-    return -E_NOSYS;
+    int      mount_fd = (int)r->rdi;
+    uint64_t ufh      = r->rsi;
+    uint64_t flags    = r->rdx;
+    (void)mount_fd; /* one exportable volume: the mount id adds nothing */
+
+    if (!ufh || !user_ptr_ok(ufh, sizeof(kfile_handle_hdr_t)))
+        return -E_FAULT;
+
+    uint32_t hb   = *(const uint32_t *)(uintptr_t)ufh;
+    int32_t  type = *(const int32_t *)((const uint8_t *)(uintptr_t)ufh + 4);
+    if (hb != K_HANDLE_PAYLOAD || type != FILEID_INO32_GEN)
+        return -E_INVAL;
+    if (!user_ptr_ok(ufh, sizeof(kfile_handle_hdr_t) + K_HANDLE_PAYLOAD))
+        return -E_FAULT;
+
+    const uint8_t *in = (const uint8_t *)(uintptr_t)ufh;
+    uint32_t ino = *(const uint32_t *)(in + 8);
+    uint32_t gen = *(const uint32_t *)(in + 12);
+
+    ext2_fs_t *fs = root_volume();
+    if (!fs)
+        return -E_OPNOTSUPP;
+
+    ext2_inode_info_t ii;
+    if (ext2_inode_info(fs, ino, &ii) < 0)
+        return -E_STALE;
+    if (gen && ii.generation != gen)
+        return -E_STALE; /* number reused since the handle was made */
+
+    char abs[GNUOS_PATH_MAX];
+    int64_t rc = handle_to_path(fs, ino, abs);
+    if (rc < 0)
+        return rc;
+
+    int h = vfs_file_open(abs, (int)flags);
+    if (h < 0)
+        return h;
+
+    proc_t *p = proc_current();
+    if (!p) {
+        vfs_file_unref(h);
+        return -E_INVAL;
+    }
+    int fd = fd_alloc(p, h);
+    if (fd < 0) {
+        vfs_file_unref(h);
+        return fd;
+    }
+    return fd;
 }
 
 /* ---- splice(275) -----------------------------------------------------
@@ -847,6 +1092,32 @@ void sys_compat_selftest(void)
         ok = 0;
     timer_set_boot_epoch(saved);
 
+    /* open_by_handle_at: an inode number must walk back to its own path.
+     * "/" is the base case of that climb; a real directory exercises the
+     * parent-plus-name steps.  Whatever is not in the image is skipped, so
+     * the test does not depend on a particular root image. */
+    {
+        ext2_fs_t *fs = root_volume();
+        if (fs) {
+            char path[GNUOS_PATH_MAX];
+            if (handle_to_path(fs, EXT2_ROOT_INO, path) != 0 || strcmp(path, "/") != 0)
+                ok = 0;
+
+            ext2_dirent_t de;
+            if (ext2_lookup(fs, "/bin", &de, 0) == 0 && de.ino) {
+                if (handle_to_path(fs, de.ino, path) != 0 || strcmp(path, "/bin") != 0)
+                    ok = 0;
+            }
+        }
+    }
+
+    /* swapoff: the counter it drives to zero must start at zero -- nothing
+     * has been evicted this early in boot.  swap_off() itself is not called
+     * here: disabling the area during the boot self-test would be an
+     * unkind thing to do to the rest of boot. */
+    if (swap_slots_in_use() != 0)
+        ok = 0;
+
     /* mlockall: the flag the swap scan checks, both ways. */
     {
         static addrspace_t probe;
@@ -895,7 +1166,7 @@ void sys_compat_selftest(void)
 
     if (ok)
         dbg_puts("SYSC: compat self-test PASS (clock anchor/mlock flag/"
-                 "mempolicy/clone3)\r\n");
+                 "mempolicy/clone3/handle walk/swap counter)\r\n");
     else
         dbg_puts("SYSC: compat self-test FAIL\r\n");
 }

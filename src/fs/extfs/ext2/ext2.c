@@ -2252,3 +2252,71 @@ int ext2_rename(ext2_fs_t *fs, const char *src, const char *dst)
     ext2_tree_invalidate(fs);
     return EXT2_OK;
 }
+
+/* ---- inode identity, for open_by_handle_at(2) -------------------------
+ *
+ * A file handle has to name an inode, not a path: that is the whole point of
+ * name_to_handle_at/open_by_handle_at, where the file may be renamed between
+ * the two calls.  Two fields are needed for that: i_generation (which changes
+ * when an inode number is reused, so a stale handle is detectably stale) and
+ * the parent directory (so a number can be walked back into a path).
+ *
+ * i_generation sits at offset 100, after i_block[15]; i_dtime at 20 is this
+ * driver's own "deleted" marker (see the orphan list comment above), so a
+ * non-zero dtime is what makes an inode not-a-file for handle purposes.
+ */
+#define I_GEN 100
+
+int ext2_inode_info(ext2_fs_t *fs, uint32_t ino, ext2_inode_info_t *out)
+{
+    if (!fs || !out || !ino || ino >= fs->inodes_count)
+        return -1;
+    uint8_t *ip = inode_ptr(fs, ino);
+    if (!ip)
+        return -1;
+
+    uint16_t mode = rd16(ip + I_MODE);
+    uint32_t dtime = rd32(ip + I_DTIME);
+    if (!mode || dtime) { /* free inode, or one unlink() already retired */
+        blk_put(fs, ip);
+        return -1;
+    }
+
+    out->ino        = ino;
+    out->generation = rd32(ip + I_GEN);
+    out->size       = rd32(ip + I_SIZE);
+    out->mode       = mode;
+    out->uid        = rd16(ip + I_UID);
+    out->gid        = rd16(ip + I_GID);
+    out->links      = rd16(ip + I_LINKS);
+    blk_put(fs, ip);
+
+    out->parent = ext2_parent_ino(fs, ino);
+    if (!out->parent)
+        return -1; /* unlinkable: a handle could never be resolved */
+    return 0;
+}
+
+int ext2_child_name(ext2_fs_t *fs, uint32_t parent_ino, uint32_t child_ino,
+                    char *out, uint32_t cap)
+{
+    if (!fs || !parent_ino || !out || cap < 2)
+        return -1;
+
+    ext2_dir_t d;
+    ext2_opendir(fs, parent_ino, &d);
+
+    ext2_dirent_t e;
+    while (ext2_readdir(&d, &e) == 1) {
+        if (e.ino != child_ino)
+            continue;
+        /* ext2_readdir already drops "." and "..": anything it yields is a
+         * real child of this directory. */
+        uint32_t n = (uint32_t)strlen(e.name);
+        if (n + 1 > cap)
+            return -1;
+        memcpy(out, e.name, n + 1);
+        return 0;
+    }
+    return -1;
+}

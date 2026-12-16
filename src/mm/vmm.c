@@ -1372,6 +1372,36 @@ int vmm_mlock_all(addrspace_t *as, int on)
     return 0;
 }
 
+/* swapoff(2): bring every swapped page back.  This walks all address spaces
+ * and their mappings -- the swap scan's own traversal, read backwards -- and
+ * restores each PTE that still points at a slot.  Returns the number of pages
+ * restored, or -1 when memory ran out part way (the caller then refuses to
+ * disable the area, so the remaining entries stay readable). */
+int vmm_swap_drain(void)
+{
+    int restored = 0;
+
+    for (unsigned slot = 0; slot < MAX_ADDRSPACES; slot++) {
+        addrspace_t *as = &g_spaces[slot];
+        if (!as->refs || !as->pml4_phys)
+            continue;
+
+        for (int r = 0; r < as->nmmaps; r++) {
+            uint64_t base = as->mmaps[r].base;
+            uint64_t size = as->mmaps[r].size;
+            for (uint64_t va = base; va < base + size; va += PAGE_SIZE) {
+                uint64_t *pte = walk(as, va, 0, 0);
+                if (!pte || !pte_is_swapped(*pte))
+                    continue;
+                if (vmm_swap_restore(as, va) <= 0)
+                    return -1; /* OOM or bad slot: leave the rest parked */
+                restored++;
+            }
+        }
+    }
+    return restored;
+}
+
 /* Evict a few anonymous user pages.  Called from the tick when free memory
  * dips under SWAP_LOWMARK_FRAMES.  One pass touches one address space
  * (round robin) and evicts at most a handful of pages, so the tick never

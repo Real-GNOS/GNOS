@@ -265,6 +265,10 @@ int vmm_swap_scan(void);
  * touched stay non-resident, exactly like Linux' MCL_CURRENT on an untouched
  * mapping.  Returns 0 on success, -1 on a NULL space. */
 int vmm_mlock_all(addrspace_t *as, int on);
+
+/* swapoff(2) support: fault every swapped page in all address spaces back
+ * into memory.  Returns pages restored, or -1 if memory ran out. */
+int vmm_swap_drain(void);
 int vmm_swap_restore(addrspace_t *as, uint64_t vaddr);
 
 /* True when the page holding `va` is a fork() page still being shared, i.e.

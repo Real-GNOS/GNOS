@@ -28,6 +28,15 @@ void swap_init(void);
 /* Non-zero when a backing file is attached. */
 int swap_ready(void);
 
+/* Slots currently holding a page -- what swapoff must drive to zero before
+ * it may switch the area off. */
+uint32_t swap_slots_in_use(void);
+
+/* swapoff(2) on /swapfile: fault every swapped page back in, then disable
+ * the area.  Returns 0 on success, -E_INVAL when swap is not active,
+ * -E_BUSY when some page could not be brought back (area left enabled). */
+int swap_off(void);
+
 /* Total usable slots (4 KiB each). */
 uint32_t swap_slots(void);
 

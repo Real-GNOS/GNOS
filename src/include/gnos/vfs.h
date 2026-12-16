@@ -98,6 +98,7 @@
 #define E_NODEV       19
 #define E_NOSPC       28
 #define E_SPIPE       29
+#define E_STALE       116 /* open_by_handle_at: inode went away */
 #define E_ROFS        30
 #define E_PIPE        32
 #define E_RANGE       34
@@ -424,6 +425,12 @@ int vfs_resolve_node(const char *path, vfs_node_t *out, int follow);
 
 /* Root-image filesystem for the swap backing file; NULL when unmounted. */
 void *vfs_root_image(void);
+
+/* True when `abs` resolves on the boot ext2 volume itself -- that is, no
+ * tmpfs/cgroup/fat/iso/dev/bind mount covers it.  name_to_handle_at(2) needs
+ * this: a handle names an inode on one specific volume, and the only volume
+ * whose inodes this kernel can hand out is the root image. */
+int vfs_path_is_root_volume(const char *abs);
 
 /* chown(2) family.  (uint32_t)-1 leaves a component alone. */
 int vfs_chown(const char *path, uint32_t uid, uint32_t gid, int follow);

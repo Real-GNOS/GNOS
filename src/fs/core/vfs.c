@@ -574,6 +574,24 @@ static int         g_mount_count = 0;
 static uint64_t g_next_mount_id = GNOS_ROOT_MOUNT_ID + 1;
 static uint32_t g_root_flags   = 0;
 
+int vfs_path_is_root_volume(const char *abs)
+{
+    if (!g_fs_ok || !abs || abs[0] != '/')
+        return 0;
+
+    size_t best = 0;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m  = g_mounts[i].mnt;
+        size_t      ml = strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            ml > best)
+            best = ml;
+    }
+    /* Any covering mount -- even another ext2 volume -- is a different
+     * inode space than g_fs, so only "nothing covers it" qualifies. */
+    return best == 0;
+}
+
 /* Scan the current table for a mount id.  Returns the array index or -1.
  * Never cache the returned index across a mount/umount. */
 static int __attribute__((unused)) mount_by_id(uint64_t id)
