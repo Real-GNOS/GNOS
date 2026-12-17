@@ -372,6 +372,10 @@ int vfs_mount_bdev(const char *path, const char *devname);
 /* Remove the mount at `path`.  Returns 0 or a negative errno. */
 int vfs_umount(const char *path);
 
+int vfs_sync_all(void);
+int vfs_sync_file(int h);
+int vfs_sync_fs_of(int h);
+
 /* The tmpfs mounts currently attached, so /proc/mounts can report them.
  * Without this the file lists only the three static entries, and anything
  * that consults it to decide what is already mounted -- `mount -a`, OpenRC's
