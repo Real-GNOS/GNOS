@@ -62,6 +62,13 @@
  * 7 is the block device above, 8 is the anonymous node. */
 #define VFS_NETLINK 9
 
+/* POSIX file-mode bits (st_mode / i_mode), Linux encoding.  These live in
+ * the low 12 bits that ext2 keeps in i_mode; exec() consults S_ISUID/S_ISGID
+ * to decide whether to raise the effective ids of the new image. */
+#define S_ISUID 04000 /* set user id on execution */
+#define S_ISGID 02000 /* set group id on execution */
+#define S_ISVTX 01000 /* sticky bit */
+
 /* errno values the syscall layer hands back to user space */
 #define E_PERM  1
 #define E_NOENT 2
@@ -91,6 +98,7 @@
 #define E_NODEV       19
 #define E_NOSPC       28
 #define E_SPIPE       29
+#define E_STALE       116 /* open_by_handle_at: inode went away */
 #define E_ROFS        30
 #define E_PIPE        32
 #define E_RANGE       34
@@ -98,6 +106,12 @@
 #define E_NOSYS       38
 #define E_NOTEMPTY    39
 #define E_LOOP        40
+/* Key retention (add_key/request_key/keyctl).  A missing key must be
+ * -ENOKEY and not -ENOENT: callers branch on the difference, and a revoked
+ * key is a third state again -- Linux's own numbers, not invented ones. */
+#define E_NOKEY       126
+#define E_KEYEXPIRED  127
+#define E_KEYREVOKED  128
 /* System V IPC errnos (Linux numbers): msgrcv returns ENOMSG when no
  * matching message is waiting, and every blocked IPC call wakes up with
  * EIDRM when its object is removed under it. */
@@ -197,6 +211,7 @@ typedef struct vfs_node {
     void            *parent;
     void            *children;
     void            *sibling;
+    void            *kfn;   /* kernfs_node_t* for pseudo filesystems; NULL otherwise */
     uint32_t         rdev; /* Linux new_encode_dev() value; 0 = none */
     uint16_t         mode; /* permission bits incl. owner/group/other; 0 = none recorded */
     /* uid_t/gid_t are 32-bit on x86-64 Linux; keep the full range here so
@@ -206,6 +221,11 @@ typedef struct vfs_node {
     uint32_t         uid;  /* owning user  */
     uint32_t         gid;  /* owning group */
     ext2_dirent_t    e2;   /* valid when the node lives on the ext2 mount */
+    /* The volume this node lives on (ext2_fs_t*).  One ext2 instance per
+     * mount point means the ops can no longer hardcode "the" filesystem:
+     * every read/write has to go back to the volume the inode came from.
+     * NULL for tmpfs/kernfs/devtmpfs nodes, which carry their own state. */
+    void            *vol;
 } vfs_node_t;
 
 /* The absolute path a descriptor was opened with.  Lets fchdir() and a
@@ -283,12 +303,12 @@ int vfs_unlink(const char *path);
  * name collision.  Only a positive return needs vfs_socket_unbind(). */
 int  vfs_socket_bind(const char *path, uint32_t mode);
 void vfs_socket_unbind(const char *path);
-int vfs_rmdir(const char *path);
-int vfs_mkdir(const char *path);
-int vfs_link(const char *oldpath, const char *newpath);
-int vfs_symlink(const char *target, const char *path);
-int vfs_readlink(const char *path, char *buf, uint32_t cap);
-int vfs_rename(const char *src, const char *dst);
+int  vfs_rmdir(const char *path);
+int  vfs_mkdir(const char *path);
+int  vfs_link(const char *oldpath, const char *newpath);
+int  vfs_symlink(const char *target, const char *path);
+int  vfs_readlink(const char *path, char *buf, uint32_t cap);
+int  vfs_rename(const char *src, const char *dst);
 
 /* Linux-style stat (144-byte struct) used by musl/BusyBox. */
 int vfs_stat_linux(const char *path, lstat_t *st, int follow);
@@ -356,6 +376,71 @@ int vfs_umount(const char *path);
  * Without this the file lists only the three static entries, and anything
  * that consults it to decide what is already mounted -- `mount -a`, OpenRC's
  * localmount -- would mount /run a second time on every pass. */
+/* Mount an in-RAM ext2 image at `path'.  The caller owns the buffer and must
+ * keep it alive; two mounts of one buffer do not share a block cache. */
+int         vfs_mount_image(const char *path, uint8_t *img, uint32_t size);
+
+/* pivot_root(2) namespace swing: `new_root' must be a mounted volume (ext2 or
+ * tmpfs) and `put_old' a directory inside it.  On success "/" resolves through
+ * the new volume and the old tree is reachable at put_old. */
+int         vfs_pivot_root(const char *new_root, const char *put_old);
+
+/* Boot-time proof that volumes route independently and that pivot_root both
+ * refuses bad input and swings correctly.  0 on pass, -1 when there is no
+ * image to test against, -EINVAL on a failed assertion. */
+
+/* ---- filesystem types and the mount API (fsopen family) ----------------
+ *
+ * FS_TYPES is the registry mount(2) dispatches through; the alias table is why
+ * "ext4"/"vfat"/"iso9660" all reach the same block-device probe.  The fsconfig
+ * command numbers are Linux's, not ours: systemd passes them straight through.
+ */
+#define MAX_FSTYPE_NAMES   8
+
+#define FSCONFIG_SET_FLAG        0
+#define FSCONFIG_SET_STRING      1
+#define FSCONFIG_SET_BINARY      2
+#define FSCONFIG_SET_PATH        3
+#define FSCONFIG_SET_PATH_EMPTY  4
+#define FSCONFIG_SET_FD          5
+#define FSCONFIG_CMD_CREATE      6
+#define FSCONFIG_CMD_RECONFIGURE 7
+
+#define FSPICK_CLOEXEC          0x0001
+#define FSPICK_SYMLINK_NOFOLLOW 0x0002
+#define FSPICK_NO_AUTOMOUNT     0x0004
+#define FSPICK_EMPTY_PATH       0x0008
+
+typedef struct vfs_fstype vfs_fstype_t;
+
+/* Registry lookup by any alias; NULL when the type does not exist. */
+const vfs_fstype_t *vfs_find_fstype(const char *name);
+
+/* mount(2) through the registry (tgt, fstype, dev, data). */
+int vfs_mount_fs(const char *tgt, const char *fstype, const char *dev, const char *data);
+
+/* fsopen(2)/fsconfig(2)/fsmount(2)/fspick(2).  fsmount returns an open-file
+ * handle for a *detached* mount; move_mount(2) attaches it by mount id
+ * (vfs_mountfd_id + vfs_move_mount). */
+int vfs_fsopen(const char *fstype);
+int vfs_fsconfig(int h, unsigned cmd, const char *key, const void *val, int aux);
+int vfs_fsmount(int h, unsigned mflags, unsigned ms_flags);
+int vfs_fspick(const char *path, unsigned flags);
+int vfs_mount_api_selftest(void);
+int vfs_detached_mount_count(void);
+
+/* Mount namespaces.  One namespace == one mount table (vfs.c: vfs_mntns_t).
+ * The VFS keeps the table; namespace.c's mnt_namespace_t::root_mount holds the
+ * pointer, so unshare(CLONE_NEWNS) is a table copy. */
+void *vfs_mntns_current(void);
+void *vfs_mntns_clone(void *from);
+void  vfs_mntns_hold(void *ns);
+void  vfs_mntns_put(void *ns);
+/* NULL = back to the process' own namespace (the normal case). */
+void  vfs_mntns_switch(void *ns);
+
+int         vfs_selftest(void);
+
 int         vfs_mount_count(void);
 const char *vfs_mount_path(int i);
 
@@ -368,12 +453,13 @@ const char *vfs_mount_fstype(int i);
  * types or out-of-range indices.  Used by /proc/mounts. */
 const char *vfs_mount_source(int i);
 
-/* MS_REMOUNT support: query and change the MS_RDONLY flag for the mount
- * covering `abs` (longest prefix).  vfs_path_is_ro returns non-zero when the
- * path lies on a read-only mount; vfs_mount_remount updates the mount's flags
- * from `flags` (a set of MS_*), or the root mount for "/".  Both return 0 or
- * a negative errno. */
+/* Mount-flag queries for the mount covering `abs` (longest prefix, with the
+ * synthetic root mount as fallback).  vfs_path_is_ro reports MS_RDONLY and
+ * vfs_path_is_nosuid reports MS_NOSUID; both return non-zero when the flag is
+ * set.  vfs_mount_remount replaces the mount's flags from `flags` (a set of
+ * MS_*), or the root mount for "/" -- the caller merges old bits itself. */
 int vfs_path_is_ro(const char *abs);
+int vfs_path_is_nosuid(const char *abs);
 int vfs_mount_remount(const char *abs, uint32_t flags);
 
 /* The absolute path a descriptor names (for fchdir / relative openat).
@@ -409,6 +495,12 @@ int vfs_resolve_node(const char *path, vfs_node_t *out, int follow);
 
 /* Root-image filesystem for the swap backing file; NULL when unmounted. */
 void *vfs_root_image(void);
+
+/* True when `abs` resolves on the boot ext2 volume itself -- that is, no
+ * tmpfs/cgroup/fat/iso/dev/bind mount covers it.  name_to_handle_at(2) needs
+ * this: a handle names an inode on one specific volume, and the only volume
+ * whose inodes this kernel can hand out is the root image. */
+int vfs_path_is_root_volume(const char *abs);
 
 /* chown(2) family.  (uint32_t)-1 leaves a component alone. */
 int vfs_chown(const char *path, uint32_t uid, uint32_t gid, int follow);

@@ -103,6 +103,11 @@
 #define EXT4_FEATURE_INCOMPAT_MMP     0x0100
 #define EXT4_FEATURE_INCOMPAT_FLEX_BG 0x0200
 #define EXT4_FEATURE_INCOMPAT_INLINE  0x8000
+
+/* RO_COMPAT bit we do not implement: a volume carrying it must never be
+ * written, because every metadata block would need a CRC we never maintain. */
+#define EXT4_FEATURE_RO_COMPAT_METADATA_CSUM 0x0400
+
 #define EXT4_EXTENTS_FL               0x00080000 /* i_flags */
 
 /* i_size_high sits at byte 108 -- the directory-ACL slot on rev-0 ext2,
@@ -167,6 +172,12 @@ typedef struct {
 
     /* Lazy inode-object pool backing vfs_node_t.parent/children/sibling. */
     ext2_node_t *node_hash[EXT2_NODE_HASH];
+
+    /* How many mount tables reference this instance.  A mount namespace is a
+     * copy of a mount table, so one volume can be visible in several at once;
+     * umount in one namespace must not free the instance the others still
+     * route through.  Reaches 1 at mount time. */
+    int ns_refs;
 } ext2_fs_t;
 
 /*
@@ -244,6 +255,30 @@ int ext2_readdir(ext2_dir_t *dir, ext2_dirent_t *out);
  * to emit ".." from getdents64, which must report it even though ext2_readdir
  * skips it. */
 uint32_t ext2_parent_ino(ext2_fs_t *fs, uint32_t ino);
+
+/* One inode's identity, for open_by_handle_at(2).  `generation' is i_generation
+ * -- the field that lets a handle survive an inode number being reused -- and
+ * `parent' comes from ext2_parent_ino(), so a handle can be walked back into a
+ * path.  Returns 0 when the inode is live, -1 when it is free or was deleted
+ * (i_dtime set, which is how this driver marks an unlinked inode). */
+typedef struct {
+    uint32_t ino;
+    uint32_t parent;
+    uint32_t generation;
+    uint32_t size;
+    uint16_t mode;
+    uint16_t uid;
+    uint16_t gid;
+    uint16_t links;
+} ext2_inode_info_t;
+
+int ext2_inode_info(ext2_fs_t *fs, uint32_t ino, ext2_inode_info_t *out);
+
+/* Find `child_ino's name inside `parent_ino' ("." and ".." skipped).  Used to
+ * turn an inode number back into a path, one component at a time.  Returns 0
+ * and fills `out' on success, -1 when the entry is not there. */
+int ext2_child_name(ext2_fs_t *fs, uint32_t parent_ino, uint32_t child_ino,
+                    char *out, uint32_t cap);
 
 /* Resolve an absolute path such as "/init.elf".  Case sensitive, as ext2 is.
  * When `follow_final` is set, a symlink at the very end of the path is

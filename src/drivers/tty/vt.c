@@ -48,7 +48,7 @@ static proc_t *vt_owner_proc(vt_t *v)
  * terminals or from the VT_RELDISP(1) acknowledgement. */
 static void vt_do_switch(int n)
 {
-    vt_t *incoming;
+    vt_t   *incoming;
     proc_t *owner;
 
     if (n < 0 || n >= NR_VT || n == g_active)
@@ -116,7 +116,7 @@ void tty_console_select(const char *opt)
  */
 void tty_vt_switch(int n)
 {
-    vt_t *current;
+    vt_t   *current;
     proc_t *owner;
 
     if (n < 0 || n >= NR_VT || n == g_active)
@@ -136,7 +136,7 @@ void tty_vt_switch(int n)
         }
         /* The owner is gone: nobody will ever acknowledge, so drop the mode
          * and switch immediately. */
-        current->vt_mode = VT_AUTO;
+        current->vt_mode  = VT_AUTO;
         current->vt_owner = 0;
     }
 
@@ -238,18 +238,18 @@ int32_t vt_ioctl(vt_t *v, uint64_t cmd, uint64_t arg)
         vt_mode_t m;
         if (!user_ptr_ok(arg, sizeof(m)))
             return -E_FAULT;
-        m.mode    = v->vt_mode;
-        m.waitv   = v->vt_waitv;
-        m.relsig  = v->vt_relsig;
-        m.acqsig  = v->vt_acqsig;
-        m.frsig   = v->vt_frsig;
+        m.mode   = v->vt_mode;
+        m.waitv  = v->vt_waitv;
+        m.relsig = v->vt_relsig;
+        m.acqsig = v->vt_acqsig;
+        m.frsig  = v->vt_frsig;
         memcpy((vt_mode_t *)(uintptr_t)arg, &m, sizeof(m));
         return 0;
     }
 
     case VT_SETMODE: {
         vt_mode_t m;
-        proc_t *p;
+        proc_t   *p;
         if (!user_ptr_ok(arg, sizeof(m)))
             return -E_FAULT;
         memcpy(&m, (const vt_mode_t *)(uintptr_t)arg, sizeof(m));
@@ -257,12 +257,12 @@ int32_t vt_ioctl(vt_t *v, uint64_t cmd, uint64_t arg)
         if (m.mode == VT_AUTO) {
             /* Releasing control: any pending handshake on this terminal is
              * no longer meaningful, so let it finish immediately. */
-            int target = v->vt_newvt;
-            v->vt_mode = VT_AUTO;
-            v->vt_owner = 0;
-            v->vt_waitv = 0;
+            int target   = v->vt_newvt;
+            v->vt_mode   = VT_AUTO;
+            v->vt_owner  = 0;
+            v->vt_waitv  = 0;
             v->vt_relsig = v->vt_acqsig = v->vt_frsig = 0;
-            v->vt_acq_pending = 0;
+            v->vt_acq_pending                         = 0;
             if (v == &g_vt[g_active] && target >= 0) {
                 v->vt_newvt = -1;
                 vt_do_switch(target);
@@ -278,20 +278,19 @@ int32_t vt_ioctl(vt_t *v, uint64_t cmd, uint64_t arg)
          * frame-buffer signals are optional.  Distributions use SIGUSR1/SIGUSR2. */
         if (m.relsig <= 0 || m.relsig >= NSIG)
             return -E_INVAL;
-        if ((m.acqsig < 0 || m.acqsig >= NSIG) ||
-            (m.frsig < 0 || m.frsig >= NSIG))
+        if ((m.acqsig < 0 || m.acqsig >= NSIG) || (m.frsig < 0 || m.frsig >= NSIG))
             return -E_INVAL;
         p = proc_current();
         if (!p)
             return -E_PERM;
 
-        v->vt_mode    = VT_PROCESS;
-        v->vt_waitv   = (uint8_t)(m.waitv ? 1 : 0);
-        v->vt_relsig  = m.relsig;
-        v->vt_acqsig  = m.acqsig;
-        v->vt_frsig   = m.frsig;
-        v->vt_owner   = p->pid;
-        v->vt_newvt   = -1;
+        v->vt_mode        = VT_PROCESS;
+        v->vt_waitv       = (uint8_t)(m.waitv ? 1 : 0);
+        v->vt_relsig      = m.relsig;
+        v->vt_acqsig      = m.acqsig;
+        v->vt_frsig       = m.frsig;
+        v->vt_owner       = p->pid;
+        v->vt_newvt       = -1;
         v->vt_acq_pending = 0;
         return 0;
     }
@@ -323,10 +322,10 @@ void tty_init(void)
         /* Terminal 1 draws on console 0, the one fbcon_init() already made
          * and the kernel has been logging to since boot -- so the boot
          * messages stay on screen and the first shell continues below them. */
-        g_vt[i].con = (i == 0) ? 0 : fbcon_alloc();
-        g_vt[i].vt_mode = VT_AUTO;
+        g_vt[i].con      = (i == 0) ? 0 : fbcon_alloc();
+        g_vt[i].vt_mode  = VT_AUTO;
         g_vt[i].vt_newvt = -1;
-        g_vt[i].kd_mode = KD_TEXT;
+        g_vt[i].kd_mode  = KD_TEXT;
         g_vt[i].kbd_mode = K_XLATE;
         tty_termios_defaults(&g_vt[i].tio);
     }

@@ -45,6 +45,8 @@ fakeroot/
 neorunst/
 *.swp
 *.md
+!AGENTS.md
+!追平Uinxed计划.md
 !docs/GNOS-FACTS.md
 !docs/SCHED-LOCK-SPLIT.md
 nohup.out

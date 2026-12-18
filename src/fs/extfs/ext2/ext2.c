@@ -31,11 +31,10 @@
 #include <gnos/heap.h>
 #include <gnos/dcache.h>
 
+#include <ext2_internal.h>
+
 /* ---- superblock field offsets ----------------------------------------- */
-#define SB_INODES_COUNT     0
-#define SB_BLOCKS_COUNT     4
-#define SB_FREE_BLOCKS      12
-#define SB_FREE_INODES      16
+/* The four superblock counters are shared with file.c; see ext2_internal.h. */
 #define SB_FIRST_DATA_BLOCK 20
 #define SB_LOG_BLOCK_SIZE   24
 #define SB_BLOCKS_PER_GROUP 32
@@ -59,17 +58,13 @@
 #define GD_USED_DIRS    16
 
 /* ---- inode field offsets ---------------------------------------------- */
-#define I_MODE   0
-#define I_UID    2 /* low 16 bits of the owner uid */
-#define I_SIZE   4
+/* I_MODE/I_UID/I_SIZE/I_CTIME/I_GID/I_FLAGS are shared with file.c;
+ * see ext2_internal.h. */
 #define I_ATIME  8
-#define I_CTIME  12
 #define I_MTIME  16
 #define I_DTIME  20
-#define I_GID    24 /* low 16 bits of the owning group */
 #define I_LINKS  26
 #define I_BLOCKS 28
-#define I_FLAGS  32
 #define I_BLOCK  40 /* i_block[15] */
 
 /* ---- directory entry field offsets ------------------------------------ */
@@ -81,23 +76,23 @@
 #define DE_MIN       8 /* header size before the name */
 
 /* ---- little-endian accessors ------------------------------------------ */
-static uint16_t rd16(const uint8_t *p)
+uint16_t rd16(const uint8_t *p)
 {
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
-static uint32_t rd32(const uint8_t *p)
+uint32_t rd32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-static void wr16(uint8_t *p, uint16_t v)
+void wr16(uint8_t *p, uint16_t v)
 {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
 }
 
-static void wr32(uint8_t *p, uint32_t v)
+void wr32(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)v;
     p[1] = (uint8_t)(v >> 8);
@@ -201,7 +196,7 @@ static void cache_put(ext2_fs_t *fs, uint8_t *p)
 /* Return a borrow taken by blk_ptr()/sb_ptr()/gd_ptr()/inode_ptr().  Image
  * mode has nothing to return, so the call must still be made for
  * uniformity's sake. */
-static void blk_put(ext2_fs_t *fs, uint8_t *p)
+void blk_put(ext2_fs_t *fs, uint8_t *p)
 {
     if (fs->blkio.read && p)
         cache_put(fs, p);
@@ -211,7 +206,7 @@ static void blk_put(ext2_fs_t *fs, uint8_t *p)
 /* The superblock sits at byte 1024, which for 1 KiB blocks is block 1 and
  * for bigger blocks is inside block 0; borrow the block it lives in and
  * step into it.  Returns a borrowed pointer (blk_put it), or NULL. */
-static uint8_t *sb_ptr(ext2_fs_t *fs)
+uint8_t *sb_ptr(ext2_fs_t *fs)
 {
     uint32_t blk = EXT2_SUPER_OFF / fs->block_size;
     uint32_t off = EXT2_SUPER_OFF % fs->block_size;
@@ -233,7 +228,7 @@ static uint8_t *sb_ptr(ext2_fs_t *fs)
  * one mke2fs left in s_wtime is real, and no worse than any constant we could
  * invent.
  */
-static uint32_t fs_now(ext2_fs_t *fs)
+uint32_t fs_now(ext2_fs_t *fs)
 {
     uint8_t *sb = sb_ptr(fs);
     if (!sb)
@@ -245,7 +240,7 @@ static uint32_t fs_now(ext2_fs_t *fs)
 
 /* Pointer to a whole block, or NULL if it falls outside the volume.  In disk
  * mode the pointer is borrowed from the cache and blk_put() returns it. */
-static uint8_t *blk_ptr(ext2_fs_t *fs, uint64_t blk)
+uint8_t *blk_ptr(ext2_fs_t *fs, uint64_t blk)
 {
     if (!blk || blk >= fs->blocks_count)
         return NULL;
@@ -306,7 +301,7 @@ static uint64_t gd_block(ext2_fs_t *fs, const uint8_t *gd, int which)
 /* Pointer to the raw inode, or NULL if the number is out of range.  The
  * borrow on the group descriptor is returned before the inode itself is
  * borrowed, so the caller owns exactly one borrow. */
-static uint8_t *inode_ptr(ext2_fs_t *fs, uint32_t ino)
+uint8_t *inode_ptr(ext2_fs_t *fs, uint32_t ino)
 {
     if (ino < 1 || ino > fs->inodes_count)
         return NULL;
@@ -678,7 +673,7 @@ static uint32_t ext4_bmap(ext2_fs_t *fs, uint8_t *ip, uint32_t iblk)
  * are created; `added` accumulates how many, so the caller can keep i_blocks
  * truthful.
  */
-static uint32_t bmap(ext2_fs_t *fs, uint8_t *ip, uint32_t iblk, int alloc, uint32_t *added)
+uint32_t bmap(ext2_fs_t *fs, uint8_t *ip, uint32_t iblk, int alloc, uint32_t *added)
 {
     /* An extents inode's i_block[] is a tree, not a pointer array; the
      * read path resolves through it, the write path refuses (extents are
@@ -769,8 +764,73 @@ static void free_tree(ext2_fs_t *fs, uint32_t blk, int level)
     bfree(fs, blk);
 }
 
-static void inode_free_blocks(ext2_fs_t *fs, uint8_t *ip)
+/*
+ * EXT4 extent-tree release.  An extent inode keeps its block map in a B-tree
+ * rooted at i_block[]: a 12-byte header (magic/entries/max/depth/generation)
+ * followed by either leaf extents (depth 0) or index entries (depth > 0).
+ * A leaf extent is {logical, length, start_hi, start_lo}; an index entry is
+ * {logical, leaf_lo, leaf_hi, unused} pointing to a child block.
+ *
+ * Freeing walks the whole tree: every data block named by a leaf goes back
+ * through bfree() (which updates bitmap and SB/GD counters), and every index
+ * block is released after its subtree.  Unwritten extents still own their
+ * blocks, so the high len bit is masked off rather than treated as empty.
+ * The root lives inside the inode (borrowed by inode_ptr), so only child
+ * index blocks are passed to bfree(), never the root.
+ */
+static void ext4_free_node(ext2_fs_t *fs, const uint8_t *node, uint16_t depth)
 {
+    if (depth > 5)
+        return; /* corrupt depth: bail out rather than free garbage */
+
+    uint16_t entries = rd16(node + 2);
+    for (uint16_t i = 0; i < entries; i++) {
+        const uint8_t *e = node + 12 + i * 12;
+        if (depth == 0) {
+            uint32_t len  = rd16(e + 4) & (EXT4_EXT_MAX_LEN - 1);
+            uint64_t phys = rd32(e + 8) | ((uint64_t)rd16(e + 6) << 32);
+            if (!len || !phys)
+                continue;
+            for (uint32_t b = 0; b < len; b++) {
+                uint64_t blk = phys + b;
+                if (blk > 0xFFFFFFFFull)
+                    break;
+                bfree(fs, (uint32_t)blk);
+            }
+        } else {
+            uint64_t child = rd32(e + 4) | ((uint64_t)rd16(e + 8) << 32);
+            if (!child || child > 0xFFFFFFFFull)
+                continue;
+            uint8_t *p = blk_ptr(fs, (uint32_t)child);
+            if (!p)
+                continue;
+            if (rd16(p) == EXT4_EH_MAGIC)
+                ext4_free_node(fs, p, (uint16_t)(depth - 1));
+            blk_put(fs, p);
+            bfree(fs, (uint32_t)child); /* the index block itself */
+        }
+    }
+}
+
+/* Release an inode's entire extent tree, then clear its block map. */
+static void ext4_free_all(ext2_fs_t *fs, uint8_t *ip)
+{
+    if (rd16(ip + I_BLOCK) != EXT4_EH_MAGIC || rd16(ip + I_BLOCK + 2) == 0)
+        return;
+    ext4_free_node(fs, ip + I_BLOCK, rd16(ip + I_BLOCK + 6));
+    memset(ip + I_BLOCK, 0, EXT2_N_BLOCKS * 4);
+    wr32(ip + I_BLOCKS, 0);
+}
+
+void inode_free_blocks(ext2_fs_t *fs, uint8_t *ip)
+{
+    /* extent inode 的 i_block[] 是 extent tree 的根节点，不是 15 个间接块
+     * 指针，必须走专门的树遍历释放，否则会误释放 header 字节指向的块。 */
+    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
+        ext4_free_all(fs, ip);
+        return;
+    }
+
     for (int i = 0; i < EXT2_NDIR_BLOCKS; i++)
         free_tree(fs, rd32(ip + I_BLOCK + i * 4), 0);
 
@@ -782,7 +842,7 @@ static void inode_free_blocks(ext2_fs_t *fs, uint8_t *ip)
     wr32(ip + I_BLOCKS, 0);
 }
 
-static void inode_add_blocks(ext2_fs_t *fs, uint8_t *ip, uint32_t added)
+void inode_add_blocks(ext2_fs_t *fs, uint8_t *ip, uint32_t added)
 {
     if (!added)
         return;
@@ -867,6 +927,15 @@ static int parse_sb(ext2_fs_t *fs, uint8_t *sb, uint64_t byte_cap)
     fs->has_filetype = (incompat & EXT2_FEATURE_INCOMPAT_FILETYPE) ? 1 : 0;
     fs->has_extents  = (incompat & EXT4_FEATURE_INCOMPAT_EXTENTS) ? 1 : 0;
     fs->has_64bit    = (incompat & EXT4_FEATURE_INCOMPAT_64BIT) ? 1 : 0;
+
+    /*
+     * metadata_csum 要求为 superblock、组描述符、inode 和目录块维护 CRC；
+     * 我们既不计算也不校验。按 ext4 规则这类卷只能只读挂载，但当前 VFS
+     * 没有只读卷标志，所以直接拒绝挂载，避免写入后留下 e2fsck 报错的
+     * 镜像。等 checksum 实现落地后再放开。
+     */
+    if (rd32(sb + SB_FEATURE_ROCOMPAT) & EXT4_FEATURE_RO_COMPAT_METADATA_CSUM)
+        return 0;
 
     /*
      * Group descriptor size: 32 bytes on ext2/3, and on a 64BIT volume
@@ -990,50 +1059,6 @@ static void ent_fill(ext2_fs_t *fs, ext2_dirent_t *out, uint32_t ino, const char
         out->gid  = rd16(ip + I_GID);
         blk_put(fs, ip);
     }
-}
-
-uint32_t ext2_read(ext2_fs_t *fs, const ext2_dirent_t *ent, uint32_t off, void *buf, uint32_t len)
-{
-    if (!fs || !ent || !ent->ino || !buf)
-        return 0;
-
-    uint8_t *ip = inode_ptr(fs, ent->ino);
-    if (!ip)
-        return 0;
-
-    uint32_t size = rd32(ip + I_SIZE);
-    if (off >= size) {
-        blk_put(fs, ip);
-        return 0;
-    }
-    if (len > size - off)
-        len = size - off;
-
-    uint8_t *d    = (uint8_t *)buf;
-    uint32_t done = 0;
-
-    while (done < len) {
-        uint32_t iblk = (off + done) / fs->block_size;
-        uint32_t skip = (off + done) % fs->block_size;
-        uint32_t take = fs->block_size - skip;
-        if (take > len - done)
-            take = len - done;
-
-        uint32_t blk = bmap(fs, ip, iblk, 0, NULL);
-        uint8_t *src = blk ? blk_ptr(fs, blk) : NULL;
-
-        /* A hole reads as zeroes, which is exactly what a sparse file means. */
-        if (src) {
-            memcpy(d + done, src + skip, take);
-            blk_put(fs, src);
-        } else {
-            memset(d + done, 0, take);
-        }
-
-        done += take;
-    }
-    blk_put(fs, ip);
-    return done;
 }
 
 /* ---- directory iteration ---------------------------------------------- */
@@ -1567,231 +1592,13 @@ void ext2_tree_invalidate(ext2_fs_t *fs)
         }
 }
 
-/* ---- writing ---------------------------------------------------------- */
-uint32_t ext2_write(ext2_fs_t *fs, ext2_dirent_t *ent, uint32_t off, const void *buf, uint32_t len)
-{
-    if (!fs || !ent || !ent->ino || !buf || !len)
-        return 0;
-
-    uint8_t *ip = inode_ptr(fs, ent->ino);
-    if (!ip)
-        return 0;
-    if ((rd16(ip + I_MODE) & EXT2_S_IFMT) == EXT2_S_IFDIR) {
-        blk_put(fs, ip);
-        return 0;
-    }
-    /* An extents inode's i_block[] is a tree; allocating into it as if it
-     * were an indirect-block array would corrupt it, so extent files are
-     * read-only here and a write simply moves no bytes. */
-    if (fs->has_extents && (rd32(ip + I_FLAGS) & EXT4_EXTENTS_FL)) {
-        blk_put(fs, ip);
-        return 0;
-    }
-
-    const uint8_t *s     = (const uint8_t *)buf;
-    uint32_t       done  = 0;
-    uint32_t       added = 0;
-
-    while (done < len) {
-        uint32_t iblk = (off + done) / fs->block_size;
-        uint32_t skip = (off + done) % fs->block_size;
-        uint32_t take = fs->block_size - skip;
-        if (take > len - done)
-            take = len - done;
-
-        uint32_t blk = bmap(fs, ip, iblk, 1, &added);
-        uint8_t *dst = blk ? blk_ptr(fs, blk) : NULL;
-        if (!dst)
-            break; /* the volume is full */
-
-        memcpy(dst + skip, s + done, take);
-        blk_put(fs, dst);
-        done += take;
-    }
-
-    inode_add_blocks(fs, ip, added);
-
-    uint32_t end = off + done;
-    if (end > rd32(ip + I_SIZE))
-        wr32(ip + I_SIZE, end);
-
-    ent->size = rd32(ip + I_SIZE);
-    blk_put(fs, ip);
-    dcache_flush(); /* a write moved a file size; cached stats went stale */
-    return done;
-}
-
-int ext2_truncate(ext2_fs_t *fs, ext2_dirent_t *ent)
-{
-    if (!fs || !ent || !ent->ino)
-        return EXT2_EINVAL;
-
-    uint8_t *ip = inode_ptr(fs, ent->ino);
-    if (!ip)
-        return EXT2_ENOENT;
-    if ((rd16(ip + I_MODE) & EXT2_S_IFMT) == EXT2_S_IFDIR) {
-        blk_put(fs, ip);
-        return EXT2_EINVAL;
-    }
-
-    inode_free_blocks(fs, ip);
-    wr32(ip + I_SIZE, 0);
-    ent->size = 0;
-    blk_put(fs, ip);
-    dcache_flush(); /* truncation invalidates every cached stat of the file */
-    return EXT2_OK;
-}
-
-/* statfs(2) fodder: the four superblock counters df(1) actually prints.  Read
- * live rather than cached in ext2_fs_t because the free counts move on every
- * allocation. */
-void ext2_usage(ext2_fs_t *fs, uint64_t *blocks, uint64_t *bfree, uint64_t *files, uint64_t *ffree)
-{
-    uint8_t *sb = sb_ptr(fs);
-    *blocks     = sb ? rd32(sb + SB_BLOCKS_COUNT) : 0;
-    *bfree      = sb ? rd32(sb + SB_FREE_BLOCKS) : 0;
-    *files      = sb ? rd32(sb + SB_INODES_COUNT) : 0;
-    *ffree      = sb ? rd32(sb + SB_FREE_INODES) : 0;
-    if (sb)
-        blk_put(fs, sb);
-}
-
-/*
- * truncate(2)/ftruncate(2) to an arbitrary length.
- *
- * Growing is free: ext2_read() already reads an unmapped block as zeroes, so
- * the new tail is simply a hole and not one block has to be allocated.  That
- * is not a shortcut, it is what a sparse file *is*.
- *
- * Shrinking to something other than zero keeps the blocks past the new end of
- * file allocated to the inode and only zeroes them.  Walking the indirect
- * tree backwards to hand them back is the honest thing to do and this driver
- * cannot yet do it -- but zeroing is what makes the result *correct* rather
- * than merely cheap: without it, growing the file again would resurrect the
- * bytes that were just truncated away.  The space comes back when the file is
- * unlinked or truncated to zero, which is the path everything but truncate(1)
- * actually takes.
- */
-int ext2_setsize(ext2_fs_t *fs, ext2_dirent_t *ent, uint64_t len)
-{
-    if (!fs || !ent || !ent->ino)
-        return EXT2_EINVAL;
-    /* i_size_high is the directory-ACL field in rev-0 ext2 and this driver
-     * never writes it, so 4 GiB is a hard ceiling rather than a policy. */
-    if (len > 0xFFFFFFFFULL)
-        return EXT2_EINVAL;
-
-    uint8_t *ip = inode_ptr(fs, ent->ino);
-    if (!ip)
-        return EXT2_ENOENT;
-    if ((rd16(ip + I_MODE) & EXT2_S_IFMT) == EXT2_S_IFDIR) {
-        blk_put(fs, ip);
-        return EXT2_EINVAL;
-    }
-
-    uint32_t nlen = (uint32_t)len;
-    uint32_t cur  = rd32(ip + I_SIZE);
-
-    if (nlen == 0) {
-        blk_put(fs, ip);
-        return ext2_truncate(fs, ent); /* the one path that frees blocks */
-    }
-
-    for (uint32_t off = nlen; off < cur;) {
-        uint32_t skip = off % fs->block_size;
-        uint32_t take = fs->block_size - skip;
-        if (take > cur - off)
-            take = cur - off;
-
-        uint32_t blk = bmap(fs, ip, off / fs->block_size, 0, NULL);
-        uint8_t *p   = blk ? blk_ptr(fs, blk) : NULL;
-        if (p) {
-            memset(p + skip, 0, take);
-            blk_put(fs, p);
-        }
-        off += take;
-    }
-
-    wr32(ip + I_SIZE, nlen);
-    ent->size = nlen;
-    blk_put(fs, ip);
-    return EXT2_OK;
-}
-
-/*
- * Replace the permission bits of an inode, leaving the file-type bits alone.
- * Only the low 12 bits (rwx, setuid/setgid/sticky) are the caller's to set;
- * clobbering EXT2_S_IFMT would turn a directory into a regular file as far as
- * every later lookup is concerned, so we mask it off rather than trust it.
- */
-int ext2_chmod(ext2_fs_t *fs, ext2_dirent_t *ent, uint16_t mode)
-{
-    if (!fs || !ent || !ent->ino)
-        return EXT2_EINVAL;
-
-    uint8_t *ip = inode_ptr(fs, ent->ino);
-    if (!ip)
-        return EXT2_ENOENT;
-
-    uint16_t cur = rd16(ip + I_MODE);
-    uint16_t new = (uint16_t)((cur & EXT2_S_IFMT) | (mode & 0x0FFF));
-
-    wr16(ip + I_MODE, new);
-    wr32(ip + I_CTIME, fs_now(fs));
-    ent->mode = new;
-    blk_put(fs, ip);
-    return EXT2_OK;
-}
-
+/* ---- inode metadata (file/metadata ops live in file.c) ---------------- */
 void ext2_set_creator(ext2_fs_t *fs, uint32_t uid, uint32_t gid)
 {
     if (!fs)
         return;
     fs->creator_uid = uid;
     fs->creator_gid = gid;
-}
-
-/*
- * Change an inode's owner and/or group.  A component of (uint32_t)-1 means
- * "leave this one alone", exactly as chown(2) specifies.  ext2 rev 0 keeps
- * only the low sixteen bits of each id in i_uid/i_gid (the high halves live
- * in the osd2 area, which we do not use), so ids above 65535 are refused
- * rather than silently truncated to something that would name a different
- * user.
- *
- * Like Linux we drop the setuid/setgid bits on a successful chown of a file
- * that anyone can execute: leaving them would let the previous owner keep a
- * setuid binary that now runs as somebody else.
- */
-int ext2_chown(ext2_fs_t *fs, ext2_dirent_t *ent, uint32_t uid, uint32_t gid)
-{
-    if (!fs || !ent || !ent->ino)
-        return EXT2_EINVAL;
-    if ((uid != (uint32_t)-1 && uid > 0xFFFFu) || (gid != (uint32_t)-1 && gid > 0xFFFFu))
-        return EXT2_EINVAL;
-
-    uint8_t *ip = inode_ptr(fs, ent->ino);
-    if (!ip)
-        return EXT2_ENOENT;
-
-    if (uid != (uint32_t)-1) {
-        wr16(ip + I_UID, (uint16_t)uid);
-        ent->uid = (uint16_t)uid;
-    }
-    if (gid != (uint32_t)-1) {
-        wr16(ip + I_GID, (uint16_t)gid);
-        ent->gid = (uint16_t)gid;
-    }
-
-    uint16_t m = rd16(ip + I_MODE);
-    if ((m & EXT2_S_IFMT) != EXT2_S_IFDIR && (m & 0111)) {
-        m &= (uint16_t)~06000;
-        wr16(ip + I_MODE, m);
-        ent->mode = m;
-    }
-
-    wr32(ip + I_CTIME, fs_now(fs));
-    return EXT2_OK;
 }
 
 /* ---- directory mutation ----------------------------------------------- */
@@ -2444,4 +2251,72 @@ int ext2_rename(ext2_fs_t *fs, const char *src, const char *dst)
     blk_put(fs, sip);
     ext2_tree_invalidate(fs);
     return EXT2_OK;
+}
+
+/* ---- inode identity, for open_by_handle_at(2) -------------------------
+ *
+ * A file handle has to name an inode, not a path: that is the whole point of
+ * name_to_handle_at/open_by_handle_at, where the file may be renamed between
+ * the two calls.  Two fields are needed for that: i_generation (which changes
+ * when an inode number is reused, so a stale handle is detectably stale) and
+ * the parent directory (so a number can be walked back into a path).
+ *
+ * i_generation sits at offset 100, after i_block[15]; i_dtime at 20 is this
+ * driver's own "deleted" marker (see the orphan list comment above), so a
+ * non-zero dtime is what makes an inode not-a-file for handle purposes.
+ */
+#define I_GEN 100
+
+int ext2_inode_info(ext2_fs_t *fs, uint32_t ino, ext2_inode_info_t *out)
+{
+    if (!fs || !out || !ino || ino >= fs->inodes_count)
+        return -1;
+    uint8_t *ip = inode_ptr(fs, ino);
+    if (!ip)
+        return -1;
+
+    uint16_t mode = rd16(ip + I_MODE);
+    uint32_t dtime = rd32(ip + I_DTIME);
+    if (!mode || dtime) { /* free inode, or one unlink() already retired */
+        blk_put(fs, ip);
+        return -1;
+    }
+
+    out->ino        = ino;
+    out->generation = rd32(ip + I_GEN);
+    out->size       = rd32(ip + I_SIZE);
+    out->mode       = mode;
+    out->uid        = rd16(ip + I_UID);
+    out->gid        = rd16(ip + I_GID);
+    out->links      = rd16(ip + I_LINKS);
+    blk_put(fs, ip);
+
+    out->parent = ext2_parent_ino(fs, ino);
+    if (!out->parent)
+        return -1; /* unlinkable: a handle could never be resolved */
+    return 0;
+}
+
+int ext2_child_name(ext2_fs_t *fs, uint32_t parent_ino, uint32_t child_ino,
+                    char *out, uint32_t cap)
+{
+    if (!fs || !parent_ino || !out || cap < 2)
+        return -1;
+
+    ext2_dir_t d;
+    ext2_opendir(fs, parent_ino, &d);
+
+    ext2_dirent_t e;
+    while (ext2_readdir(&d, &e) == 1) {
+        if (e.ino != child_ino)
+            continue;
+        /* ext2_readdir already drops "." and "..": anything it yields is a
+         * real child of this directory. */
+        uint32_t n = (uint32_t)strlen(e.name);
+        if (n + 1 > cap)
+            return -1;
+        memcpy(out, e.name, n + 1);
+        return 0;
+    }
+    return -1;
 }

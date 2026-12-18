@@ -54,6 +54,7 @@
 #include <gnos/pty.h>
 #include <gnos/audiodev.h>
 #include <gnos/klog.h>
+#include <gnos/syscall_impl.h> /* sys_compat_selftest() */
 #include <gnos/printk.h>
 #include <gnos/cpuid.h>
 #include <gnos/pagecache.h>
@@ -163,6 +164,8 @@ static int run_init_process(void)
 }
 #include <drm/drm_svga.h>
 #include <gnos/procfs.h>
+#include <gnos/keys.h>
+#include <gnos/bpf.h>
 #include <gnos/xhci.h>
 #include <gnos/usb.h>
 #include <gnos/netlink.h>
@@ -708,6 +711,22 @@ void kernel_main(void)
 #endif
 
     crypto_selftest();
+    /* First real consumer of the crypto primitives just verified: the key
+     * retention service seals every payload under a per-boot master key
+     * derived with SHA-256 and tags it with CRC-32. */
+    keyring_init();
+    /* bpf(2): the cgroup device filter.  No program is attached yet; this
+     * only establishes the (static, zeroed) bookkeeping. */
+    bpf_init();
+    key_selftest();
+    bpf_selftest();
+    /* syscall compatibility layer: the parts that need no process context
+     * (clock anchor, mlockall flag, mempolicy rule, clone3 validation). */
+    sys_compat_selftest();
+    /* VFS: mount the root image a second time, prove lookups and writes route
+     * per volume, then swing the namespace with pivot_root and put it back.
+     * Runs here because the root image is mounted and no task exists yet. */
+    vfs_selftest();
     slab_init();
     pagecache_init();
     pagecache_selftest();

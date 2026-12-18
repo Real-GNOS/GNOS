@@ -144,12 +144,12 @@ extern uint64_t g_hhdm;
 #define SVGA_SYNC_SPINS 1000000u
 
 static const pci_dev_t   *g_dev;
-static volatile uint32_t *g_mmio; /* BAR0, memory form */
-static uint16_t           g_io;   /* BAR0, I/O index/value form */
-static volatile uint32_t *g_fifo; /* BAR2, command FIFO */
+static volatile uint32_t *g_mmio;      /* BAR0, memory form */
+static uint16_t           g_io;        /* BAR0, I/O index/value form */
+static volatile uint32_t *g_fifo;      /* BAR2, command FIFO */
 static uint32_t           g_fifo_wpos; /* our producer (write) cursor, mirrors
                                         * SVGA_FIFO_STOP across wraps */
-static volatile uint32_t *g_vram; /* BAR1 + FB_OFFSET: the visible surface */
+static volatile uint32_t *g_vram;      /* BAR1 + FB_OFFSET: the visible surface */
 static uint32_t           g_w, g_h, g_pitch;
 static int                g_present;
 
@@ -296,13 +296,13 @@ static volatile uint32_t *svga_fifo_reserve(uint32_t nwords)
         if (next + bytes <= max) {
             wptr = next; /* fits in the tail */
         } else if (bytes <= stop - min) {
-            wptr = min;  /* wrap to the head */
+            wptr = min; /* wrap to the head */
         } else {
             return NULL; /* full */
         }
     }
 
-    g_fifo_wpos = wptr;
+    g_fifo_wpos                = wptr;
     g_fifo[SVGA_FIFO_NEXT_CMD] = wptr;
     return g_fifo + (wptr / 4);
 }
@@ -317,8 +317,8 @@ static void svga_fifo_commit(uint32_t nwords)
         return;
     }
 
-    min  = g_fifo[SVGA_FIFO_MIN];
-    max  = g_fifo[SVGA_FIFO_MAX];
+    min = g_fifo[SVGA_FIFO_MIN];
+    max = g_fifo[SVGA_FIFO_MAX];
 
     g_fifo_wpos += nwords * 4;
     if (g_fifo_wpos >= max) {
@@ -861,8 +861,7 @@ void svga_selftest(void)
      * both, emitting those commands would hand QEMU (and any device without
      * them) instructions it cannot parse, desyncing its FIFO consumer and
      * wedging every later UPDATE.  Skip the probe and stay on the CPU copy. */
-    if ((g_caps & (SVGA_CAP_GMR2 | SVGA_CAP_GMRFB)) !=
-        (SVGA_CAP_GMR2 | SVGA_CAP_GMRFB)) {
+    if ((g_caps & (SVGA_CAP_GMR2 | SVGA_CAP_GMRFB)) != (SVGA_CAP_GMR2 | SVGA_CAP_GMRFB)) {
         dbg_puts("SVGA: GMR/GMRFB caps absent, blit stays on the CPU\r\n");
         g_gmr_ok = 0;
         return;

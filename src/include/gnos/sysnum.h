@@ -531,30 +531,30 @@ typedef struct {
 /* Console display/keyboard modes (Linux <linux/kd.h>).  Xorg uses
  * KDSETMODE(KD_GRAPHICS) to own the framebuffer and KDSKBMODE(K_RAW) to get
  * raw scancodes from the keyboard instead of translated text. */
-#define KDGETMODE      0x4B3B
-#define KDSETMODE      0x4B3A
-#define KD_TEXT        0x00
-#define KD_GRAPHICS    0x01
+#define KDGETMODE   0x4B3B
+#define KDSETMODE   0x4B3A
+#define KD_TEXT     0x00
+#define KD_GRAPHICS 0x01
 
-#define KDGKBMODE      0x4B44
-#define KDSKBMODE      0x4B45
-#define KDGKBTYPE      0x4B33
-#define KDGETLED       0x4B31
-#define KDSETLED       0x4B32
-#define KDENABIO       0x4B36
-#define KDDISABIO      0x4B37
+#define KDGKBMODE 0x4B44
+#define KDSKBMODE 0x4B45
+#define KDGKBTYPE 0x4B33
+#define KDGETLED  0x4B31
+#define KDSETLED  0x4B32
+#define KDENABIO  0x4B36
+#define KDDISABIO 0x4B37
 
-#define K_RAW          0x00 /* raw scancodes                  */
-#define K_XLATE        0x01 /* translated text (default)      */
-#define K_MEDIUMRAW    0x02 /* raw keycodes with E0/E1 flags  */
-#define K_UNICODE      0x03 /* UTF-8 translated text          */
-#define K_OFF          0x04 /* no input at all                */
-#define KB_84          0x01
-#define KB_101         0x02
-#define KB_OTHER       0x03
-#define KB_LED_SCROLL  0x01
-#define KB_LED_NUM     0x02
-#define KB_LED_CAPS    0x04
+#define K_RAW         0x00 /* raw scancodes                  */
+#define K_XLATE       0x01 /* translated text (default)      */
+#define K_MEDIUMRAW   0x02 /* raw keycodes with E0/E1 flags  */
+#define K_UNICODE     0x03 /* UTF-8 translated text          */
+#define K_OFF         0x04 /* no input at all                */
+#define KB_84         0x01
+#define KB_101        0x02
+#define KB_OTHER      0x03
+#define KB_LED_SCROLL 0x01
+#define KB_LED_NUM    0x02
+#define KB_LED_CAPS   0x04
 
 /* VT_GETSTATE payload.  v_state is a bitmap of terminals in use, bit N for
  * terminal N, with bit 0 set for historical reasons. */
@@ -1242,3 +1242,48 @@ struct sock_filter {
 #define SYS_timer_getoverrun 225
 #define SYS_timer_delete     226
 #define SYS_clock_adjtime    305
+
+/* ---- systemd ABI gap batch (A/B level) -------------------------------- */
+/* A level: systemd calls these with no fallback. */
+#define SYS_setxattr          188
+#define SYS_lsetxattr         189
+#define SYS_fsetxattr         190
+#define SYS_getxattr          191
+#define SYS_lgetxattr         192
+#define SYS_fgetxattr         193
+#define SYS_listxattr         194
+#define SYS_llistxattr        195
+#define SYS_flistxattr        196
+#define SYS_removexattr       197
+#define SYS_lremovexattr      198
+#define SYS_fremovexattr      199
+#define SYS_mlockall          151
+#define SYS_munlockall        152
+#define SYS_pivot_root        155
+#define SYS_swapoff           168
+#define SYS_quotactl          179
+#define SYS_preadv            295
+#define SYS_pwritev           296
+#define SYS_fanotify_init     300
+#define SYS_fanotify_mark     301
+#define SYS_name_to_handle_at 303
+#define SYS_open_by_handle_at 304
+#define SYS_clock_settime     227
+#define SYS_set_mempolicy     238
+#define SYS_get_mempolicy     239
+#define SYS_add_key           248
+#define SYS_request_key       249
+#define SYS_keyctl            250
+#define SYS_mknodat           259
+#define SYS_kcmp              312
+#define SYS_bpf               321
+#define SYS_execveat          322
+#define SYS_splice            275
+#define SYS_io_uring_setup    425
+#define SYS_io_uring_enter    426
+#define SYS_io_uring_register 427
+#define SYS_fsopen            430
+#define SYS_fsconfig          431
+#define SYS_fsmount           432
+#define SYS_fspick            433
+#define SYS_clone3            435

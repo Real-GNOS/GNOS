@@ -54,11 +54,11 @@ typedef struct vt {
     /* VT_PROCESS handshake (Linux-compatible).  vt_owner is the pid that set
      * the mode; a switch away is held until that process acknowledges with
      * VT_RELDISP(1).  vt_newvt is the target of the pending switch. */
-    uint8_t vt_mode;      /* VT_AUTO or VT_PROCESS */
+    uint8_t vt_mode; /* VT_AUTO or VT_PROCESS */
     uint8_t vt_waitv;
     int16_t vt_relsig, vt_acqsig, vt_frsig;
-    int     vt_owner;     /* 0 = nobody */
-    int     vt_newvt;     /* -1 = no pending switch */
+    int     vt_owner; /* 0 = nobody */
+    int     vt_newvt; /* -1 = no pending switch */
     uint8_t vt_acq_pending;
 
     /* Console (KD) state.  kd_mode: KD_TEXT or KD_GRAPHICS; kbd_mode is
@@ -93,11 +93,11 @@ int   vt_index(const vt_t *v);
 int32_t vt_read(vt_t *v, char *buf, uint32_t len);
 /* Push a raw byte straight into the input ring, bypassing line discipline
  * (used for K_RAW keyboard scancodes). */
-void    vt_input_raw(vt_t *v, uint8_t c);
-void    vt_get_termios(vt_t *v, termios_t *t);
-void    vt_set_termios(vt_t *v, const termios_t *t, int flush);
-int     vt_check_ttou(vt_t *v);
-void    tty_termios_defaults(termios_t *t);
+void vt_input_raw(vt_t *v, uint8_t c);
+void vt_get_termios(vt_t *v, termios_t *t);
+void vt_set_termios(vt_t *v, const termios_t *t, int flush);
+int  vt_check_ttou(vt_t *v);
+void tty_termios_defaults(termios_t *t);
 
 /* ---- console.c ---------------------------------------------------------- */
 void    vt_out_char(vt_t *v, char c);

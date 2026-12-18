@@ -44,3 +44,7 @@ int path_abs(uint64_t upath, char *out);
 int path_at(int dfd, uint64_t upath, char *out);
 
 #endif
+
+/* Boot-time self-test for the syscall compatibility layer (sys_compat.c).
+ * Covers only what works without a process context; called from main(). */
+void sys_compat_selftest(void);

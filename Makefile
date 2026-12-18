@@ -133,7 +133,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/fbdev.o \
          $(BUILD)/drm_drv.o $(BUILD)/drm_file.o $(BUILD)/drm_auth.o \
          $(BUILD)/drm_ioctl.o $(BUILD)/drm_syncobj.o $(BUILD)/drm_init.o $(BUILD)/drm_devtmpfs.o \
-         $(BUILD)/chrdev.o $(BUILD)/mem.o $(BUILD)/kmsg.o \
+          $(BUILD)/chrdev.o $(BUILD)/mem.o $(BUILD)/kmsg.o $(BUILD)/kernfs.o \
          $(BUILD)/drm_vfs.o \
          $(BUILD)/intrusive_list.o $(BUILD)/rbtree.o \
          $(BUILD)/drm_idr.o $(BUILD)/drm_hashtab.o $(BUILD)/drm_rect.o \
@@ -156,12 +156,12 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
          $(BUILD)/netlink.o \
          $(BUILD)/ipv6.o \
          $(BUILD)/gzip.o \
-         $(BUILD)/debugcon.o $(BUILD)/printk_console.o $(BUILD)/printk.o $(BUILD)/ext2.o $(BUILD)/panic.o \
+         $(BUILD)/debugcon.o $(BUILD)/printk_console.o $(BUILD)/printk.o $(BUILD)/ext2.o $(BUILD)/file.o $(BUILD)/log.o $(BUILD)/panic.o \
          $(BUILD)/gdt.o $(BUILD)/idt.o $(BUILD)/isr.o \
          $(BUILD)/kstring.o $(BUILD)/vfs.o $(BUILD)/procfs.o $(BUILD)/debugfs.o $(BUILD)/tmpfs.o $(BUILD)/tty_core.o $(BUILD)/tty_io.o $(BUILD)/console.o $(BUILD)/tty_kbd.o $(BUILD)/vt.o $(BUILD)/vt_ansi.o $(BUILD)/heap.o \
          $(BUILD)/pmm.o $(BUILD)/buddy.o $(BUILD)/dcache.o $(BUILD)/swap.o $(BUILD)/rmap.o $(BUILD)/vmm.o $(BUILD)/slab.o $(BUILD)/proc.o $(BUILD)/cgroup.o $(BUILD)/cgroup_cpu.o $(BUILD)/cgroup_mem.o $(BUILD)/cgroup_fs.o $(BUILD)/ptrace.o \
         $(BUILD)/signal.o $(BUILD)/switch.o $(BUILD)/timer.o \
-        $(BUILD)/syscall.o $(BUILD)/dispatch.o $(BUILD)/sysuser.o \
+        $(BUILD)/syscall.o $(BUILD)/dispatch.o $(BUILD)/sysuser.o $(BUILD)/sys_compat.o \
         $(BUILD)/smp.o $(BUILD)/ap_trampoline.o \
         $(BUILD)/lapic.o \
         $(BUILD)/net.o $(BUILD)/tcp.o $(BUILD)/sock.o \
@@ -171,6 +171,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/input_core.o $(BUILD)/evdev.o $(BUILD)/evdev_queue.o \
         $(BUILD)/ps2.o $(BUILD)/keyboard.o $(BUILD)/mouse.o \
         $(BUILD)/xhci.o $(BUILD)/usb_hid.o $(BUILD)/usb_msc.o \
+        $(BUILD)/bpf.o $(BUILD)/keys.o \
         $(BUILD)/anonfd.o $(BUILD)/epoll.o $(BUILD)/inotify.o $(BUILD)/timerfd.o $(BUILD)/signalfd.o \
         $(BUILD)/mutex.o \
         $(BUILD)/pty.o $(BUILD)/serial8250.o $(BUILD)/calsa.o $(BUILD)/klog.o $(BUILD)/cpuid.o $(BUILD)/pagecache.o \
@@ -1469,6 +1470,7 @@ $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
 	mkdir -p $(BUILD)/initrd-root/proc
 	mkdir -p $(BUILD)/initrd-root/debug
 	mkdir -p $(BUILD)/initrd-root/sys
+	mkdir -p $(BUILD)/initrd-root/sys/fs/cgroup
 	mkdir -p $(BUILD)/initrd-root/tmp
 	# var/run comes from Alpine as a symlink to /run; pre-creating it as a
 	# real directory makes "cp -a" fail with "not a directory".

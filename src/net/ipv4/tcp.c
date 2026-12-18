@@ -78,8 +78,8 @@ struct tcp_pcb {
     uint32_t rcv_wnd_adv; /* receive window last advertised in an emitted
                            * segment; tcp_read() uses it to send a window
                            * update once the application frees enough space */
-    int      fin_seen;    /* the peer's FIN consumed a sequence number */
-    int      rx_shutdown; /* shutdown(SHUT_RD): ACK, but keep nothing */
+    int fin_seen;         /* the peer's FIN consumed a sequence number */
+    int rx_shutdown;      /* shutdown(SHUT_RD): ACK, but keep nothing */
 
     uint64_t rx_phys, tx_phys; /* the pages behind the rings */
 
@@ -273,8 +273,8 @@ static void tcp_emit(tcp_pcb_t *p, uint32_t seq, uint8_t flags, const void *data
     uint32_t hdrlen = (flags & TCP_SYN) ? 24 : 20;
     uint32_t total  = hdrlen + len;
     uint8_t  seg[20 + 4 + TCP_MSS];
-    uint32_t src = p->lip ? p->lip : net_route_src(p->rip);
-    uint32_t wnd = TCP_BUF_SIZE - (p->rcv_nxt - p->rcv_read);
+    uint32_t src   = p->lip ? p->lip : net_route_src(p->rip);
+    uint32_t wnd   = TCP_BUF_SIZE - (p->rcv_nxt - p->rcv_read);
     p->rcv_wnd_adv = wnd;
 
     memset(hdr, 0, sizeof(hdr));
@@ -864,8 +864,7 @@ int tcp_read(tcp_pcb_t *p, void *buf, uint32_t len, int peek)
              */
             uint32_t wnd_now = TCP_BUF_SIZE - (p->rcv_nxt - p->rcv_read);
             uint32_t mss     = p->snd_mss ? p->snd_mss : TCP_MSS;
-            if ((wnd_now > p->rcv_wnd_adv + mss ||
-                 (p->rcv_wnd_adv == 0 && wnd_now > 0)) &&
+            if ((wnd_now > p->rcv_wnd_adv + mss || (p->rcv_wnd_adv == 0 && wnd_now > 0)) &&
                 (p->state == TCPS_ESTABLISHED || p->state == TCPS_CLOSE_WAIT))
                 tcp_send_ack(p);
         }

@@ -47,9 +47,15 @@ static int32_t eventfd_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len
     (void)off;
     if (len < 8)
         return -E_INVAL;
-    eventfd_t *e = (eventfd_t *)n->priv;
+    eventfd_t *e  = (eventfd_t *)n->priv;
+    proc_t    *me = proc_current();
     uint64_t   v;
 
+    /* Test-and-sleep must be atomic against a writer on this CPU: cli keeps
+     * the count check and the park in one critical section, exactly as the
+     * pipe read path does.  A signal must break a blocking read with EINTR
+     * rather than leaving the caller parked for the full interval. */
+    asm volatile("cli");
     for (;;) {
         if (e->count > 0) {
             if (e->flags & EFD_SEMAPHORE) {
@@ -60,12 +66,19 @@ static int32_t eventfd_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len
                 e->count = 0;
             }
             memcpy(buf, &v, 8);
-            sched_wake_reason(WAIT_PIPE); /* writers may be parked on overflow */
+            asm volatile("sti");
+            sched_wake_reason(WAIT_PIPE); /* writers parked on overflow */
             return 8;
         }
-        if (e->flags & EFD_NONBLOCK)
+        if (e->flags & EFD_NONBLOCK) {
+            asm volatile("sti");
             return -E_AGAIN;
-        sched_block_timeout(WAIT_PIPE, 0);
+        }
+        if (!me || proc_pending_signals(me)) {
+            asm volatile("sti");
+            return -E_INTR;
+        }
+        sched_block_irqoff(WAIT_PIPE);
     }
 }
 
@@ -78,17 +91,28 @@ static int32_t eventfd_write(vfs_node_t *n, uint64_t off, const void *buf, uint3
     memcpy(&v, buf, 8);
     if (v == 0xFFFFFFFFFFFFFFFFULL)
         return -E_INVAL;
-    eventfd_t *e = (eventfd_t *)n->priv;
+    eventfd_t *e  = (eventfd_t *)n->priv;
+    proc_t    *me = proc_current();
 
+    /* Mirror of eventfd_read: atomic test-and-park, with a signal breaking
+     * a writer blocked on overflow via EINTR. */
+    asm volatile("cli");
     for (;;) {
         if (e->count <= 0xFFFFFFFFFFFFFFFEULL - v) {
             e->count += v;
+            asm volatile("sti");
             sched_wake_reason(WAIT_PIPE);
             return 8;
         }
-        if (e->flags & EFD_NONBLOCK)
+        if (e->flags & EFD_NONBLOCK) {
+            asm volatile("sti");
             return -E_AGAIN;
-        sched_block_timeout(WAIT_PIPE, 0);
+        }
+        if (!me || proc_pending_signals(me)) {
+            asm volatile("sti");
+            return -E_INTR;
+        }
+        sched_block_irqoff(WAIT_PIPE);
     }
 }
 

@@ -35,6 +35,13 @@ uint64_t timer_ticks(void);
  */
 uint64_t timer_boot_epoch(void);
 
+/*
+ * Re-anchor the wall clock: the next clock_gettime(CLOCK_REALTIME) reports
+ * `epoch_sec + uptime`.  clock_settime(2) uses this; settimeofday() has no
+ * separate settler because it is the same anchor with microseconds packed in.
+ */
+void timer_set_boot_epoch(uint64_t epoch_sec);
+
 /* Busy-wait for a real number of milliseconds.  Works before timer_init(),
  * with interrupts still masked, because it polls PIT channel 2 rather than
  * counting IRQ 0.  Drivers use it where a device specifies a settling time. */

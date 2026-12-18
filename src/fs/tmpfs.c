@@ -15,6 +15,7 @@
 
 #include <gnos/tmpfs.h>
 #include <gnos/vfs.h>
+#include <gnos/kernfs.h>
 #include <gnos/sysnum.h>
 #include <gnos/kstring.h>
 #include <gnos/heap.h>
@@ -334,6 +335,8 @@ int vfs_node_parent(const vfs_node_t *node, vfs_node_t *out)
 {
     if (!node || !out)
         return -E_INVAL;
+    if (node->kfn)
+        return kernfs_parent(node, out);
     if (vfs_node_is_ext2(node))
         return ext2_tree_parent(node, out);
     struct tmpfs_node *n = (struct tmpfs_node *)node->priv;
@@ -347,6 +350,8 @@ int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
 {
     if (!node || !out || !name)
         return -E_INVAL;
+    if (node->kfn)
+        return kernfs_child(node, name, out);
     if (vfs_node_is_ext2(node))
         return ext2_tree_child(node, name, out);
     struct tmpfs_node *n = (struct tmpfs_node *)node->priv;

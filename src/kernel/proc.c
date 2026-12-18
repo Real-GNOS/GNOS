@@ -1301,6 +1301,9 @@ static void inherit_creds(proc_t *child, const proc_t *parent)
     child->ctty = parent->ctty;
     strncpy(child->chroot, parent->chroot, GNUOS_PATH_MAX - 1);
     child->chroot[GNUOS_PATH_MAX - 1] = 0;
+    /* The session keyring is credential state, so it follows the same rule
+     * as the chroot: inherited by fork and clone, kept across exec. */
+    child->session_kr = parent->session_kr;
     child->nsproxy = nsproxy_get(parent->nsproxy ? parent->nsproxy : &init_nsproxy);
 }
 
@@ -1389,6 +1392,7 @@ int proc_fork(regs_t *r)
      * that is what lets a shell `cd` once and have every command it forks
      * start there. */
     strncpy(child->cwd, parent->cwd, GNUOS_PATH_MAX - 1);
+    child->session_kr = parent->session_kr;
     child->umask = parent->umask;
     inherit_creds(child, parent);
     strncpy(child->name, parent->name, sizeof(child->name) - 1);
@@ -1516,6 +1520,7 @@ int proc_clone(regs_t *r)
     child->clear_child_tid =
         (flags & CLONE_CHILD_CLEARTID) ? (uintptr_t)child_tid : parent->clear_child_tid;
     strncpy(child->cwd, parent->cwd, GNUOS_PATH_MAX - 1);
+    child->session_kr = parent->session_kr;
     child->umask = parent->umask;
     inherit_creds(child, parent);
     strncpy(child->name, parent->name, sizeof(child->name) - 1);
@@ -1850,10 +1855,15 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
      * the owner of the binary becomes the effective, and saved, id.  A setuid
      * program that then drops privilege can still get it back via the saved
      * id, which is the whole point of having one.
+     *
+     * A nosuid mount suppresses both bits: the image runs with the caller's
+     * ids.  pathbuf is still the ELF's own path here (no interpreter chase
+     * happened), so it names the mount that actually holds the binary.
      */
     if (!interp_used) {
-        int suid = (f_mode & 04000) != 0;
-        int sgid = (f_mode & 02000) != 0;
+        int nosuid = vfs_path_is_nosuid(pathbuf);
+        int suid   = !nosuid && (f_mode & S_ISUID) != 0;
+        int sgid   = !nosuid && (f_mode & S_ISGID) != 0;
         if (suid) {
             p->euid = f_uid;
             p->suid = f_uid;
@@ -2771,15 +2781,15 @@ void sched_enqueue(proc_t *p)
  * harmless because printk_tick() retries on the next timer tick. */
 int proc_try_wake_klogd(void *p)
 {
-    proc_t       *k = (proc_t *)p;
+    proc_t       *k        = (proc_t *)p;
     uint32_t      expected = 0;
     unsigned long f;
 
     if (!k)
         return -1;
     local_irq_save(f);
-    if (!__atomic_compare_exchange_n(&g_proc_lock.v, &expected, 1u, 0,
-                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+    if (!__atomic_compare_exchange_n(&g_proc_lock.v, &expected, 1u, 0, __ATOMIC_ACQUIRE,
+                                     __ATOMIC_RELAXED)) {
         local_irq_restore(f);
         return -1;
     }

@@ -58,6 +58,38 @@ int swap_ready(void)
     return g_ready;
 }
 
+uint32_t swap_slots_in_use(void)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < g_nslots; i++)
+        if (g_slot_used[i >> 3] & (1u << (i & 7)))
+            n++;
+    return n;
+}
+
+/* vmm.c owns the page tables; it is the only place that knows which PTE in
+ * which address space points at a swap slot. */
+int vmm_swap_drain(void);
+
+int swap_off(void)
+{
+    if (!g_ready)
+        return -E_INVAL; /* Linux: swapoff on an inactive area is EINVAL */
+
+    /* Every swapped PTE has to be backed by real memory before the store can
+     * go away.  On OOM the drain stops with pages still parked on disk, and
+     * turning the area off then would leave those PTEs referring to a store
+     * nobody can read: refuse instead. */
+    if (vmm_swap_drain() < 0)
+        return -E_BUSY;
+    if (swap_slots_in_use())
+        return -E_BUSY;
+
+    g_ready = 0;
+    dbg_puts("SWAP: off (all pages restored, area disabled)\r\n");
+    return 0;
+}
+
 uint32_t swap_slots(void)
 {
     return g_nslots;

@@ -19,6 +19,7 @@
 #include <stdint.h>
 
 #include <gnos/procfs.h>
+#include <gnos/kernfs.h>
 #include <gnos/sysnum.h> /* DT_DIR / DT_REG, the getdents64 file types */
 #include <gnos/kstring.h>
 #include <gnos/net.h>
@@ -235,8 +236,10 @@ static void gen_filesystems(sbuf_t *s)
 static void gen_mounts(sbuf_t *s)
 {
     sb_str(s, "/dev/root / ext2 rw,relatime 0 0\n");
-    sb_str(s, "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n");
-    sb_str(s, "dev /dev devtmpfs rw,relatime 0 0\n");
+    if (kernfs_mounted("/proc"))
+        sb_str(s, "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n");
+    if (kernfs_mounted("/dev"))
+        sb_str(s, "dev /dev devtmpfs rw,relatime 0 0\n");
     /* The tmpfs instances mount(2) attached at run time.  These have to show
      * up here and not only in the kernel's own table: `mount -a` skips a
      * target that already appears in this file, so without them it would

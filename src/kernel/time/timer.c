@@ -292,6 +292,15 @@ uint64_t timer_boot_epoch(void)
     return g_boot_epoch;
 }
 
+/* clock_settime(2) re-anchors the wall clock here.  The anchor is stored in
+ * seconds, so a value with a sub-second part lands with at most one tick
+ * (10 ms at 100 Hz) of quantisation -- the same order as the RTC the anchor
+ * came from in the first place. */
+void timer_set_boot_epoch(uint64_t epoch_sec)
+{
+    g_boot_epoch = epoch_sec;
+}
+
 /* ---- high-resolution monotonic clock (TSC) -----------------------------
  * printk_clock() used to be timer_ticks()*10ms, so every log line carried a
  * fake ".000000" tail.  Calibrate the TSC once against PIT channel 2 (the

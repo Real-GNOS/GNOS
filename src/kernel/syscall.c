@@ -46,6 +46,8 @@
 #include <gnos/inotify.h>
 #include <gnos/pty.h>
 #include <gnos/klog.h>
+#include <gnos/printk.h>
+#include <gnos/kernfs.h>
 #include <gnos/epoll.h>
 #include <gnos/input.h>
 #include <gnos/unix.h>
@@ -465,27 +467,47 @@ static int64_t sys_fallocate(uint64_t fd, uint64_t mode, uint64_t off, uint64_t 
     return 0;
 }
 
-/* syslog(103): the dmesg door.  GNOS keeps the whole kernel log in the
- * klog ring, so this is a thin reshuffle of klog_syscall ops. */
+/* syslog(103) / klogctl: Linux's SYSLOG_ACTION_* contract.  The legacy
+ * klog(443) op numbers are different, so translate here and never pass a
+ * syslog(2) type straight to klog_syscall(). */
 static int64_t sys_syslog(uint64_t type, uint64_t bufp, uint64_t len)
 {
     switch (type) {
-    case 0:
-    case 1: /* open/close: no state to change */
+    case 0: /* SYSLOG_ACTION_CLOSE */
+    case 1: /* SYSLOG_ACTION_OPEN */
+    case 6: /* SYSLOG_ACTION_CONSOLE_OFF */
+    case 7: /* SYSLOG_ACTION_CONSOLE_ON */
         return 0;
-    case 2: /* read + drain */
-    case 3: /* read without draining */
+    case 2: /* READ: read and drain */
+    case 3: /* READ_ALL: read without draining */
+    case 4: /* READ_CLEAR: read all, then move the clear cursor */
         if (!user_ptr_ok(bufp, len))
             return -E_FAULT;
-        return klog_syscall(type == 2 ? 0 : 2, bufp, len);
-    case 4: /* clear the unread tail */
-        return klog_syscall(3, 0, 0);
-    case 5: /* clear the whole ring */
-        return klog_syscall(6, 0, 0);
-    case 8: /* set console log level: accepted */
+        {
+            int64_t ret = klog_syscall(type == 2 ? 0 : 2, bufp, len);
+            if (type == 4)
+                printk_clear();
+            return ret;
+        }
+    case 5: /* CLEAR: bookkeeping only, leave the ring intact */
+        printk_clear();
         return 0;
-    default: /* 6/7 console control: no-op */
-        return 0;
+    case 8: /* CONSOLE_LEVEL: new level is in len, 1..8 */
+        {
+            int level = (int)len;
+            if (level < minimum_console_loglevel)
+                level = minimum_console_loglevel;
+            if (level > 8)
+                level = 8;
+            console_loglevel = level;
+            return 0;
+        }
+    case 9: /* SIZE_UNREAD */
+        return (int64_t)printk_log_unread_len();
+    case 10: /* SIZE_BUFFER */
+        return (int64_t)printk_log_buffer_size();
+    default:
+        return -E_INVAL;
     }
 }
 
@@ -1553,40 +1575,26 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_remount(abs, flags);
     }
 
-    if (strcmp(fst, "tmpfs") == 0) {
-        const char *mdata = udata ? (const char *)(uintptr_t)udata : NULL;
-        if (mdata && !user_ptr_ok(mdata, 1))
-            return -E_FAULT;
-        return vfs_mount_tmpfs_data(abs, mdata);
-    }
-    if (strcmp(fst, "devtmpfs") == 0)
-        return vfs_mount_devtmpfs(abs);
-    if (strcmp(fst, "cgroup2") == 0 || strcmp(fst, "cgroup") == 0)
-        return vfs_mount_cgroupfs(abs);
-    /* See the block comment above: /proc and /sys are already provided, so
-     * the request is a no-op success rather than -E_NODEV. */
-    if (strcmp(fst, "proc") == 0 || strcmp(fst, "procfs") == 0 || strcmp(fst, "sysfs") == 0)
-        return 0;
-    /* ext2/ext3/ext4 all name the same on-disk family this kernel reads;
-     * the volume itself decides which layout its files use.  src must be
-     * a /dev block device. */
-    /* vfat/fat/msdos name the FAT family, which vfs_mount_bdev tries when
-     * the volume is not ext2 -- the same call covers both. */
-    if (strcmp(fst, "ext4") == 0 || strcmp(fst, "ext3") == 0 || strcmp(fst, "ext2") == 0 ||
-        strcmp(fst, "vfat") == 0 || strcmp(fst, "fat") == 0 || strcmp(fst, "msdos") == 0 ||
-        strcmp(fst, "iso9660") == 0) {
+    /* Type dispatch is the registry's job now -- one table lookup instead of
+     * this strcmp chain, and the very same table fsopen(2) resolves through.
+     * proc/sys/debug use the target path as their prefix (they used to ignore
+     * it and always activate at /proc, /sys, /debug). */
+    char src[GNUOS_PATH_MAX];
+    const char *dev = NULL;
+    if (usrc) {
         if (!user_ptr_ok(usrc, 1))
             return -E_FAULT;
-        char src[32];
         strncpy(src, (const char *)(uintptr_t)usrc, sizeof(src) - 1);
         src[sizeof(src) - 1] = 0;
-        const char *dev      = src;
-        if (strncmp(dev, "/dev/", 5) == 0)
-            dev += 5; /* the VFS dev table drops the prefix */
-        return vfs_mount_bdev(abs, dev);
+        dev = src;
     }
-
-    return -E_NODEV;
+    const char *mdata = NULL;
+    if (udata) {
+        if (!user_ptr_ok(udata, 1))
+            return -E_FAULT;
+        mdata = (const char *)(uintptr_t)udata;
+    }
+    return vfs_mount_fs(abs, fst, dev, mdata);
 }
 
 static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
@@ -4454,9 +4462,15 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
     case FUTEX_WAIT_REQUEUE_PI:
     case FUTEX_WAIT_BITSET:
     case FUTEX_WAIT: {
-        /* Absolute timeout (timespec), or NULL = wait forever.  Converted
-         * to a boot-relative tick count up front, so both sleep paths
-         * share one deadline. */
+        /* NULL timeout = wait forever.  Otherwise convert the timespec to a
+         * tick count up front so both sleep paths share one deadline.
+         *
+         * futex(2) is explicit: FUTEX_WAIT takes a RELATIVE timeout, while
+         * FUTEX_WAIT_BITSET and FUTEX_WAIT_REQUEUE_PI take an ABSOLUTE one
+         * (CLOCK_MONOTONIC, or CLOCK_REALTIME with FUTEX_CLOCK_REALTIME).
+         * Treating a relative {0, 10ms} as an absolute time-since-boot made
+         * it negative and clamped to zero -- every timed FUTEX_WAIT expired
+         * instantly. */
         int64_t ticks = -1;
         if (utimeout) {
             if (!user_ptr_ok(utimeout, 16))
@@ -4466,12 +4480,19 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
                 int64_t tv_nsec;
             } ts;
             memcpy(&ts, (const void *)(uintptr_t)utimeout, sizeof(ts));
-            int64_t base;
-            if (op & FUTEX_CLOCK_REALTIME)
-                base = (int64_t)(timer_ticks() / SCHED_HZ + timer_boot_epoch());
-            else
-                base = (int64_t)(timer_ticks() / SCHED_HZ);
-            ticks = ((int64_t)ts.tv_sec - base) * SCHED_HZ + (int64_t)ts.tv_nsec / 10000000;
+            if (ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1000000000LL)
+                return -E_INVAL;
+            int opn = (int)(op & 0x7F);
+            if (opn == FUTEX_WAIT) {
+                ticks = (int64_t)ts.tv_sec * SCHED_HZ + ts.tv_nsec / 10000000;
+            } else {
+                int64_t base;
+                if (op & FUTEX_CLOCK_REALTIME)
+                    base = (int64_t)(timer_ticks() / SCHED_HZ + timer_boot_epoch());
+                else
+                    base = (int64_t)(timer_ticks() / SCHED_HZ);
+                ticks = ((int64_t)ts.tv_sec - base) * SCHED_HZ + ts.tv_nsec / 10000000;
+            }
             if (ticks < 0)
                 ticks = 0;
         }
@@ -7765,6 +7786,69 @@ int64_t __x64_sys_execve(regs_t *r)
             break;
         }
     } while (0);
+    return ret;
+}
+
+/* execveat(322): execve with a dirfd and flags.
+ *
+ * Two forms matter in practice: (dirfd, "relative/path") which is how
+ * fexecve-free code re-execs a sibling binary, and AT_EMPTY_PATH on an fd
+ * that is already open, which is the fexecve() path.  The empty form resolves
+ * backwards through vfs_file_path() -- the same trick path_at() uses for a
+ * dirfd, but applied to the file itself.  AT_SYMLINK_NOFOLLOW is accepted and
+ * ignored: resolve() here does not follow symlinks on the final component
+ * anyway, so refusing the flag would reject a call we do honour.
+ */
+int64_t __x64_sys_execveat(regs_t *r)
+{
+    int      dirfd = (int)r->rdi;
+    uint64_t upath = r->rsi;
+    uint64_t a2    = r->rdx;
+    uint64_t a3    = r->r10;
+    uint64_t flags = r->r8;
+    char     abs[GNUOS_PATH_MAX];
+    int64_t  ret;
+
+    if (flags & ~(uint64_t)(AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW))
+        return -E_INVAL;
+    if (!upath || !user_ptr_ok(upath, 1))
+        return -E_FAULT;
+
+    const char *path = (const char *)(uintptr_t)upath;
+    if (path[0] == '\0') {
+        if (!(flags & AT_EMPTY_PATH))
+            return -E_NOENT;
+        if (dirfd == AT_FDCWD)
+            return -E_BADF;
+        const char *self = vfs_file_path(fd_handle(dirfd));
+        if (!self)
+            return -E_BADF;
+        strncpy(abs, self, GNUOS_PATH_MAX - 1);
+        abs[GNUOS_PATH_MAX - 1] = '\0';
+    } else {
+        ret = path_at(dirfd, upath, abs);
+        if (ret < 0)
+            return ret;
+        /* Same magic link execve honours: the kernel knows the answer. */
+        if (strcmp(abs, "/proc/self/exe") == 0) {
+            proc_t *cp = proc_current();
+            if (!cp || !cp->exe_path[0])
+                return -E_NOENT;
+            strncpy(abs, cp->exe_path, sizeof(abs) - 1);
+            abs[sizeof(abs) - 1] = '\0';
+        }
+    }
+
+    int n = collect_vec(a2, g_argv);
+    if (n < 0)
+        return n;
+    n = collect_vec(a3, g_envp);
+    if (n < 0)
+        return n;
+
+    ret = proc_execve(abs, g_argv, g_envp, r);
+    if (ret == 0)
+        return SYS_FRAME_REPLACED;
     return ret;
 }
 
