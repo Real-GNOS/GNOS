@@ -33,15 +33,16 @@
 #include <gnos/mutex.h>
 #include <gnos/inotify.h>
 
-/* Event bits and init flags come from inotify.h (shared with the VFS
- * hooks).  Only the implementation-private knobs live here. */
+/* Event bits, init flags and add_watch control flags all come from
+ * inotify.h (shared with the VFS hooks). */
 
-#define IN_MASK_CREATE 0x10000000
-#define IN_MASK_ADD    0x20000000
-#define IN_ONESHOT     0x80000000
-
-/* Masks a watch may legitimately ask for; anything else is EINVAL. */
+/* A watch may ask for event bits plus any of the Linux control flags.
+ * Only the event bits are stored as the interest mask; systemd's .path
+ * units pass IN_ONLYDIR / IN_DONT_FOLLOW / IN_EXCL_UNLINK / IN_MASK_ADD. */
 #define IN_WATCHABLE_MASK 0x0000ffff
+#define IN_WATCH_FLAGS                                                         \
+    (IN_WATCHABLE_MASK | IN_ONLYDIR | IN_DONT_FOLLOW | IN_EXCL_UNLINK |        \
+     IN_MASK_CREATE | IN_MASK_ADD | IN_ONESHOT)
 
 #define INOTIFY_MAX_WATCHES   128
 #define INOTIFY_MAX_INSTANCES 16
@@ -362,7 +363,7 @@ int64_t sys_inotify_add_watch(int fd, uint64_t upath, uint32_t mask)
     int             e = inst_of(fd, &inst);
     if (e < 0)
         return e;
-    if (mask & ~(uint32_t)IN_WATCHABLE_MASK)
+    if (mask & ~(uint32_t)IN_WATCH_FLAGS)
         return -E_INVAL;
 
     const char *path = (const char *)(uintptr_t)upath;
@@ -382,9 +383,9 @@ int64_t sys_inotify_add_watch(int fd, uint64_t upath, uint32_t mask)
                 return -E_EXIST;
             }
             if (mask & IN_MASK_ADD)
-                inst->watches[i].mask |= mask & ~IN_MASK_ADD;
+                inst->watches[i].mask |= mask & IN_WATCHABLE_MASK;
             else
-                inst->watches[i].mask = mask & ~IN_MASK_ADD;
+                inst->watches[i].mask = mask & IN_WATCHABLE_MASK;
             int wd = inst->watches[i].wd;
             mutex_unlock(&g_inotify_mutex);
             return wd;
@@ -399,7 +400,7 @@ int64_t sys_inotify_add_watch(int fd, uint64_t upath, uint32_t mask)
 
     slot->used = 1;
     slot->wd   = inst->next_wd++;
-    slot->mask = mask & ~(uint32_t)(IN_MASK_ADD | IN_MASK_CREATE);
+    slot->mask = mask & (uint32_t)IN_WATCHABLE_MASK;
     strcpy(slot->path, path);
     int wd = slot->wd;
     mutex_unlock(&g_inotify_mutex);

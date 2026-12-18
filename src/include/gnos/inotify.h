@@ -26,8 +26,17 @@
 #define IN_IGNORED       0x00008000
 #define IN_ISDIR         0x40000000
 
+/* inotify_add_watch() control flags (Linux UAPI).  They are not events, so
+ * they are accepted and stripped before a watch's interest mask is stored. */
+#define IN_ONLYDIR     0x01000000
+#define IN_DONT_FOLLOW 0x02000000
+#define IN_EXCL_UNLINK 0x04000000
+#define IN_MASK_CREATE 0x10000000
+#define IN_MASK_ADD    0x20000000
+#define IN_ONESHOT     0x80000000
+
 #define IN_CLOEXEC  0x00080000
-#define IN_NONBLOCK 0x00008000
+#define IN_NONBLOCK 0x00000800 /* == O_NONBLOCK, the Linux inotify_init1 flag */
 
 int64_t sys_inotify_init1(uint64_t flags);
 int64_t sys_inotify_init(void);
