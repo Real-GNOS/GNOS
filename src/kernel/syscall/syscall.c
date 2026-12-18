@@ -3472,9 +3472,68 @@ static int64_t sys_delete_module(uint64_t uname, uint64_t flags)
 #define MMAP_BASE USER_MMAP_BASE
 #define MMAP_TOP  USER_MMAP_CEIL /* never climb into the brk heap */
 
+/*
+ * A new mapping that covers part of an older record must displace it.  Linux
+ * keeps VMAs non-overlapping by construction; here the array is append-only,
+ * so a MAP_FIXED remap used to leave the previous record in place and the
+ * "last record wins" rule in fault_back_lazy()/user_pages_ok() then resolved
+ * a newer writable page to an older read-only record.
+ *
+ * That is not hypothetical: glibc's ld.so maps libc.so.6, then lays its
+ * LOAD segments over the file with MAP_FIXED, then re-maps the bss tail with
+ * MAP_ANONYMOUS|MAP_FIXED.  The anon record is writable, but a stale READ-only
+ * record covering the same tail (split out by the RELRO mprotect right after)
+ * sat later in the array, so the first write into libc's bss -- 2 bytes at
+ * the very end of the writable segment -- was refused as a real write to a
+ * read-only mapping and ld.so died with SIGSEGV before main().
+ */
+static void mmap_drop_overlaps(addrspace_t *as, uint64_t base, uint64_t size)
+{
+    int      cap = (int)(sizeof(as->mmaps) / sizeof(as->mmaps[0]));
+    uint64_t end = base + size;
+
+    for (int i = 0; i < as->nmmaps;) {
+        uint64_t b = as->mmaps[i].base;
+        uint64_t e = b + as->mmaps[i].size;
+        if (e <= base || b >= end) {
+            i++;
+            continue;
+        }
+        if (b >= base && e <= end) {
+            /* Fully replaced: drop the record and keep the array dense. */
+            for (int j = i; j < as->nmmaps - 1; j++)
+                as->mmaps[j] = as->mmaps[j + 1];
+            as->nmmaps--;
+            continue;
+        }
+        if (b < base && e > end) {
+            /* The new range punches a hole: keep both ends. */
+            if (as->nmmaps >= cap)
+                break;
+            as->mmaps[as->nmmaps]         = as->mmaps[i];
+            as->mmaps[as->nmmaps].base    = end;
+            as->mmaps[as->nmmaps].size    = e - end;
+            as->nmmaps++;
+            as->mmaps[i].size = base - b;
+            i++;
+            continue;
+        }
+        if (b < base) {
+            as->mmaps[i].size = base - b; /* keep the head */
+        } else {
+            as->mmaps[i].base = end;      /* keep the tail */
+            as->mmaps[i].size = e - end;
+        }
+        i++;
+    }
+}
+
 static int mmap_record(proc_t *p, uint64_t base, uint64_t size, unsigned flags)
 {
     addrspace_t *as = p->as;
+    if (as->nmmaps >= (int)(sizeof(as->mmaps) / sizeof(as->mmaps[0])))
+        return 0;
+    mmap_drop_overlaps(as, base, size);
     if (as->nmmaps >= (int)(sizeof(as->mmaps) / sizeof(as->mmaps[0])))
         return 0;
     as->mmaps[as->nmmaps].base  = base;
