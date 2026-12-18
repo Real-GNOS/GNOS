@@ -1172,7 +1172,11 @@ struct sock_filter {
 
 #define SYS_fallocate 285
 
-#define SYS_rseq 386
+/* 334, not 386: 386 belongs to no x86-64 syscall, so the entry pointed at a
+ * hole in sys_call_table and every rseq() landed in the ENOSYS logger.  glibc
+ * registers rseq during startup and treats ENOSYS as "fall back to atomics",
+ * which is why nothing noticed. */
+#define SYS_rseq 334
 
 #define SYS_epoll_pwait2 441
 
