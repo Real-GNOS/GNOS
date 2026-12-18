@@ -949,17 +949,45 @@ static int fd_node(int fd, vfs_node_t *out)
     return 0;
 }
 
+/* 匹配 "/proc/self/exe" 或 "/proc/<pid>/exe"：命中时 *out 指向对应任务
+ * （进程已退出或不是 exe 路径时为 NULL），返回 1；不匹配返回 0。 */
+static int proc_exe_match(const char *path, proc_t **out)
+{
+    if (strcmp(path, "/proc/self/exe") == 0) {
+        *out = proc_current();
+        return 1;
+    }
+    if (strncmp(path, "/proc/", 6) != 0)
+        return 0;
+    const char *q = path + 6;
+    if (*q < '0' || *q > '9')
+        return 0;
+    int pid = 0;
+    while (*q >= '0' && *q <= '9') {
+        pid = pid * 10 + (*q - '0');
+        if (pid > (1 << 22))
+            return 0;
+        q++;
+    }
+    if (strcmp(q, "/exe") != 0)
+        return 0;
+    *out = proc_by_pid(pid);
+    return 1;
+}
+
 int procfs_readlink(const char *path, char *buf, uint32_t cap)
 {
-    /* /proc/self/exe: the image the caller last exec'd. */
-    if (strcmp(path, "/proc/self/exe") == 0) {
-        proc_t *p = proc_current();
-        if (!p || !p->exe_path[0])
+    /* /proc/self/exe 与 /proc/<pid>/exe：该任务最后一次 exec 装入的镜像。 */
+    proc_t *exe_owner;
+    if (proc_exe_match(path, &exe_owner)) {
+        if (!exe_owner || !exe_owner->exe_path[0])
             return -E_NOENT;
-        uint32_t n = (uint32_t)strlen(p->exe_path);
+        if (cap == 0)
+            return -E_INVAL;
+        uint32_t n = (uint32_t)strlen(exe_owner->exe_path);
         if (n > cap - 1)
             n = cap - 1;
-        memcpy(buf, p->exe_path, n);
+        memcpy(buf, exe_owner->exe_path, n);
         buf[n] = '\0';
         return (int)n;
     }
@@ -982,16 +1010,17 @@ int procfs_readlink(const char *path, char *buf, uint32_t cap)
 
 static int procfs_fd_resolve(const char *path, vfs_node_t *out)
 {
-    /* /proc/self/exe: a symlink-shaped node; readlink carries the target
-     * and execve special-cases the name, so the node itself is inert. */
-    if (strcmp(path, "/proc/self/exe") == 0) {
-        proc_t *p = proc_current();
+    /* /proc/self/exe 与 /proc/<pid>/exe：只作为符号链接节点存在，目标由
+     * readlink 提供（execve 另有 /proc/self/exe 的直接分发）。 */
+    proc_t *exe_owner;
+    if (proc_exe_match(path, &exe_owner)) {
+        if (!exe_owner)
+            return -E_NOENT;
         memset(out, 0, sizeof(*out));
         strncpy(out->name, "exe", VFS_NAME_MAX - 1);
         out->kind   = VFS_SYMLINK;
         out->ops    = &g_fdlink_ops;
-        out->e2.ino = 0x9000;
-        (void)p;
+        out->e2.ino = 0x9000 + (uint32_t)exe_owner->pid;
         return 0;
     }
 
@@ -1315,6 +1344,15 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
         }
     }
 
+    /* /proc/self 下的 exe 链接（指向调用者当前的可执行文件）。 */
+    if (strcmp(dirpath, "/proc/self") == 0) {
+        if (index == n++) {
+            strncpy(name, "exe", VFS_NAME_MAX - 1);
+            *type = DT_LNK;
+            return 0;
+        }
+    }
+
     /* /proc/self/fd: one entry per open descriptor of the *calling* process.
      * The links are also in g_dirs so the directory itself exists; contents
      * are this loop. */
@@ -1355,6 +1393,11 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
             if (index == n++) {
                 strncpy(name, "cgroup", VFS_NAME_MAX - 1);
                 *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "exe", VFS_NAME_MAX - 1);
+                *type = DT_LNK;
                 return 0;
             }
             return -E_NOENT;

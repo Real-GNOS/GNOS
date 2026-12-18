@@ -851,6 +851,8 @@ int proc_spawn_init(const char *path)
     p->sid = p->pid;
     p->as  = as;
     strncpy(p->name, "init", sizeof(p->name) - 1);
+    strncpy(p->exe_path, path, sizeof(p->exe_path) - 1);
+    p->exe_path[sizeof(p->exe_path) - 1] = '\0';
     proc_set_cmdline(p, argv, argc);
 
     /* PID 1's controlling terminal is the first one, the same console the
@@ -1312,6 +1314,8 @@ int proc_fork(regs_t *r)
     child->umask = parent->umask;
     inherit_creds(child, parent);
     strncpy(child->name, parent->name, sizeof(child->name) - 1);
+    strncpy(child->exe_path, parent->exe_path, sizeof(child->exe_path) - 1);
+    child->exe_path[sizeof(child->exe_path) - 1] = '\0';
     memcpy(child->cmdline, parent->cmdline, parent->cmdline_len);
     child->cmdline_len = parent->cmdline_len;
 
@@ -1440,6 +1444,8 @@ int proc_clone(regs_t *r)
     child->umask = parent->umask;
     inherit_creds(child, parent);
     strncpy(child->name, parent->name, sizeof(child->name) - 1);
+    strncpy(child->exe_path, parent->exe_path, sizeof(child->exe_path) - 1);
+    child->exe_path[sizeof(child->exe_path) - 1] = '\0';
     memcpy(child->cmdline, parent->cmdline, parent->cmdline_len);
     child->cmdline_len = parent->cmdline_len;
 
