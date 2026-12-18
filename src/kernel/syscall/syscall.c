@@ -1311,8 +1311,14 @@ static int64_t sys_uname(uint64_t ubuf)
     memset(u, 0, sizeof(*u));
     strncpy(u->sysname, "GNOS", UTS_LEN - 1);
     strncpy(u->nodename, g_hostname, UTS_LEN - 1);
-    strncpy(u->release, "0.1", UTS_LEN - 1);
-    strncpy(u->version, "GNOS 0.1", UTS_LEN - 1);
+    /* release must parse as a Linux kernel version: glibc's
+     * _dl_discover_osversion() reads uname().release, and anything below its
+     * floor makes every glibc binary -- static or dynamic -- die with
+     * "FATAL: kernel too old" before main.  "0.1" did exactly that.  The
+     * number claimed here is the ABI level this kernel implements, with the
+     * distribution marker kept in the version string. */
+    strncpy(u->release, "5.15.0-gnos", UTS_LEN - 1);
+    strncpy(u->version, "#1 SMP GNOS", UTS_LEN - 1);
     strncpy(u->machine, "x86_64", UTS_LEN - 1);
     return 0;
 }
