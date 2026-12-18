@@ -294,6 +294,44 @@ static void parent_of(const char *abs, char *out)
     out[last] = 0;
 }
 
+/* Follow the final-component symlink chain of an absolute, normalised path
+ * in place.  mount(2) needs this for systemd's mount_nofollow(), which passes
+ * "/proc/self/fd/N" as the target and expects the kernel to resolve it to
+ * the path the descriptor was opened on. */
+static int resolve_final_symlink(char *path)
+{
+    for (int depth = 0; depth < 40; depth++) {
+        lstat_t st;
+        int     r = vfs_stat_linux(path, &st, 0);
+        if (r < 0)
+            return r;
+        if ((st.st_mode & 0xF000) != 0xA000)
+            return 0;
+
+        char link[GNUOS_PATH_MAX];
+        r = vfs_readlink(path, link, sizeof(link) - 1);
+        if (r < 0)
+            return r;
+        if (r >= (int)sizeof(link) - 1)
+            return -E_NAMETOOLONG;
+        link[r] = 0;
+
+        char next[GNUOS_PATH_MAX];
+        if (link[0] == '/') {
+            r = path_norm("/", link, next);
+        } else {
+            char dir[GNUOS_PATH_MAX];
+            parent_of(path, dir);
+            r = path_norm(dir, link, next);
+        }
+        if (r < 0)
+            return r;
+        strncpy(path, next, GNUOS_PATH_MAX - 1);
+        path[GNUOS_PATH_MAX - 1] = 0;
+    }
+    return -E_LOOP;
+}
+
 /* May the caller create or delete a name inside the directory holding `abs`?
  * Needs write plus search on the parent. */
 static int perm_parent_write(const char *abs)
@@ -977,16 +1015,22 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
 
     lstat_t tmp;
     memset(&tmp, 0, sizeof(tmp));
-    int r;
+    int         r;
+    char        abs[GNUOS_PATH_MAX];
+    const char *mntpath = NULL;
 
-    if (flags & AT_EMPTY_PATH)
-        r = vfs_fstat(fd_handle(dirfd), &tmp);
-    else {
-        char abs[GNUOS_PATH_MAX];
+    if (flags & AT_EMPTY_PATH) {
+        int h = fd_handle(dirfd);
+        r = vfs_fstat(h, &tmp);
+        if (r == 0)
+            mntpath = vfs_file_path(h);
+    } else {
         r = path_at(dirfd, upath, abs);
         if (r < 0)
             return r;
         r = vfs_stat_linux(abs, &tmp, (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1);
+        if (r == 0)
+            mntpath = abs;
     }
     if (r < 0)
         return r;
@@ -1002,6 +1046,10 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
     sx->stx_ino     = tmp.st_ino;
     sx->stx_size    = tmp.st_size;
     sx->stx_blocks  = tmp.st_blocks;
+    if (mntpath && vfs_is_mount_root(mntpath)) {
+        sx->stx_attributes |= STATX_ATTR_MOUNT_ROOT;
+        sx->stx_attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+    }
     /* Linux reports the device number as (major, minor) pairs.  tmp.st_rdev
      * is the new_encode_dev() value the rest of stat returns; split it. */
     sx->stx_rdev_major =
@@ -1535,9 +1583,13 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
 {
     if (!user_ptr_ok(utgt, 1))
         return -E_FAULT;
-    char tgt[GNUOS_PATH_MAX];
-    strncpy(tgt, (const char *)(uintptr_t)utgt, GNUOS_PATH_MAX - 1);
-    tgt[GNUOS_PATH_MAX - 1] = 0;
+    char abs[GNUOS_PATH_MAX];
+    int  r = path_abs(utgt, abs);
+    if (r < 0)
+        return r;
+    r = resolve_final_symlink(abs);
+    if (r < 0)
+        return r;
 
     char fst[32];
     if (ufs) {
@@ -1549,18 +1601,16 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         fst[0] = 0;
     }
 
-    char abs[GNUOS_PATH_MAX];
-    int  r = path_norm("/", tgt, abs);
-    if (r < 0)
-        return r;
-
-    /* MS_BIND: `usrc` is the source path, `tgt` (`abs`) the mount point.
-     * The fstype is irrelevant for a bind mount (mount --bind ignores -t). */
+    /* MS_BIND: `usrc` is the source path, `abs` the mount point.  The fstype
+     * is irrelevant for a bind mount (mount --bind ignores -t). */
     if (uflags & MS_BIND) {
         if (!user_ptr_ok(usrc, 1))
             return -E_FAULT;
         char src[GNUOS_PATH_MAX];
-        r = path_norm("/", (const char *)(uintptr_t)usrc, src);
+        r = path_abs(usrc, src);
+        if (r < 0)
+            return r;
+        r = resolve_final_symlink(src);
         if (r < 0)
             return r;
         return vfs_mount_bind(abs, src);
@@ -1592,6 +1642,11 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             return -E_FAULT;
         strncpy(src, (const char *)(uintptr_t)usrc, sizeof(src) - 1);
         src[sizeof(src) - 1] = 0;
+        if (src[0] == '/') {
+            char sabs[GNUOS_PATH_MAX];
+            if (path_abs(usrc, sabs) == 0 && resolve_final_symlink(sabs) == 0)
+                strncpy(src, sabs, sizeof(src) - 1), src[sizeof(src) - 1] = 0;
+        }
         dev = src;
     }
     const char *mdata = NULL;

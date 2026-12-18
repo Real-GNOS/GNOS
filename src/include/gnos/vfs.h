@@ -318,6 +318,10 @@ int vfs_fstat(int h, lstat_t *st);
  * backing `path` (or the root fs when path is NULL). */
 int vfs_statfs(const char *path, void *out);
 
+/* Is `path` the root of a currently active mount?  Covers the boot root,
+ * kernfs pseudo-filesystem roots, and attached mount-table entries. */
+int vfs_is_mount_root(const char *path);
+
 /* Tree navigation.  For tmpfs- and ext2/ext4-backed nodes these use the
  * persistent parent/children links; device/anon nodes have no tree and
  * return -E_NOENT.  vfs_node_parent fills the parent node; vfs_node_child

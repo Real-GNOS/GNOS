@@ -829,6 +829,7 @@ typedef struct {
 #define STATX_MNT_ID      0x1000
 #define STATX_DIOALIGN    0x2000
 #define STATX_BTIME       0x0800
+#define STATX_ATTR_MOUNT_ROOT 0x00002000 /* stx_attributes bit */
 
 /*
  * Reading a directory descriptor yields a whole number of these records
@@ -1013,6 +1014,14 @@ typedef struct {
 #define EXT2_SUPER_MAGIC 0xEF53
 #define TMPFS_MAGIC      0x01021994
 #define PROC_SUPER_MAGIC 0x9FA0
+#define SYSFS_MAGIC       0x62656572
+#define CGROUP2_SUPER_MAGIC 0x63677270
+#define DEBUGFS_MAGIC     0x64626720
+#define SECURITYFS_MAGIC  0x73636673
+#define SMACKFS_MAGIC     0x43415d53
+#define PSTORE_MAGIC      0x6165676c
+#define BPF_FS_MAGIC      0xcafe4a11
+#define DEVPTS_SUPER_MAGIC 0x1cd1
 
 /*
  * sysinfo(99).  Linux's struct sysinfo on 64-bit: no padding needed because

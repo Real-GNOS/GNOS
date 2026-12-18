@@ -49,6 +49,7 @@
 
 void vfs_kernfs_init(void);
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt);
+static uint8_t dev_kind_to_dt(int kind);
 
 typedef struct {
     int      used;
@@ -679,12 +680,44 @@ static int kfn_cgroup_readdir(const char *abs, const char *rel, uint32_t idx, ch
     return cgfs_readdir(rel, idx, name, dt);
 }
 
+/* A device name may carry a '/', e.g. "dri/card0" or "pts/3".  Those
+ * components are implicit directories under the flat /dev registry; this
+ * helper says whether `p` (relative to /dev, no leading slash) is such a
+ * directory.  "shm" and "pts" are always present as mount points even before
+ * systemd mounts anything on them -- Linux's devtmpfs exposes them too. */
+static int dev_is_implicit_dir(const char *p)
+{
+    if (!p || !*p)
+        return 1;
+    if (strcmp(p, "shm") == 0 || strcmp(p, "pts") == 0)
+        return 1;
+    size_t plen = strlen(p);
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        const char *n = g_dev[i].name;
+        if (strncmp(n, p, plen) == 0 && n[plen] == '/')
+            return 1;
+    }
+    return 0;
+}
+
+/* Copy the last component of a '/'-separated name into `out`. */
+static void dev_leaf_name(const char *p, char *out)
+{
+    const char *leaf = p;
+    for (const char *q = p; *q; q++)
+        if (*q == '/')
+            leaf = q + 1;
+    size_t n = strlen(leaf);
+    if (n >= VFS_NAME_MAX)
+        n = VFS_NAME_MAX - 1;
+    memcpy(out, leaf, n);
+    out[n] = 0;
+}
+
 static int kfn_dev_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
 {
+    (void)abs;
     (void)follow;
-    /* /dev/shm is POSIX shared memory: let the tmpfs routing below win. */
-    if (strcmp(rel, "/shm") == 0 || strncmp(rel, "/shm/", 5) == 0)
-        return -E_INVAL;
     if (!strcmp(rel, "/")) {
         memset(out, 0, sizeof(*out));
         strncpy(out->name, "dev", VFS_NAME_MAX - 1);
@@ -692,18 +725,141 @@ static int kfn_dev_resolve(const char *abs, const char *rel, int follow, vfs_nod
         out->mode = 0755;
         return 0;
     }
-    vfs_node_t *d = dev_lookup(rel + 1);
-    if (!d)
-        return -E_NOENT;
-    *out = *d;
-    return 0;
+    const char *p = rel + 1;
+    vfs_node_t *d = dev_lookup(p);
+    if (d) {
+        *out = *d;
+        dev_leaf_name(p, out->name);
+        return 0;
+    }
+    if (dev_is_implicit_dir(p)) {
+        memset(out, 0, sizeof(*out));
+        dev_leaf_name(p, out->name);
+        out->kind = VFS_DIR;
+        out->mode = 0755;
+        return 0;
+    }
+    return -E_NOENT;
 }
 static int kfn_dev_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
 {
     (void)abs;
-    if (strcmp(rel, "/shm") == 0 || strncmp(rel, "/shm/", 5) == 0)
-        return -E_INVAL; /* POSIX shm subtree belongs to its tmpfs mount */
     return devtmpfs_readdir(rel, idx, name, dt);
+}
+
+/* systemd mounts several LSM/pseudo filesystems it only needs to exist as
+ * empty directories (securityfs, smackfs, pstore, bpf).  One shared pair of
+ * callbacks serves them all: the root is a directory, every child is absent
+ * until a real generator is written for it. */
+static void kfn_emptyfs_root_name(const char *abs, char *name)
+{
+    const char *leaf = abs;
+    for (const char *p = abs; *p; p++)
+        if (*p == '/' && p[1])
+            leaf = p + 1;
+    size_t n = strlen(leaf);
+    if (n >= VFS_NAME_MAX)
+        n = VFS_NAME_MAX - 1;
+    memcpy(name, leaf, n);
+    name[n] = 0;
+}
+
+static int kfn_emptyfs_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)follow;
+    if (rel && strcmp(rel, "/") != 0)
+        return -E_NOENT;
+    memset(out, 0, sizeof(*out));
+    kfn_emptyfs_root_name(abs, out->name);
+    out->kind = VFS_DIR;
+    out->mode = 0755;
+    return 0;
+}
+
+static int kfn_emptyfs_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)abs;
+    (void)rel;
+    if (idx == 0) {
+        strcpy(name, ".");
+        *dt = 4;
+        return 0;
+    }
+    if (idx == 1) {
+        strcpy(name, "..");
+        *dt = 4;
+        return 0;
+    }
+    return -E_NOENT;
+}
+
+/* devpts is the mount systemd puts on /dev/pts.  GNOS keeps pty slaves in
+ * the flat device registry as "pts/N"; devpts must expose the same nodes so
+ * mounting it does not hide them.  /dev/pts/ptmx aliases /dev/ptmx. */
+static int kfn_devpts_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)abs;
+    (void)follow;
+    if (!rel || strcmp(rel, "/") == 0) {
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, "pts", VFS_NAME_MAX - 1);
+        out->kind = VFS_DIR;
+        out->mode = 0755;
+        return 0;
+    }
+    const char *p = rel + 1;
+    if (strchr(p, '/'))
+        return -E_NOENT;
+
+    char devname[VFS_NAME_MAX];
+    if (strcmp(p, "ptmx") == 0) {
+        strncpy(devname, "ptmx", VFS_NAME_MAX - 1);
+    } else {
+        size_t n = strlen(p);
+        if (n + 4 >= VFS_NAME_MAX)
+            return -E_NOENT;
+        memcpy(devname, "pts/", 4);
+        memcpy(devname + 4, p, n + 1);
+    }
+    vfs_node_t *d = dev_lookup(devname);
+    if (!d)
+        return -E_NOENT;
+    *out = *d;
+    strncpy(out->name, p, VFS_NAME_MAX - 1);
+    return 0;
+}
+
+static int kfn_devpts_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)abs;
+    if (rel && strcmp(rel, "/") != 0)
+        return -E_NOENT;
+    if (idx == 0) {
+        strcpy(name, ".");
+        *dt = 4;
+        return 0;
+    }
+    if (idx == 1) {
+        strcpy(name, "..");
+        *dt = 4;
+        return 0;
+    }
+    uint32_t want = idx - 2;
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        const char *n = g_dev[i].name;
+        if (strncmp(n, "pts/", 4) != 0)
+            continue;
+        const char *rest = n + 4;
+        if (!*rest || strchr(rest, '/'))
+            continue;
+        if (want-- == 0) {
+            strncpy(name, rest, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            *dt = dev_kind_to_dt(g_dev[i].kind);
+            return 0;
+        }
+    }
+    return -E_NOENT;
 }
 
 void vfs_kernfs_init(void)
@@ -714,6 +870,11 @@ void vfs_kernfs_init(void)
     kernfs_register("/sys", kfn_sys_resolve, kfn_sys_readdir);
     kernfs_register("/debug", kfn_debug_resolve, kfn_debug_readdir);
     kernfs_register("/dev", kfn_dev_resolve, kfn_dev_readdir);
+    kernfs_register("/sys/kernel/security", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/sys/fs/smackfs", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/sys/fs/pstore", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/sys/fs/bpf", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/dev/pts", kfn_devpts_resolve, kfn_devpts_readdir);
 }
 
 /* ---- mount table ------------------------------------------------------
@@ -813,27 +974,113 @@ static int32_t bfs_blk_write(void *ctx, uint64_t off, const void *buf, uint32_t 
  * (vfs_node_t.vol), so there is nothing volume-specific left to duplicate.
  * The old g_bfs_* pair existed only to hardcode a second filesystem. */
 
-/* Return the tmpfs instance (if any) that owns `abs`, choosing the longest
- * matching mount prefix, and write the path relative to that instance's root
- * into `rel` (always begins with '/').  Returns NULL when `abs` is on no
- * mount. */
-/* devtmpfs readdir: enumerate the live registry by index -- every device
- * the drivers registered is visible, nothing else is. */
+static uint8_t dev_kind_to_dt(int kind)
+{
+    return kind == VFS_BLOCKDEV ? 6 /* DT_BLK */
+           : kind == VFS_DIR    ? 4 /* DT_DIR */
+                                : 2 /* DT_CHR */;
+}
+
+/* If `full` (a device name, '/' separated) has an immediate child below
+ * directory `dir` (relative to /dev, no leading slash), write that child's
+ * name and d_type and return 1.  An intermediate component is a directory,
+ * the final one takes the device's own type. */
+static int dev_child_name(const char *dir, const char *full, int kind, char *child, uint8_t *dt)
+{
+    size_t dl = strlen(dir);
+    const char *rest;
+    if (dl == 0) {
+        rest = full;
+    } else {
+        if (strncmp(full, dir, dl) != 0 || full[dl] != '/')
+            return 0;
+        rest = full + dl + 1;
+    }
+    if (!*rest)
+        return 0;
+
+    const char *slash = rest;
+    while (*slash && *slash != '/')
+        slash++;
+    size_t cl = (size_t)(slash - rest);
+    if (cl >= VFS_NAME_MAX)
+        cl = VFS_NAME_MAX - 1;
+    memcpy(child, rest, cl);
+    child[cl] = 0;
+    *dt = (*slash == '/') ? 4 /* DT_DIR */ : dev_kind_to_dt(kind);
+    return 1;
+}
+
+/* devtmpfs readdir: enumerate the live registry by index.  Device names with
+ * a '/' expose their components as directories ("dri/card0" shows "card0"
+ * inside "dri"), "shm" and "pts" are always present as mount points, and
+ * duplicate components contributed by several devices are emitted once. */
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt)
 {
-    (void)mntrel; /* the flat dev table has no per-mount view */
-    uint32_t idx = 0;
-    for (unsigned i = 0; i < g_dev_count; i++) {
-        if (idx++ < pos)
-            continue;
-        strncpy(name, g_dev[i].name, VFS_NAME_MAX - 1);
-        name[VFS_NAME_MAX - 1] = 0;
-        *dt                    = g_dev[i].kind == VFS_BLOCKDEV ? 6 /* DT_BLK */
-                                 : g_dev[i].kind == VFS_DIR    ? 4 /* DT_DIR */
-                                                               : 2 /* DT_CHR */;
+    if (pos == 0) {
+        strcpy(name, ".");
+        *dt = 4;
         return 0;
     }
-    return -1;
+    if (pos == 1) {
+        strcpy(name, "..");
+        *dt = 4;
+        return 0;
+    }
+    const char *dir = (mntrel && mntrel[0] == '/') ? mntrel + 1 : (mntrel ? mntrel : "");
+    uint32_t    want = pos - 2;
+    uint32_t    idx  = 0;
+
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        char    cname[VFS_NAME_MAX];
+        uint8_t cdt;
+        if (!dev_child_name(dir, g_dev[i].name, g_dev[i].kind, cname, &cdt))
+            continue;
+        int dup = 0;
+        for (unsigned j = 0; j < i; j++) {
+            char    pname[VFS_NAME_MAX];
+            uint8_t pdt;
+            if (dev_child_name(dir, g_dev[j].name, g_dev[j].kind, pname, &pdt) &&
+                strcmp(pname, cname) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        if (idx++ == want) {
+            strncpy(name, cname, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            *dt                    = cdt;
+            return 0;
+        }
+    }
+
+    /* Mount-point directories exist even when nothing is mounted on them. */
+    if (!dir[0]) {
+        static const char *const synth[] = {"shm", "pts"};
+        for (unsigned s = 0; s < 2; s++) {
+            int dup = 0;
+            for (unsigned j = 0; j < g_dev_count; j++) {
+                char    pname[VFS_NAME_MAX];
+                uint8_t pdt;
+                if (dev_child_name(dir, g_dev[j].name, g_dev[j].kind, pname, &pdt) &&
+                    strcmp(pname, synth[s]) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+            if (idx++ == want) {
+                strncpy(name, synth[s], VFS_NAME_MAX - 1);
+                name[VFS_NAME_MAX - 1] = 0;
+                *dt                    = 4;
+                return 0;
+            }
+        }
+    }
+    return -E_NOENT;
 }
 
 /* Longest mount prefix of any type that covers `abs', or 0 if none does.
@@ -858,7 +1105,12 @@ static size_t mount_prefix_len(const char *abs)
     return best;
 }
 
-static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
+/* Return the explicit tmpfs mount that owns `abs`, choosing the longest
+ * matching mount prefix, and write the path relative to that mount's root
+ * into `rel` (always begins with '/').  Returns NULL when `abs` is on no
+ * explicit tmpfs mount.  Kept separate from vfs_route_tmpfs() so callers can
+ * check a real tmpfs mount before the kernfs pseudo-filesystem layer. */
+static tmpfs_t *vfs_route_tmpfs_explicit(const char *abs, char *rel)
 {
     tmpfs_t *best    = NULL;
     int      bestlen = -1;
@@ -883,16 +1135,24 @@ static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
             }
         }
     }
+    return best;
+}
+
+static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
+{
+    tmpfs_t *best = vfs_route_tmpfs_explicit(abs, rel);
+    if (best)
+        return best;
 
     /* A tmpfs root has no mount entry to match (its prefix would be "/",
      * which the loop above cannot express); it is the last resort instead.
      * Every path that no other mount claims belongs to it. */
-    if (!best && g_root_tfs && !mount_prefix_len(abs)) {
+    if (g_root_tfs && !mount_prefix_len(abs)) {
         strncpy(rel, abs, GNUOS_PATH_MAX - 1);
         rel[GNUOS_PATH_MAX - 1] = 0;
         return g_root_tfs;
     }
-    return best;
+    return NULL;
 }
 
 /* Is `abs` under a cgroup mount?  Same longest-prefix rule as
@@ -961,9 +1221,19 @@ int vfs_mount_devtmpfs(const char *path)
 {
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
-    for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, path) == 0)
+    for (int i = 0; i < g_mount_count; i++) {
+        if (strcmp(g_mounts[i].mnt, path) == 0) {
+            /* The boot path already exposes devtmpfs at /dev; a later
+             * mount(2) of the same type there (systemd does this) succeeds
+             * idempotently instead of failing with EBUSY/EEXIST. */
+            if (g_mounts[i].type == MT_DEV) {
+                if (strcmp(path, "/dev") == 0)
+                    kernfs_mount("/dev");
+                return 0;
+            }
             return -E_EXIST;
+        }
+    }
 
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
@@ -983,9 +1253,17 @@ int vfs_mount_cgroupfs(const char *path)
 {
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
-    for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, path) == 0)
+    for (int i = 0; i < g_mount_count; i++) {
+        if (strcmp(g_mounts[i].mnt, path) == 0) {
+            /* cgroup2 is a singleton hierarchy already attached by init. */
+            if (g_mounts[i].type == MT_CGROUP) {
+                if (strcmp(path, "/sys/fs/cgroup") == 0)
+                    kernfs_mount("/sys/fs/cgroup");
+                return 0;
+            }
             return -E_EXIST;
+        }
+    }
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_CGROUP;
@@ -1597,15 +1875,6 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     if (!path || path[0] != '/')
         return -E_INVAL;
 
-    /* Every pseudo filesystem is reached through one shared tree layer.
-     * -E_INVAL means no root covers this path, so the disk/tmpfs backends
-     * below still get their chance. */
-    {
-        int kr = kernfs_resolve(path, out, follow);
-        if (kr != -E_INVAL)
-            return kr;
-    }
-
     /* One shared 4 KiB scratch per CPU for the route checks below: each
      * check only needs it synchronously.  Running six kmalloc(4096)/kfree
      * pairs on every resolve turned path resolution into heap churn, and
@@ -1616,8 +1885,27 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     static char route_scratch[MAX_CPUS][GNUOS_PATH_MAX];
     char       *rel = route_scratch[cpu_self()->id];
 
-    /* /dev is now served entirely by kernfs (kfn_dev_resolve), which declines
-     * /dev/shm so the tmpfs mount below wins.  No separate dev block here. */
+    /* An explicit tmpfs mount shadows the pseudo filesystem it sits on.
+     * Check it before kernfs so a mounted /dev/shm or /run wins over the
+     * /dev devtmpfs root that otherwise owns the path. */
+    {
+        tmpfs_t *mfs = vfs_route_tmpfs_explicit(path, rel);
+        if (mfs)
+            return tmpfs_resolve(mfs, rel, out);
+    }
+
+    /* Every pseudo filesystem is reached through one shared tree layer.
+     * -E_INVAL means no root covers this path, so the disk/tmpfs backends
+     * below still get their chance. */
+    {
+        int kr = kernfs_resolve(path, out, follow);
+        if (kr != -E_INVAL)
+            return kr;
+    }
+
+    /* /dev is now served entirely by kernfs (kfn_dev_resolve), which exposes
+     * /dev/shm and /dev/pts as directories so systemd can stat the mount
+     * points before mounting on them.  An explicit tmpfs mount above wins. */
 
     /* An unmounted pseudo filesystem falls through to the ext2 image, whose
      * empty /proc, /sys and /dev directories exist only as mount points --
@@ -1939,6 +2227,17 @@ int64_t vfs_dir_getdents64(int h, void *buf, uint32_t len)
     if (f->node.kind != VFS_DIR)
         return -E_NOTDIR;
 
+    /* An explicit tmpfs mount shadows the pseudo filesystem below it. */
+    {
+        char *mrel = kmalloc(GNUOS_PATH_MAX);
+        if (!mrel)
+            return -E_NOMEM;
+        tmpfs_t *mfs = vfs_route_tmpfs_explicit(f->path, mrel);
+        kfree(mrel);
+        if (mfs)
+            return tmpfs_getdents64(f, buf, len);
+    }
+
     /* All pseudo filesystems share the kernfs enumerator. */
     {
         int64_t r = kernfs_getdents64(f, buf, len);
@@ -1949,7 +2248,7 @@ int64_t vfs_dir_getdents64(int h, void *buf, uint32_t len)
     /* Unmounted pseudo filesystems are empty mount-point directories in the
      * ext2 image, enumerated by the disk path at the end of this function. */
 
-    /* A tmpfs mount is enumerated the same way: by index from its tree. */
+    /* The tmpfs root fallback is enumerated the same way: by index. */
     {
         char *mrel = kmalloc(GNUOS_PATH_MAX);
         if (!mrel)
@@ -2328,8 +2627,8 @@ int vfs_link(const char *oldpath, const char *newpath)
 }
 
 /* statfs(2)/fstatfs(2).  GNOS has one real filesystem (the ext2 root) plus
- * tmpfs mounts; both report through this single shape, with the ext2
- * superblock as the honest source for the root. */
+ * tmpfs and kernfs-backed pseudo filesystems; each reports its own Linux
+ * f_type magic so user space can identify what is mounted where. */
 int vfs_statfs(const char *path, void *out)
 {
     if (!out)
@@ -2367,6 +2666,44 @@ int vfs_statfs(const char *path, void *out)
             st->f_bavail = bfree;
             st->f_namelen = VFS_NAME_MAX - 1;
             return 0;
+        }
+    }
+
+    /* Kernfs-backed pseudo filesystems.  Checked before the tmpfs-root
+     * fallback so a mounted /proc or /sys still identifies itself when the
+     * real root itself lives on tmpfs. */
+    if (path && path[0] == '/') {
+        char      rel[GNUOS_PATH_MAX];
+        kernfs_t *kfs = kernfs_route(path, rel);
+        if (kfs) {
+            uint32_t magic = 0;
+            if (strcmp(kfs->prefix, "/proc") == 0)
+                magic = PROC_SUPER_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/cgroup") == 0)
+                magic = CGROUP2_SUPER_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/kernel/security") == 0)
+                magic = SECURITYFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/smackfs") == 0)
+                magic = SMACKFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/pstore") == 0)
+                magic = PSTORE_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/bpf") == 0)
+                magic = BPF_FS_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys") == 0)
+                magic = SYSFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/debug") == 0)
+                magic = DEBUGFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/dev/pts") == 0)
+                magic = DEVPTS_SUPER_MAGIC;
+            else if (strcmp(kfs->prefix, "/dev") == 0)
+                magic = TMPFS_MAGIC; /* devtmpfs is tmpfs-backed on Linux */
+            if (magic) {
+                st->f_type    = magic;
+                st->f_bsize   = 4096;
+                st->f_frsize  = 4096;
+                st->f_namelen = VFS_NAME_MAX - 1;
+                return 0;
+            }
         }
     }
 
@@ -2416,6 +2753,21 @@ int vfs_statfs(const char *path, void *out)
     st->f_ffree   = ffree;
     st->f_namelen = 255;
     return 0;
+}
+
+int vfs_is_mount_root(const char *path)
+{
+    if (!path || path[0] != '/')
+        return 0;
+    if (strcmp(path, "/") == 0)
+        return 1;
+    for (int i = 0; i < g_mount_count; i++) {
+        if (mount_is_detached(i))
+            continue;
+        if (strcmp(g_mounts[i].mnt, path) == 0)
+            return 1;
+    }
+    return kernfs_mounted(path);
 }
 
 int vfs_readlink(const char *path, char *buf, uint32_t cap)
@@ -3686,6 +4038,13 @@ static const vfs_fstype_t g_fs_types[] = {
     { {"sysfs", NULL}, ft_sysfs, 1 },
     { {"debugfs", NULL}, ft_debugfs, 1 },
     { {"ext2", "ext3", "ext4", "vfat", "fat", "msdos", "iso9660", NULL}, ft_blockdev, 0 },
+    /* LSM/pseudo filesystems systemd mounts at boot.  They are global
+     * singleton trees switched on by mount(2), so they refuse detachment. */
+    { {"securityfs", NULL}, ft_procfs, 1 },
+    { {"smackfs", NULL}, ft_procfs, 1 },
+    { {"pstore", NULL}, ft_procfs, 1 },
+    { {"bpf", NULL}, ft_procfs, 1 },
+    { {"devpts", NULL}, ft_procfs, 1 },
 };
 
 #define FS_TYPE_COUNT   ((int)(sizeof(g_fs_types) / sizeof(g_fs_types[0])))

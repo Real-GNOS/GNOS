@@ -228,7 +228,10 @@ static void gen_cmdline(sbuf_t *s)
 
 static void gen_filesystems(sbuf_t *s)
 {
-    sb_str(s, "\text2\nnodev\tproc\nnodev\tdevtmpfs\n");
+    sb_str(s, "\text2\nnodev\tproc\nnodev\tdevtmpfs\n"
+             "nodev\tsysfs\nnodev\tcgroup2\nnodev\tdebugfs\n"
+             "nodev\tsecurityfs\nnodev\tsmackfs\nnodev\tpstore\n"
+             "nodev\tbpf\nnodev\tdevpts\n");
 }
 
 /* /proc/mounts and /proc/self/mounts are the same table.  An init system
@@ -236,14 +239,12 @@ static void gen_filesystems(sbuf_t *s)
 static void gen_mounts(sbuf_t *s)
 {
     sb_str(s, "/dev/root / ext2 rw,relatime 0 0\n");
-    if (kernfs_mounted("/proc"))
-        sb_str(s, "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n");
-    if (kernfs_mounted("/dev"))
-        sb_str(s, "dev /dev devtmpfs rw,relatime 0 0\n");
     /* The tmpfs instances mount(2) attached at run time.  These have to show
      * up here and not only in the kernel's own table: `mount -a` skips a
      * target that already appears in this file, so without them it would
-     * stack a second /run over the one holding OpenRC's pidfiles. */
+     * stack a second /run over the one holding OpenRC's pidfiles.  /dev and
+     * /sys/fs/cgroup also appear here (MT_DEV / MT_CGROUP), so the kernfs
+     * list below skips those two to avoid duplicates. */
     for (int i = 0; i < vfs_mount_count(); i++) {
         const char *m = vfs_mount_path(i);
         if (!m)
@@ -266,6 +267,33 @@ static void gen_mounts(sbuf_t *s)
         sb_str(s, " ");
         sb_str(s, fst);
         sb_str(s, " rw,nosuid,nodev,relatime 0 0\n");
+    }
+    /* Kernfs pseudo filesystems have no g_mounts entry -- mount(2) just
+     * switches the built-in tree on -- so systemd would not see them in the
+     * list above and would try to mount them a second time.  Report every
+     * mounted pseudo root here. */
+    static const struct {
+        const char *path;
+        const char *fstype;
+    } pseudo[] = {
+        {"/proc", "proc"},
+        {"/sys", "sysfs"},
+        {"/debug", "debugfs"},
+        {"/sys/kernel/security", "securityfs"},
+        {"/sys/fs/smackfs", "smackfs"},
+        {"/sys/fs/pstore", "pstore"},
+        {"/sys/fs/bpf", "bpf"},
+        {"/dev/pts", "devpts"},
+    };
+    for (unsigned i = 0; i < sizeof(pseudo) / sizeof(pseudo[0]); i++) {
+        if (!kernfs_mounted(pseudo[i].path))
+            continue;
+        sb_str(s, pseudo[i].fstype);
+        sb_str(s, " ");
+        sb_str(s, pseudo[i].path);
+        sb_str(s, " ");
+        sb_str(s, pseudo[i].fstype);
+        sb_str(s, " rw,nosuid,nodev,noexec,relatime 0 0\n");
     }
 }
 

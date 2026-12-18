@@ -608,6 +608,12 @@ void kernel_main(void)
             panic("initrd is not a mountable ext2 volume");
     }
 
+    /* 启动 PID 1 之前先把内核提供的伪文件系统挂上：/dev 是实时设备注册表
+     * （Linux 同样会自动挂载 devtmpfs），否则 init 连 /dev/tty 都打不开；
+     * /proc 让早期 init 无需先 mount(2) 就能读 cmdline/mounts。 */
+    vfs_mount_devtmpfs("/dev");
+    vfs_mount_fs("/proc", "proc", NULL, NULL);
+
     /* Swap backs onto /swapfile in the root image; needs the mount. */
     swap_init();
     swap_selftest();
