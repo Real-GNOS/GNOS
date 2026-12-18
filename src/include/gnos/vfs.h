@@ -265,6 +265,13 @@ int vfs_dev_set_perm(const char *name, uint16_t mode, uint32_t uid, uint32_t gid
  * carry S_IFCHR/S_IFBLK in its high bits.  Returns 0 or a negative errno. */
 int vfs_mknod(const char *path, uint32_t mode, uint64_t dev);
 
+/* Named FIFO support.  A tmpfs node of kind VFS_PIPE borrows one buffer from
+ * the kernel pipe pool; these expose that pool and its read/write ops to
+ * tmpfs.c so mkfifo(3) can create a real, openable FIFO. */
+void              *vfs_fifo_alloc(void);
+void               vfs_fifo_free(void *pipe);
+const vfs_ops_t   *vfs_fifo_ops(void);
+
 /* Create an anonymous open file -- no directory entry, no path.  This is
  * what memfd_create, eventfd and epoll_create1 hand back: a slot in the
  * open-file table carrying a synthetic node of `kind` whose ops/priv the
@@ -307,6 +314,7 @@ int  vfs_rmdir(const char *path);
 int  vfs_mkdir(const char *path);
 int  vfs_link(const char *oldpath, const char *newpath);
 int  vfs_symlink(const char *target, const char *path);
+int  vfs_dev_symlink(const char *path, const char *target);
 int  vfs_readlink(const char *path, char *buf, uint32_t cap);
 int  vfs_rename(const char *src, const char *dst);
 

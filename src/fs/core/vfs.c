@@ -50,6 +50,7 @@
 void vfs_kernfs_init(void);
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt);
 static uint8_t dev_kind_to_dt(int kind);
+static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel);
 
 typedef struct {
     int      used;
@@ -451,6 +452,34 @@ static int32_t pipe_node_write(vfs_node_t *n, uint64_t off, const void *buf, uin
 
 static const vfs_ops_t g_pipe_ops = {.read = pipe_node_read, .write = pipe_node_write};
 
+/* A named FIFO is a tmpfs node whose priv is a pipe buffer from the same
+ * pool vfs_pipe() uses.  The ops are the ones above, so read/write on an
+ * opened FIFO behave exactly like the two ends of an anonymous pipe. */
+void *vfs_fifo_alloc(void)
+{
+    for (int i = 0; i < VFS_MAX_PIPES; i++)
+        if (!g_pipes[i].used) {
+            pipe_t *p = &g_pipes[i];
+            p->used = 1;
+            p->readers = 1;
+            p->writers = 1;
+            p->head = p->tail = p->count = 0;
+            return p;
+        }
+    return NULL;
+}
+
+void vfs_fifo_free(void *pipe)
+{
+    if (pipe)
+        ((pipe_t *)pipe)->used = 0;
+}
+
+const vfs_ops_t *vfs_fifo_ops(void)
+{
+    return &g_pipe_ops;
+}
+
 int vfs_init(uint8_t *img, uint32_t img_size)
 {
     memset(&g_boot_fs, 0, sizeof(g_boot_fs));
@@ -531,6 +560,18 @@ static uint32_t dev_decode_minor(uint64_t dev)
 
 int vfs_mknod(const char *path, uint32_t mode, uint64_t dev)
 {
+    /* S_IFIFO: a named FIFO lives in a tmpfs mount (systemd's ListenFIFO=
+     * creates /run/initctl with mkfifo).  It is a real pipe node -- open()
+     * yields the same g_pipe_ops an anonymous pipe uses -- not a regular
+     * file pretending to be one. */
+    if ((mode & 0xF000) == 0x1000) {
+        char     rel[GNUOS_PATH_MAX];
+        tmpfs_t *tfs = vfs_route_tmpfs(path, rel);
+        if (!tfs)
+            return -E_NODEV;
+        return tmpfs_create_fifo(tfs, rel, mode & 07777);
+    }
+
     char       name[VFS_NAME_MAX];
     uint32_t   maj  = dev_decode_major(dev);
     uint32_t   min  = dev_decode_minor(dev);
@@ -1818,6 +1859,49 @@ static int umount_rest(const char *path)
  * iterate to handle nested binds (bounded by the mount-table size so a bind
  * cycle cannot hang).  Returns 1 and fills `out` when redirected.
  * `scratch` must be GNUOS_PATH_MAX bytes and distinct from `abs`. */
+/* Symlinks under /dev: devtmpfs is a flat registry with no directory nodes,
+ * but systemd creates /dev/log -> /run/systemd/journal/dev-log and
+ * /dev/initctl -> /run/initctl.  Keep those in a small table and follow them
+ * during path resolution; everything else under /dev stays a device node. */
+#define MAX_DEV_SYMLINKS 32
+static struct {
+    char path[GNUOS_PATH_MAX];
+    char target[GNUOS_PATH_MAX];
+} g_dev_symlinks[MAX_DEV_SYMLINKS];
+static int g_dev_symlink_count;
+
+int vfs_dev_symlink(const char *path, const char *target)
+{
+    if (strncmp(path, "/dev/", 5) != 0 || !target || !target[0])
+        return -E_INVAL;
+    for (int i = 0; i < g_dev_symlink_count; i++)
+        if (strcmp(g_dev_symlinks[i].path, path) == 0) {
+            strncpy(g_dev_symlinks[i].target, target, GNUOS_PATH_MAX - 1);
+            g_dev_symlinks[i].target[GNUOS_PATH_MAX - 1] = 0;
+            return 0;
+        }
+    if (g_dev_symlink_count >= MAX_DEV_SYMLINKS)
+        return -E_NOSPC;
+    strncpy(g_dev_symlinks[g_dev_symlink_count].path, path, GNUOS_PATH_MAX - 1);
+    g_dev_symlinks[g_dev_symlink_count].path[GNUOS_PATH_MAX - 1] = 0;
+    strncpy(g_dev_symlinks[g_dev_symlink_count].target, target, GNUOS_PATH_MAX - 1);
+    g_dev_symlinks[g_dev_symlink_count].target[GNUOS_PATH_MAX - 1] = 0;
+    g_dev_symlink_count++;
+    dcache_flush();
+    return 0;
+}
+
+static int dev_symlink_redirect(const char *abs, char *out)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++)
+        if (strcmp(g_dev_symlinks[i].path, abs) == 0) {
+            strncpy(out, g_dev_symlinks[i].target, GNUOS_PATH_MAX - 1);
+            out[GNUOS_PATH_MAX - 1] = 0;
+            return 1;
+        }
+    return 0;
+}
+
 static int bind_redirect(const char *abs, char *out, char *scratch)
 {
     const char *cur = abs;
@@ -1866,6 +1950,13 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     char *bscratch = bind_b[cpu_self()->id];
     if (bind_redirect(path, redirect, bscratch))
         path = redirect;
+
+    /* A /dev symlink (systemd's /dev/log, /dev/initctl) redirects the
+     * lookup to its target before any cache/route lookup. */
+    static char devsym_a[MAX_CPUS][GNUOS_PATH_MAX];
+    char       *devredirect = devsym_a[cpu_self()->id];
+    if (dev_symlink_redirect(path, devredirect))
+        path = devredirect;
 
     /* The dentry cache serves static-tree lookups without re-walking the
      * ext2 directory blocks; dynamic pseudo-filesystems refuse to be
@@ -2566,7 +2657,7 @@ int vfs_mkdir(const char *path)
 int vfs_symlink(const char *target, const char *path)
 {
     if (strncmp(path, "/dev/", 5) == 0)
-        return -E_PERM;
+        return vfs_dev_symlink(path, target);
     int g = may_mutate_dir(path, NULL);
     if (g < 0)
         return g;
@@ -2772,8 +2863,18 @@ int vfs_is_mount_root(const char *path)
 
 int vfs_readlink(const char *path, char *buf, uint32_t cap)
 {
-    if (strncmp(path, "/dev/", 5) == 0)
+    if (strncmp(path, "/dev/", 5) == 0) {
+        for (int i = 0; i < g_dev_symlink_count; i++)
+            if (strcmp(g_dev_symlinks[i].path, path) == 0) {
+                size_t n = strlen(g_dev_symlinks[i].target);
+                if (n >= cap)
+                    n = cap - 1;
+                memcpy(buf, g_dev_symlinks[i].target, n);
+                buf[n] = 0;
+                return (int)n;
+            }
         return -E_INVAL;
+    }
 
     /* procfs owns every link under /proc, and its readlink has to work even
      * though the node is not on a mount: /proc/self/fd/N (libc's ttyname())

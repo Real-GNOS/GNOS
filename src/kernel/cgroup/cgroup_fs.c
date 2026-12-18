@@ -321,7 +321,6 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
     cgroup_t   *g   = &g_cgs[cg];
     const char *p   = data;
     const char *end = data + len;
-    (void)end;
 
     switch (f) {
     case F_PROCS: {
@@ -421,6 +420,12 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
         return (int)len;
     }
     case F_PIDS_MAX: {
+        /* cgroup v2 spells the unlimited limit "max"; systemd writes it
+         * when configuring slices.  Reading it back also reports "max". */
+        if (end - p >= 3 && strncmp(p, "max", 3) == 0) {
+            g->pids_max = -1;
+            return (int)len;
+        }
         int v;
         if (parse_s32(&p, &v) < 0)
             return -E_INVAL;
