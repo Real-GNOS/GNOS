@@ -110,6 +110,17 @@ BASEFLAGS := -m64 -ffreestanding -nostdlib -fno-stack-protector -fno-builtin \
              -Wall -Wextra -O2 -g $(KINCS)
 
 # kernel: PIE so Limine can relocate it into the higher half
+# SYSTRACE 由 Kconfig 的 CONFIG_GNOS_SYSTRACE 决定（见 src/Kconfig）；命令行
+# SYSTRACE=0/1 仍可覆盖。build/.config 不存在时按 Kconfig 默认值开启。
+ifeq ($(origin SYSTRACE),undefined)
+SYSTRACE_CFG := $(shell sed -n \
+    's/^# CONFIG_GNOS_SYSTRACE is not set/n/p; s/^CONFIG_GNOS_SYSTRACE=//p' \
+    $(BUILD)/.config 2>/dev/null)
+ifeq ($(SYSTRACE_CFG),n)
+SYSTRACE := 0
+endif
+endif
+
 # build/.config (produced by `make config`) defines CONFIG_* macros.
 # We convert them to -D flags: CONFIG_FOO=y -> -DCONFIG_FOO=1, CONFIG_FOO="bar" -> -DCONFIG_FOO='"bar"'
 KCFLAGS := $(BASEFLAGS) -fpie $(if $(filter 0,$(SYSTRACE)),,-DSYSTRACE) \
@@ -1308,7 +1319,9 @@ $(BUILD)/acpica_utilities_utxfmutex.o: src/vendor/acpica/source/components/utili
 $(BUILD)/acpica_osl.o: src/drivers/acpi/acpica_osl.c | $(BUILD)
 	$(CC) $(KCFLAGS) $(ACPICA_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
-$(BUILD)/%.o: %.c | $(BUILD)
+# build/.config 变化时强制内核对象重编：make 默认不跟踪命令行/flag 变化，
+# 否则切换 CONFIG_GNOS_SYSTRACE 后只有链接、调试输出仍是旧配置。
+$(BUILD)/%.o: %.c $(wildcard $(BUILD)/.config) | $(BUILD)
 	$(CC) $(KCFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 # printk/console.c shares its basename with drivers/tty/console.c; the vpath
