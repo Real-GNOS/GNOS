@@ -35,6 +35,7 @@
 #include <gnos/heap.h>
 #include <gnos/kstring.h>
 #include <gnos/debugcon.h>
+#include <gnos/printk.h>
 #include <gnos/smp.h>
 
 /* switch.asm */
@@ -867,6 +868,8 @@ int proc_spawn_init(const char *path)
         vfs_file_ref(h);
         p->fds[2] = h;
         vfs_file_ref(h);
+    } else {
+        pr_warn("init: /dev/tty open failed (%d); PID 1 starts with no stdio\n", h);
     }
 
     regs_t f;
