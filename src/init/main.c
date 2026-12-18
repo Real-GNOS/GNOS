@@ -743,6 +743,14 @@ void kernel_main(void)
     if (kd < 0)
         panic("cannot start kthreadd");
 
+    /* [klogd]: the deferred-console drain thread.  Without it every printk()
+     * draws into the framebuffer synchronously while holding console_lock,
+     * which a syscall-heavy boot buries under its own log volume (the screen
+     * lags seconds behind and scrolling stalls).  Must follow kthreadd, which
+     * is what actually executes the kthread_create() work item. */
+    if (printk_spawn_klogd() < 0)
+        panic("cannot start klogd");
+
     /* TEMPORARY heartbeat to debugcon: lets the boot harness tell a live
      * kernel from a frozen one during the Xfce window-mapping investigation.
      * It runs independently of user space, so it keeps ticking unless the

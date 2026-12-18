@@ -30,6 +30,7 @@
 #include <gnos/vmm.h> /* user_ptr_ok() */
 #include <gnos/serial8250.h>
 #include <gnos/fbcon.h>
+#include <gnos/proc.h>  /* [klogd]: sched_block_timeout() / PROC_BLOCKED */
 
 #define LOG_BUF_MAX  (256u * 1024u)
 #define LOG_ALIGN    8u
@@ -484,6 +485,85 @@ void console_unlock(void)
 {
     __atomic_store_n(&g_console_pending, 0u, __ATOMIC_RELEASE);
     console_lock_flush(log_next_seq, 0);
+}
+
+/* The [klogd] deferred-console thread (proc.c spawns it after kthreadd):
+ * drain pending records into the consoles, then sleep until the next
+ * wake_up_klogd() / printk_tick() re-arm.  The timeout backstop is what
+ * keeps the consoles current when a wake raced the park: the CAS in
+ * proc_try_wake_klogd() can only fire on a task already marked
+ * PROC_BLOCKED, so a printk that lands between the drain and the park
+ * would otherwise sit until the next message arrives. */
+static void klogd_main(void *arg)
+{
+    (void)arg;
+    unsigned long loops = 0, wakes = 0, drained = 0;
+    for (;;) {
+        while (printk_pending()) {
+            console_unlock();
+            drained++;
+        }
+        loops++;
+        /* DIAG: byte-transparent liveness/rate proof for the deferred loop;
+         * remove once the fbcon stall is root-caused. */
+        if ((loops & 0x3F) == 1) {
+            char b[48];
+            int  n = 0;
+            const char *pre = "KLOGD loops=";
+            for (const char *p = pre; *p; p++)
+                b[n++] = *p;
+            uint64_t v = loops;
+            char     tmp[24];
+            int     tn = 0;
+            if (!v)
+                tmp[tn++] = '0';
+            while (v) {
+                tmp[tn++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            while (tn)
+                b[n++] = tmp[--tn];
+            b[n++] = ' w=';
+            v = wakes;
+            tn = 0;
+            if (!v)
+                tmp[tn++] = '0';
+            while (v) {
+                tmp[tn++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            while (tn)
+                b[n++] = tmp[--tn];
+            b[n++] = ' d=';
+            v = drained;
+            tn = 0;
+            if (!v)
+                tmp[tn++] = '0';
+            while (v) {
+                tmp[tn++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            while (tn)
+                b[n++] = tmp[--tn];
+            b[n++] = '\n';
+            debugcon_write_raw(b, (unsigned)n);
+        }
+        wakes++;
+        sched_block_timeout(WAIT_KLOGD, 1);
+    }
+}
+
+/* Spawn [klogd] and hand its proc_t to the drain machinery.  Must run
+ * after proc_spawn_kthreadd(): kthread_create() only queues work for PID 2
+ * to execute.  Returns 0 on success. */
+int printk_spawn_klogd(void)
+{
+    proc_t *p = kthread_create("klogd", klogd_main, NULL);
+    if (!p)
+        return -1;
+    printk_set_klogd(p);
+    printk_deferred_enable(); /* switch the emit path off the synchronous drain */
+    return 0;
 }
 
 void register_console(struct console *con)

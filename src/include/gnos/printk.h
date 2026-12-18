@@ -104,6 +104,9 @@ void register_console(struct console *con);
 void unregister_console(struct console *con);
 /* The framebuffer console is registered separately, once fbcon_init() ran. */
 void printk_register_fbcon_console(void);
+/* Spawn the [klogd] deferred-console thread and switch the emit path over to
+ * it.  Must run after proc_spawn_kthreadd().  Returns 0 on success. */
+int  printk_spawn_klogd(void);
 void console_unlock(void);      /* [klogd]: drain pending records */
 int  printk_pending(void);
 

@@ -72,6 +72,7 @@ typedef enum {
     WAIT_VFORK,  /* CLONE_VFORK: parent parked until the
                   * child execs or exits */
     WAIT_MUTEX,  /* kernel mutex: parked on a mutex_t's owner queue */
+    WAIT_KLOGD,  /* [klogd]: parked until the next printk wake / tick backstop */
 } wait_reason_t;
 
 /* Signal numbers, wait() flags and the rest of the user-visible constants

@@ -15,6 +15,7 @@
 #include <gnos/lapic.h>
 #include <gnos/usb_hid.h>
 #include <gnos/serial8250.h> /* serial8250_poll: polled RX for console=ttyS0 */
+#include <gnos/printk.h>     /* printk_tick: [klogd] wake backstop */
 
 #define PIT_CH0  0x40
 #define PIT_CH2  0x42
@@ -61,6 +62,11 @@ static void timer_irq(regs_t *r)
     }
 #endif
     g_ticks++;
+
+    /* [klogd] backstop: a wake_up_klogd() whose CAS lost the race with the
+     * park (or a printk that landed after the last drain) is retried here, so
+     * consoles never sit on records longer than one tick. */
+    printk_tick();
 
     /* Serial console RX: the 16550 has interrupts disabled, so drain its
      * FIFO here and feed the bytes into the current terminal.  Poll on both
