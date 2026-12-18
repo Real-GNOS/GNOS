@@ -312,6 +312,47 @@ static void clear_console(console_t *c)
     paint_console_bg(c);
 }
 
+/* kstring.c 的 memmove 是逐字节的：一次滚动要搬几 MB 像素，逐字节就是
+ * 几百万次循环，这是屏幕滚动变慢的直接原因。帧缓冲是 32bpp、步长也按
+ * uint32_t 计，所以起始地址和长度天然 4 字节对齐；对齐到 8 时走 64 位，
+ * 否则退回 32 位。方向判断和 memmove 一样，避免重叠拷贝踩坏数据。 */
+static void fb_move_pixels(uint32_t *dst, const uint32_t *src, uint64_t words)
+{
+    uint64_t d  = (uint64_t)(uintptr_t)dst;
+    uint64_t s  = (uint64_t)(uintptr_t)src;
+    uint64_t n  = words << 2; /* 字节数，必为 4 的倍数 */
+
+    if (d == s || n == 0)
+        return;
+    if ((d | s | n) & 7) {
+        uint32_t       *dw = dst;
+        const uint32_t *sw = src;
+        uint64_t        k  = n >> 2;
+        if (d < s) {
+            while (k--)
+                *dw++ = *sw++;
+        } else {
+            dw += k;
+            sw += k;
+            while (k--)
+                *--dw = *--sw;
+        }
+    } else {
+        uint64_t       *dw = (uint64_t *)dst;
+        const uint64_t *sw = (const uint64_t *)src;
+        uint64_t        k  = n >> 3;
+        if (d < s) {
+            while (k--)
+                *dw++ = *sw++;
+        } else {
+            dw += k;
+            sw += k;
+            while (k--)
+                *--dw = *--sw;
+        }
+    }
+}
+
 /* Scroll the region [top, bot] up one row, blanking the bottom line. */
 static void scroll_region(console_t *c, uint32_t top, uint32_t bot)
 {
@@ -332,8 +373,8 @@ static void scroll_region(console_t *c, uint32_t top, uint32_t bot)
     uint32_t bot_px = (bot + 1) * FONT_HEIGHT;
     uint32_t keep   = (bot_px - top_px - FONT_HEIGHT) * g_fb.stride;
 
-    memmove(g_fb.fb + top_px * g_fb.stride, g_fb.fb + (top_px + FONT_HEIGHT) * g_fb.stride,
-            (uint64_t)keep * 4);
+    fb_move_pixels(g_fb.fb + top_px * g_fb.stride,
+                   g_fb.fb + (top_px + FONT_HEIGHT) * g_fb.stride, keep);
     for (uint32_t y = bot_px - FONT_HEIGHT; y < bot_px; y++)
         for (uint32_t x = 0; x < g_fb.stride; x++)
             g_fb.fb[y * g_fb.stride + x] = c->def_bg;

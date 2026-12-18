@@ -1984,6 +1984,10 @@ $(BUILD)/.kcmd: FORCE
 	fi
 
 $(ISO): $(KRNL) $(INITRD) $(BUILD)/.kcmd $(LIMINE_BIOS) $(LIMINE_UEFI) | $(BUILD)
+	# 重新生成 ISO 根目录：旧版本曾把未压缩的 initrd.img 也拷进来，而
+	# limine.conf 只加载 initrd.img.gz。残留的 1GB 文件会被 xorriso 一起
+	# 刻进 ISO，让 QEMU 从 CD 启动时多读一个多 GB 的无用文件。
+	rm -rf $(ISO_ROOT)
 	mkdir -p $(ISO_ROOT)
 	cp $(KRNL)      $(ISO_ROOT)/GNOSKr.elf
 	# The initrd ships gzip-compressed: Limine's loader decompresses gzipped

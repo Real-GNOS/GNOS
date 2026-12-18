@@ -261,7 +261,21 @@ static void __attribute__((noreturn)) fault_halt(regs_t *r, const char *tag)
             dbg_puts_dec((uint32_t)cur->pid);
             dbg_puts(" name=");
             dbg_puts(cur->name);
+            dbg_puts(" syscall=");
+            dbg_puts_dec((uint64_t)cur->syscall_nr);
             dbg_puts("\r\n");
+            if (cur->sys_hist_idx) {
+                dbg_puts("  last syscalls: ");
+                uint8_t n = cur->sys_hist_idx > 8 ? 8 : cur->sys_hist_idx;
+                for (uint8_t k = 0; k < n; k++) {
+                    uint8_t i = (cur->sys_hist_idx - n + k) & 7;
+                    dbg_puts_dec((uint32_t)cur->sys_hist_nr[i]);
+                    dbg_puts("=");
+                    dbg_puts_dec((uint32_t)(int32_t)cur->sys_hist_ret[i]);
+                    dbg_puts(" ");
+                }
+                dbg_puts("\r\n");
+            }
         }
         {
             const uint64_t *sp = (const uint64_t *)r->rsp;

@@ -99,6 +99,13 @@ static uint64_t syslog_seq;
 static uint64_t clear_seq;
 static uint64_t g_dropped;
 
+/* 顺序读取游标：record_copy() 原本对每个 seq 都从 log_first_idx 重新遍历，
+ * 而 syslog_read()/dev/kmsg 都是 seq 递增地读，整段日志因此是 O(N^2)。
+ * 缓存下一个要读的记录偏移，命中时 O(1)；命中条件由记录头里的 seq 校验，
+ * 环形覆盖或清环后自然失效并退回遍历。全程在 logbuf_lock 下访问。 */
+static uint64_t g_read_seq = UINT64_MAX;
+static uint32_t g_read_idx;
+
 static spinlock_t logbuf_lock;
 static spinlock_t console_lock;
 
@@ -520,7 +527,9 @@ static void klogd_main(void *arg)
             }
             while (tn)
                 b[n++] = tmp[--tn];
-            b[n++] = ' w=';
+            b[n++] = ' ';
+            b[n++] = 'w';
+            b[n++] = '=';
             v = wakes;
             tn = 0;
             if (!v)
@@ -531,7 +540,9 @@ static void klogd_main(void *arg)
             }
             while (tn)
                 b[n++] = tmp[--tn];
-            b[n++] = ' d=';
+            b[n++] = ' ';
+            b[n++] = 'd';
+            b[n++] = '=';
             v = drained;
             tn = 0;
             if (!v)
@@ -829,6 +840,7 @@ void printk_init(const char *cmdline)
     ignore_loglevel          = 0;
     spin_lock_init(&logbuf_lock);
     spin_lock_init(&console_lock);
+    g_read_seq = UINT64_MAX; /* 清环后序号会复用，顺序读缓存必须失效 */
     printk_parse_cmdline(cmdline);
     g_deferred     = 0;
     g_panicking    = 0;
@@ -927,34 +939,56 @@ uint64_t printk_next_seq(void)
     return log_next_seq;
 }
 
+/* 调用者持 logbuf_lock：求出 seq 对应记录在环里的字节偏移。
+ * 顺序读取（上一个记录的下一个）直接走 g_read_idx，命中即 O(1)。 */
+static int record_index(uint64_t seq, uint32_t *idx)
+{
+    struct printk_log h;
+    uint64_t          s;
+
+    if (seq < log_first_seq || seq >= log_next_seq)
+        return 0;
+    if (log_next_seq - seq > 1000000ULL)
+        return 0;
+
+    if (seq == g_read_seq) {
+        ring_copy_out(g_read_idx, &h, sizeof(h));
+        if (h.seq == seq && h.len && h.len <= g_log_buf_len) {
+            *idx = g_read_idx;
+            return 1;
+        }
+    }
+
+    s    = log_first_seq;
+    *idx = log_first_idx;
+    while (s < seq) {
+        ring_copy_out(*idx, &h, sizeof(h));
+        if (h.len == 0 || h.len > g_log_buf_len)
+            return 0;
+        *idx = (*idx + h.len) & g_log_mask;
+        s++;
+    }
+    return 1;
+}
+
 static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg, int with_ts)
 {
     struct printk_log h;
     char              text[LOG_LINE_MAX];
     uint32_t          idx, tl;
-    uint64_t          s;
 
     if (cap == 0)
         return 0;
     if (seq < log_first_seq)
         seq = log_first_seq;
-    if (seq >= log_next_seq)
+    if (!record_index(seq, &idx))
         return 0;
-    if (log_next_seq - seq > 1000000ULL)
-        return 0;
-
-    idx = log_first_idx;
-    s   = log_first_seq;
-    while (s < seq) {
-        ring_copy_out(idx, &h, sizeof(h));
-        if (h.len == 0 || h.len > g_log_buf_len)
-            return 0;
-        idx = (idx + h.len) & g_log_mask;
-        s++;
-    }
     ring_copy_out(idx, &h, sizeof(h));
     if (h.len == 0 || h.len > g_log_buf_len || h.text_len == 0)
         return 0;
+    /* 下一次顺序读直接命中；记录被覆盖/清环时头部 seq 校验会让它自动失效。 */
+    g_read_seq = seq + 1;
+    g_read_idx = (idx + h.len) & g_log_mask;
     tl = h.text_len;
     if (tl > sizeof(text))
         tl = sizeof(text);
@@ -1107,6 +1141,7 @@ static int64_t syslog_clear_all(void)
     syslog_seq                   = 0;
     clear_seq                    = 0;
     g_dropped                    = 0;
+    g_read_seq                   = UINT64_MAX;
     g_cont.open                  = 0;
     g_cont.len                   = 0;
     for (con = g_consoles; con; con = con->next) {

@@ -1572,10 +1572,14 @@ void ext2_node_ensure_children(ext2_node_t *dir)
         ext2_node_t *c = ext2_node_get(fs, e.ino, dir->ino, e.name);
         if (!c || c == dir || c->parent != dir)
             continue; /* already claimed by another (hard-link) parent */
+        /* 同一目录里可能有多个硬链接指向同一个 inode（例如 git 的众多
+         * 子命令）：它们共享同一个 ext2_node，不能再把它挂进 children，
+         * 否则尾指针会指向它自己形成环，后续遍历永远出不来。 */
         ext2_node_t **pp = &dir->children;
-        while (*pp)
+        while (*pp && *pp != c)
             pp = &(*pp)->sibling;
-        *pp = c;
+        if (!*pp)
+            *pp = c;
     }
 }
 
