@@ -16,6 +16,7 @@
 #include <gnos/tty_internal.h>
 #include <gnos/fbcon.h>
 #include <gnos/debugcon.h>
+#include <gnos/serial8250.h>
 #include <gnos/vfs.h>
 #include <gnos/proc.h>
 
@@ -29,6 +30,15 @@
 void vt_out_char(vt_t *v, char c)
 {
     fbcon_putc_on(v->con, c);
+    /*
+     * The serial port is a terminal sink too, not just a printk sink.  Until
+     * now only printk() reached it (the ttyS0 console), so a getty on tty1 was
+     * invisible on -serial and every headless capture showed the kernel log
+     * and nothing a program printed.  serial8250_putc() inserts the '\r' for
+     * an '\n' itself, so a lone CR is dropped rather than doubled.
+     */
+    if (c != '\r')
+        serial8250_try_putc(c);
     dbg_putc(c);
 }
 
@@ -101,6 +111,7 @@ int32_t vt_write(vt_t *v, const char *buf, uint32_t len)
             /* No post-processing: a bare LF moves down a row and leaves the
              * column alone, the way a real terminal behaves. */
             fbcon_lf_on(v->con);
+            serial8250_try_putc('\n');
             dbg_putc('\n');
             continue;
         }
