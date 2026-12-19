@@ -958,12 +958,15 @@ void net_poll(void)
         return;
     busy = 1;
 
+    int did = 0;
+
     /* Bounded so that a flood cannot hold an interrupt handler forever. */
     for (int n = 0; n < 32; n++) {
         uint16_t len = nic_recv(frame, sizeof(frame));
         if (!len)
             break;
         eth_input(frame, len);
+        did = 1;
     }
 
     for (int n = 0; n < LOOP_QUEUE && g_loop_head != g_loop_tail; n++) {
@@ -972,9 +975,65 @@ void net_poll(void)
         g_ifs[NET_IF_LO].rx_packets++;
         g_ifs[NET_IF_LO].rx_bytes += s->len;
         ip_input(&g_ifs[NET_IF_LO], s->packet, s->len);
+        did = 1;
     }
 
     busy = 0;
+
+    /* Wake socket readers *after* the frames are queued.  The drivers used to
+     * do this themselves, right after calling net_poll() -- which with deferred
+     * receive would wake every reader before the frames were parsed, and the
+     * reader that then found an empty queue would sleep until the *next*
+     * packet. */
+    if (did)
+        sched_wake_reason(WAIT_NET);
+}
+
+/* ---- deferred receive: [netd] -----------------------------------------
+ * The NIC handlers used to parse up to 32 frames per interrupt with IF clear,
+ * so a single TCP segment pushed out everything else the machine wanted to do.
+ * The handler now records "there is work" and wakes this thread; the thread
+ * takes the BKL and drains.  Socket system calls keep calling net_poll()
+ * directly -- they are already in kernel context and it saves a wakeup.
+ */
+static void *g_netd;
+static volatile int g_net_irq_pending;
+
+void net_schedule(void)
+{
+    g_net_irq_pending = 1;
+    if (g_netd)
+        sched_wake_reason(WAIT_NETD);
+    else
+        net_poll(); /* before [netd] exists: behave like the old handler */
+}
+
+static void netd_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        g_net_irq_pending = 0;
+        /* The BKL is what actually serialises this against a socket syscall
+         * halfway through its own net_poll(); the re-entrancy flag inside
+         * net_poll() only covers nesting on one core. */
+        bkl_acquire();
+        net_poll();
+        bkl_release();
+        if (g_net_irq_pending)
+            continue;
+        /* Timeout backstop, same reason as [klogd]: a wake that lands between
+         * the drain and the park would otherwise wait for the next packet. */
+        sched_block_timeout(WAIT_NETD, 1);
+    }
+}
+
+int net_spawn_netd(void)
+{
+    proc_t *p = kthread_create("netd", netd_main, NULL);
+    if (!p)
+        return -1;
+    g_netd = p;
+    return 0;
 }
 
 void net_tick(void)

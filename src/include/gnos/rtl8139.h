@@ -12,7 +12,8 @@
  * The register protocol follows Uinxed's drivers/net/ethernet/realtek/
  * rtl8139.c (Copyright (C) 2020 ViudiraTech, Apache-2.0), reworked for GNOS:
  * no worker kthread, no net_device_t, and no private IRQ slots.  The IP stack
- * polls nic_recv(); the IRQ handler only acks the card and nudges net_poll().
+ * polls nic_recv() from [netd]; the IRQ handler only acks the card and calls
+ * net_schedule().
  */
 #ifndef GNOS_RTL8139_H
 #define GNOS_RTL8139_H

@@ -5,8 +5,9 @@
  * The register protocol and the bring-up order are the same;
  * what changed is everything around it:
  *
- *   - no worker kthread and no private IRQ slots.  The card's interrupt only
- *     acknowledges the cause and calls net_poll(), exactly like e1000.c.
+ *   - no worker kthread of its own and no private IRQ slots.  The card's
+ *     interrupt only acknowledges the cause and calls net_schedule(), which
+ *     wakes the shared [netd] thread, exactly like e1000.c.
  *   - no net_device_t.  The driver publishes a nic_ops_t (see nic.h) and the
  *     IP stack pulls frames with nic_recv().
  *   - transmit is synchronous, like e1000_send(): fill one of the four
@@ -448,8 +449,7 @@ static void rtl8139_irq(regs_t *r)
         rtl8139_rx_resync();
 
     if (st & RTL8139_RX_INTS) {
-        net_poll();
-        sched_wake_reason(WAIT_NET);
+        net_schedule();
     }
 
     if (st & RTL8139_ISR_PUN) {

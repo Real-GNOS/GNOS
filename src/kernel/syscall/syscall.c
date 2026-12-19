@@ -1591,6 +1591,21 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
     if (r < 0)
         return r;
 
+    /* TEMPORARY probe: what does systemd mount, and where? */
+    {
+        char fstp[32];
+        fstp[0] = 0;
+        if (ufs && user_ptr_ok(ufs, 1))
+            strncpy(fstp, (const char *)(uintptr_t)ufs, sizeof(fstp) - 1);
+        dbg_puts("MPROBE tgt=");
+        dbg_puts(abs);
+        dbg_puts(" fst=");
+        dbg_puts(fstp);
+        dbg_puts(" flags=");
+        dbg_puts_hex((uint64_t)uflags);
+        dbg_puts("\n");
+    }
+
     char fst[32];
     if (ufs) {
         if (!user_ptr_ok(ufs, 1))
@@ -1655,7 +1670,16 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             return -E_FAULT;
         mdata = (const char *)(uintptr_t)udata;
     }
-    return vfs_mount_fs(abs, fst, dev, mdata);
+    /* TEMPORARY probe: mount result code. */
+    {
+        int64_t mr = vfs_mount_fs(abs, fst, dev, mdata);
+        dbg_puts("MPRES tgt=");
+        dbg_puts(abs);
+        dbg_puts(" ret=");
+        dbg_puts_hex((uint64_t)(int64_t)mr);
+        dbg_puts("\n");
+        return mr;
+    }
 }
 
 static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
@@ -1670,7 +1694,20 @@ static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
     int  r = path_norm("/", tgt, abs);
     if (r < 0)
         return r;
-    return vfs_umount(abs);
+    /* TEMPORARY probe: what does systemd umount? */
+    dbg_puts("UMPROBE tgt=");
+    dbg_puts(abs);
+    dbg_puts("\n");
+    /* TEMPORARY probe: umount result code. */
+    {
+        int64_t ur = vfs_umount(abs);
+        dbg_puts("UMRES tgt=");
+        dbg_puts(abs);
+        dbg_puts(" ret=");
+        dbg_puts_hex((uint64_t)(int64_t)ur);
+        dbg_puts("\n");
+        return ur;
+    }
 }
 
 /* ---- interval timers --------------------------------------------------
@@ -2259,7 +2296,7 @@ static int64_t sys_recvfrom(int fd, uint64_t ubuf, uint64_t len, int flags, uint
     }
 
     int u = -2 - s;
-    int n = unix_recvmsg(u, (void *)(uintptr_t)ubuf, (uint32_t)len, NULL, (int[]){0}, flags);
+    int n = unix_recvmsg(u, (void *)(uintptr_t)ubuf, (uint32_t)len, NULL, (int[]){0}, flags, NULL);
     if (n < 0)
         return n;
     return sa_un_out(uaddr, ualen, NULL) < 0 ? -E_FAULT : n;
@@ -2336,9 +2373,16 @@ static int64_t sys_setsockopt(int fd, int level, int name, uint64_t uval, uint64
     if (len)
         memcpy(tmp, (const void *)(uintptr_t)uval, (uint32_t)len);
     if (s < 0) {
-        /* AF_UNIX: nothing configurable, but everything must be accepted. */
-        (void)level;
-        (void)name;
+        /* AF_UNIX: almost nothing is configurable, but everything must be
+         * accepted -- except SO_PASSCRED, which decides whether recvmsg()
+         * reports the writer's credentials and therefore has to be stored. */
+        if (level == 1 /* SOL_SOCKET */ && name == 16 /* SO_PASSCRED */) {
+            int on = 0;
+
+            if (len >= sizeof(on))
+                memcpy(&on, tmp, sizeof(on));
+            return unix_set_passcred(-2 - s, on);
+        }
         return 0;
     }
     return sock_setsockopt(s, level, name, tmp, (uint32_t)len);
@@ -2367,6 +2411,8 @@ static int64_t sys_getsockopt(int fd, int level, int name, uint64_t uval, uint64
         int32_t v = 0;
         if (level == 1 /* SOL_SOCKET */ && name == 3 /* SO_TYPE */)
             v = 1 /* SOCK_STREAM */;
+        if (level == 1 && name == 16 /* SO_PASSCRED */)
+            v = unix_get_passcred(-2 - s);
         if (level == 1 && name == 17 /* SO_PEERCRED (21 is SO_SNDTIMEO!) */) {
             int      u   = -2 - s;
             int32_t  pid = 0;
@@ -2584,6 +2630,11 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
     if (room == 0)
         return 0;
 
+    /* The control buffer's capacity as the caller declared it.  It is
+     * overwritten with the number of bytes actually written before we
+     * return, so keep the original for the second cmsg. */
+    uint64_t ctrl_cap = m.msg_controllen;
+
     uint8_t *buf = kmalloc(room);
     if (!buf)
         return -E_NOMEM;
@@ -2592,6 +2643,8 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
     int froom = MSG_FD_MAX;
 
     int n;
+    unix_cred_t cred;
+    memset(&cred, 0, sizeof(cred));
     if (s >= 0) {
         uint32_t src_ip   = 0;
         uint16_t src_port = 0;
@@ -2619,7 +2672,7 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
             m.msg_namelen = (uint32_t)sizeof sa;
         }
     } else {
-        n = unix_recvmsg(-2 - s, buf, (uint32_t)room, fds, &froom, flags);
+        n = unix_recvmsg(-2 - s, buf, (uint32_t)room, fds, &froom, flags, &cred);
     }
     if (n < 0) {
         kfree(buf);
@@ -2674,6 +2727,30 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
             vfs_file_unref(fds[--froom]);
         m.msg_controllen = 0;
     }
+
+    /* SCM_CREDENTIALS rides in the same control buffer, after any
+     * SCM_RIGHTS cmsg.  dbus-daemon, dbus-broker and systemd-logind all set
+     * SO_PASSCRED and then take the uid of *this* message as the identity of
+     * the writer; without the cmsg they either read pid 0 / uid 0 or fail
+     * the check outright, and the connection is dropped after the handshake.
+     * 12 bytes is struct ucred {pid,uid,gid} and has no padding. */
+    if (cred.present && m.msg_control) {
+        uint64_t used = m.msg_controllen;
+        uint64_t need = CMSG_SPACE(12);
+
+        if (used + need <= ctrl_cap && buf_ok(m.msg_control + used, need, 1)) {
+            k_cmsghdr_t c = {CMSG_LEN(12), 1 /* SOL_SOCKET */, 2 /* SCM_CREDENTIALS */};
+
+            memcpy((void *)(uintptr_t)(m.msg_control + used), &c, 16);
+            memcpy((void *)(uintptr_t)(m.msg_control + used + 16), &cred, 12);
+            m.msg_controllen = used + need;
+        } else {
+            /* Linux drops the cmsg and raises MSG_CTRUNC; it does not fail
+             * the read, because the payload is still valid. */
+            m.msg_flags |= 0x20 /* MSG_CTRUNC */;
+        }
+    }
+
     memcpy((void *)(uintptr_t)umsg, &m, sizeof(m));
     return n;
 }

@@ -26,6 +26,15 @@ void timer_init(unsigned hz);
 uint64_t timer_ticks(void);
 
 /*
+ * Per-core CPU time accounting for /proc/stat.  The timer interrupt charges
+ * one tick per core into a user/system/idle bucket; these read the totals
+ * back out.  `cpu_tick_buckets` fills the three counters of one core (NULL
+ * entries are skipped), `cpu_tick_total` is the sum of all three.
+ */
+void cpu_tick_buckets(int core, uint64_t *user, uint64_t *system, uint64_t *idle);
+uint64_t cpu_tick_total(int core);
+
+/*
  * Seconds between the Unix epoch and the moment the kernel booted, read
  * once from the CMOS real-time clock.  Adding this to the tick counter is
  * what turns a monotonic counter into a wall clock -- without it every file

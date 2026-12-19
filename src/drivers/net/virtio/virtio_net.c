@@ -105,8 +105,7 @@ static void virtio_irq(regs_t *r)
     g_irqs++;
 
     if (isr & 0x1) {
-        net_poll();
-        sched_wake_reason(WAIT_NET);
+        net_schedule();
     }
     if (isr & 0x2) {
         dbg_puts("virtio_net: link ");

@@ -29,9 +29,28 @@ void unix_link(int a, int b);
 int32_t unix_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len);
 int32_t unix_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len);
 
-/* sendmsg/recvmsg with SCM_RIGHTS; `fds` are vfs handles. */
+/* Credentials carried by SCM_CREDENTIALS: the first three members are laid
+ * out exactly like struct ucred, so recvmsg() can copy the first 12 bytes
+ * straight into the caller's control buffer.  `present` is kernel-side
+ * bookkeeping and never leaves the syscall layer. */
+typedef struct {
+    int32_t  pid;
+    uint32_t uid;
+    uint32_t gid;
+    int      present;
+} unix_cred_t;
+
+/* SO_PASSCRED: when set, recvmsg() reports the credentials of the task that
+ * sent the most recent message.  The kernel stamps every send regardless;
+ * this flag only decides whether the receiver is told. */
+int unix_set_passcred(int u, int on);
+int unix_get_passcred(int u);
+
+/* sendmsg/recvmsg with SCM_RIGHTS; `fds` are vfs handles.  `cred` is filled
+ * on recvmsg when the socket has SO_PASSCRED set. */
 int unix_sendmsg(int u, const void *buf, uint32_t len, const int *fds, int nfds);
-int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags);
+int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags,
+                 unix_cred_t *cred);
 
 int unix_readable(int u);
 int unix_writable(int u);

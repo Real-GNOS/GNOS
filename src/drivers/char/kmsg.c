@@ -11,43 +11,83 @@
 #include <gnos/heap.h>
 #include <gnos/kstring.h>
 #include <gnos/vfs.h> /* E_* */
+#include <gnos/sysnum.h> /* POLLIN */
 #include <gnos/printk.h>
 #include <drm/drm_vsnprintf.h> /* plogk (registration / OOM messages) */
 
 #define KMSG_MAJOR 1
 #define KMSG_MINOR 11
 
-/* One shared read cursor.  A per-open cursor would need chrdev private
- * data; it is clamped to the oldest live record on every read so a wrapped
- * 256 KB ring never stalls the reader on a stale sequence number. */
-static uint64_t g_kmsg_seq;
+/* One read cursor per open file description, like Linux: journald keeps its
+ * own position in the ring and a concurrent `dmesg` must not advance it.
+ * The cursor lives in n->priv, allocated in the open hook and dropped in
+ * close (the same per-open pattern the DRM node uses). */
+typedef struct {
+    uint64_t seq;
+} kmsg_cursor_t;
 
-static int64_t kmsg_read(void *ctx, void *private_data, uint64_t flags, void *buffer, size_t offset,
-                         size_t size)
+static int64_t kmsg_read_from(kmsg_cursor_t *c, void *buffer, size_t size)
 {
     char     tmp[1200]; /* LOG_LINE_MAX (1024) + prefix + NUL */
     uint64_t first, seq;
     int      n;
 
-    (void)ctx;
-    (void)private_data;
-    (void)flags;
-    (void)offset;
     if (!size)
         return 0;
-    if (!buffer)
+    if (!c || !buffer)
         return -E_INVAL;
 
+    /* Records the ring has already wrapped past are gone; report from the
+     * oldest live one rather than stalling on a dead sequence number. */
     first = printk_first_seq();
-    seq   = (g_kmsg_seq < first) ? first : g_kmsg_seq;
+    seq   = (c->seq < first) ? first : c->seq;
     n     = printk_read_kmsg(seq, tmp, sizeof(tmp));
     if (n <= 0)
         return -E_AGAIN;
     if ((size_t)n > size)
         n = (int)size; /* caller's buffer too small: truncate this record */
     memcpy(buffer, tmp, (size_t)n);
-    g_kmsg_seq = seq + 1;
+    c->seq = seq + 1;
     return (int64_t)n;
+}
+
+/* A blocking reader has to be woken when a record appears.  journald polls
+ * this fd (epoll) after every EAGAIN, so without a poll hook it would read
+ * once and never come back. */
+static int kmsg_poll(vfs_node_t *n, int16_t events, int16_t *revents)
+{
+    kmsg_cursor_t *c = n ? (kmsg_cursor_t *)n->priv : NULL;
+
+    (void)events;
+    if (!c || !revents)
+        return -E_INVAL;
+    if (c->seq < printk_next_seq())
+        *revents |= POLLIN;
+    return 0;
+}
+
+static int kmsg_open(vfs_node_t *n)
+{
+    kmsg_cursor_t *c;
+
+    if (!n)
+        return -E_INVAL;
+    c = kmalloc(sizeof(*c));
+    if (!c)
+        return -E_NOMEM;
+    /* Start at the oldest live record, not at 0: a fresh reader of a ring
+     * that started at sequence 900 should see everything still buffered. */
+    c->seq  = printk_first_seq();
+    n->priv = c;
+    return 0;
+}
+
+static void kmsg_close(vfs_node_t *n)
+{
+    if (n && n->priv) {
+        kfree(n->priv);
+        n->priv = NULL;
+    }
 }
 
 /* Writes accept an optional leading "<n>" syslog priority. */
@@ -90,8 +130,8 @@ static int64_t kmsg_write(void *ctx, void *private_data, uint64_t flags, const v
 
 static int32_t kmsg_vfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 {
-    (void)n;
-    return (int32_t)kmsg_read(NULL, NULL, 0, buf, (size_t)off, (size_t)len);
+    (void)off;
+    return (int32_t)kmsg_read_from(n ? (kmsg_cursor_t *)n->priv : NULL, buf, (size_t)len);
 }
 
 static int32_t kmsg_vfs_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
@@ -103,6 +143,9 @@ static int32_t kmsg_vfs_write(vfs_node_t *n, uint64_t off, const void *buf, uint
 static const vfs_ops_t g_kmsg_vfs_ops = {
     .read  = kmsg_vfs_read,
     .write = kmsg_vfs_write,
+    .poll  = kmsg_poll,
+    .open  = kmsg_open,
+    .close = kmsg_close,
 };
 
 /* Register the /dev/kmsg character device. */

@@ -1012,9 +1012,12 @@ static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg, int with
         return (int)n;
     }
     {
+        /* Third field is microseconds since boot, not nanoseconds: journald
+         * parses this as usec (kmsg_dump/kmsg printk do the same division),
+         * and a ns value makes every entry land about 1000x in the future. */
         int n =
             snprintf(out, cap, "%u,%llu,%llu,%u;%s\n", (unsigned)h.level, (unsigned long long)h.seq,
-                     (unsigned long long)h.ts_nsec, (unsigned)h.flags, text);
+                     (unsigned long long)(h.ts_nsec / 1000), (unsigned)h.flags, text);
         if (n <= 0)
             return 0;
         return (n > (int)cap) ? (int)cap : n;

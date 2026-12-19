@@ -57,6 +57,11 @@ extern void kthread_trampoline(void);
  * came from ring 3, so an execve runs to completion once it starts.
  */
 #define MAX_ARGS  128
+
+/* 用户栈的 per-exec 随机化窗口，页对齐。用户态镜像基址是固定的
+ * (DYN_PROG_BASE / LDSO_BASE)，栈是第一个按进程随机的区域；8 MiB 的内核
+ * 栈顶下方是到 mmap 区之间的空洞，滑这么多不可能撞到别的东西。 */
+#define STACK_ASLR_SPAN (8ULL * 1024 * 1024)
 #define MAX_ENVS  128
 #define ARG_BYTES 16384
 /* Whole-image exec buffer.  The statically-linked GTK3 desktop binaries
@@ -486,25 +491,38 @@ static uint64_t g_strptr[MAX_ARGS + MAX_ENVS];
 
 static uint64_t push_args(addrspace_t *as, uint64_t stack_top, char *const argv[], int argc,
                           char *const envp[], int envc, uint64_t phdr, uint16_t phnum,
-                          uint64_t entry, uint64_t ldso_base)
+                          uint64_t entry, uint64_t ldso_base, const char *execfn,
+                          uint64_t *env_lo, uint64_t *env_hi)
 {
     uint64_t *arg_ptr = g_strptr;
     uint64_t *env_ptr = g_strptr + MAX_ARGS;
     uint64_t  sp      = stack_top;
 
-    /* Strings first, from the very top downwards: environment, then argv. */
+    /* Strings first, from the very top downwards: environment, then argv.
+     * No per-string alignment: these are char arrays, not words, and padding
+     * between them would show up as empty entries in /proc/<pid>/environ
+     * (which hands the block to userland verbatim, NUL-separated). */
+    if (env_lo)
+        *env_lo = 0;
+    if (env_hi)
+        *env_hi = 0;
+    uint64_t env_top = sp;
     for (int i = envc - 1; i >= 0; i--) {
         uint32_t len = (uint32_t)strlen(envp[i]) + 1;
         sp -= len;
-        sp &= ~7ULL;
         if (!vmm_copy_to_user(as, sp, envp[i], len))
             return 0;
         env_ptr[i] = sp;
     }
+    /* The block is contiguous: every string was copied back to back, so
+     * [sp, env_top) is exactly "K=V\0K=V\0..." with nothing between. */
+    if (env_hi)
+        *env_hi = env_top;
+    if (env_lo)
+        *env_lo = sp;
     for (int i = argc - 1; i >= 0; i--) {
         uint32_t len = (uint32_t)strlen(argv[i]) + 1;
         sp -= len;
-        sp &= ~7ULL;
         if (!vmm_copy_to_user(as, sp, argv[i], len))
             return 0;
         arg_ptr[i] = sp;
@@ -528,6 +546,21 @@ static uint64_t push_args(addrspace_t *as, uint64_t stack_top, char *const argv[
         if (!vmm_copy_to_user(as, sp, seed, 16))
             return 0;
         at_random = sp;
+    }
+
+    /*
+     * AT_EXECFN: the pathname execve() was called with, NUL-terminated.  musl's
+     * __libc_start_main and glibc's program_invocation_name both read it; the
+     * kernel already has the string here, so not publishing it only forces
+     * userland to re-derive argv[0] (which sh and busybox applets rewrite).
+     */
+    uint64_t execfn_va = 0;
+    if (execfn && *execfn) {
+        uint32_t len = (uint32_t)strlen(execfn) + 1;
+        sp -= len;
+        if (!vmm_copy_to_user(as, sp, execfn, len))
+            return 0;
+        execfn_va = sp;
     }
 
     /* auxv, written high-to-low like everything else, so a bottom-up reader
@@ -559,6 +592,8 @@ static uint64_t push_args(addrspace_t *as, uint64_t stack_top, char *const argv[
         sp = top;
     }
     if (!push_aux(as, &sp, AT_NULL, 0))
+        return 0;
+    if (execfn_va && !push_aux(as, &sp, AT_EXECFN, execfn_va))
         return 0;
     if (!push_aux(as, &sp, AT_ENTRY, entry))
         return 0;
@@ -648,7 +683,8 @@ static uint64_t push_args(addrspace_t *as, uint64_t stack_top, char *const argv[
  * caller is touched, so a failure here is always recoverable.
  */
 static int build_image(const char *path, char *const argv[], int argc, char *const envp[], int envc,
-                       addrspace_t **out_as, uint64_t *out_entry, uint64_t *out_sp)
+                       addrspace_t **out_as, uint64_t *out_entry, uint64_t *out_sp,
+                       uint64_t *out_env_lo, uint64_t *out_env_hi)
 {
     uint32_t size = 0;
     if (!vfs_read_all(path, g_image, sizeof(g_image), &size)) {
@@ -678,7 +714,7 @@ static int build_image(const char *path, char *const argv[], int argc, char *con
      * run" is a distinct answer from "your arguments were wrong", and bash
      * keys its fallback-to-shell-script behaviour off exactly this errno. */
     if (load_executable(as, g_image, size, DYN_PROG_BASE, &entry, &phdr, &phnum, interp,
-                        sizeof interp) <= 0) {
+                        sizeof interp, 0) <= 0) {
         vmm_destroy(as);
         return -E_NOEXEC;
     }
@@ -707,8 +743,8 @@ static int build_image(const char *path, char *const argv[], int argc, char *con
         uint64_t ientry = 0;
         uint64_t iphdr  = 0;
         uint16_t iphnum = 0;
-        if (load_executable(as, g_image, isize, LDSO_BASE, &ientry, &iphdr, &iphnum, NULL, 0) <=
-            0) {
+        if (load_executable(as, g_image, isize, LDSO_BASE, &ientry, &iphdr, &iphnum, NULL, 0,
+                            1) <= 0) {
             vmm_destroy(as);
             return -E_NOEXEC;
         }
@@ -716,14 +752,22 @@ static int build_image(const char *path, char *const argv[], int argc, char *con
         entry     = ientry; /* the process starts in the linker */
     }
 
-    if (!vmm_alloc_range(as, USER_STACK_TOP - USER_STACK_SIZE, USER_STACK_SIZE,
+    /* Stack top, slid per exec.  Drawn from the same CSPRNG-backed stream
+     * getrandom(2) uses, so the slide is unpredictable even to a process that
+     * can read /dev/urandom -- and a fixed stack top is exactly what a
+     * stack-smashing payload needs to know. */
+    uint64_t srnd = 0;
+    krandom_bytes(&srnd, sizeof srnd);
+    uint64_t stack_top = USER_STACK_TOP - (srnd % (STACK_ASLR_SPAN / 4096ULL)) * 4096ULL;
+
+    if (!vmm_alloc_range(as, stack_top - USER_STACK_SIZE, USER_STACK_SIZE,
                          VM_USER | VM_WRITE)) {
         vmm_destroy(as);
         return -E_NOMEM;
     }
 
-    uint64_t sp = push_args(as, USER_STACK_TOP - 16, argv, argc, envp, envc, phdr, phnum, app_entry,
-                            ldso_base);
+    uint64_t sp = push_args(as, stack_top - 16, argv, argc, envp, envc, phdr, phnum, app_entry,
+                            ldso_base, path, out_env_lo, out_env_hi);
     if (!sp) {
         vmm_destroy(as);
         return -E_NOMEM;
@@ -834,7 +878,9 @@ int proc_spawn_init(const char *path)
 
     addrspace_t *as;
     uint64_t     entry, sp;
-    int          r = build_image(path, argv, argc, g_init_env, INIT_ENVC, &as, &entry, &sp);
+    uint64_t     env_lo = 0, env_hi = 0;
+    int          r = build_image(path, argv, argc, g_init_env, INIT_ENVC, &as, &entry, &sp,
+                                 &env_lo, &env_hi);
     if (r < 0)
         return r;
 
@@ -854,6 +900,8 @@ int proc_spawn_init(const char *path)
     strncpy(p->exe_path, path, sizeof(p->exe_path) - 1);
     p->exe_path[sizeof(p->exe_path) - 1] = '\0';
     proc_set_cmdline(p, argv, argc);
+    p->env_start = env_lo;
+    p->env_end   = env_hi;
 
     /* PID 1's controlling terminal is the first one, the same console the
      * kernel has been logging to.  It has to be set before the open below:
@@ -1318,6 +1366,10 @@ int proc_fork(regs_t *r)
     child->exe_path[sizeof(child->exe_path) - 1] = '\0';
     memcpy(child->cmdline, parent->cmdline, parent->cmdline_len);
     child->cmdline_len = parent->cmdline_len;
+    /* The child's address space is a copy, so the same [start, end) names the
+     * same environment block in it. */
+    child->env_start   = parent->env_start;
+    child->env_end     = parent->env_end;
 
     /* Shared file offsets are the point of the reference count. */
     for (int i = 0; i < PROC_MAX_FD; i++) {
@@ -1448,6 +1500,10 @@ int proc_clone(regs_t *r)
     child->exe_path[sizeof(child->exe_path) - 1] = '\0';
     memcpy(child->cmdline, parent->cmdline, parent->cmdline_len);
     child->cmdline_len = parent->cmdline_len;
+    /* The child's address space is a copy, so the same [start, end) names the
+     * same environment block in it. */
+    child->env_start   = parent->env_start;
+    child->env_end     = parent->env_end;
 
     for (int i = 0; i < PROC_MAX_FD; i++) {
         child->fds[i] = parent->fds[i];
@@ -1689,7 +1745,9 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
 
     addrspace_t *as;
     uint64_t     entry, sp;
-    int          rc = build_image(pathbuf, g_args, argc, g_envs, envc, &as, &entry, &sp);
+    uint64_t     env_lo = 0, env_hi = 0;
+    int          rc = build_image(pathbuf, g_args, argc, g_envs, envc, &as, &entry, &sp,
+                                  &env_lo, &env_hi);
     if (rc < 0)
         return rc;
 
@@ -1739,8 +1797,12 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
     }
     p->fd_cloexec = 0;
 
-    /* Record what we are running now, for /proc/[pid]/cmdline and ps. */
+    /* Record what we are running now, for /proc/[pid]/cmdline and ps, and
+     * where the environment this image was exec'd with landed in the new
+     * stack, for /proc/[pid]/environ. */
     proc_set_cmdline(p, g_args, argc);
+    p->env_start = env_lo;
+    p->env_end   = env_hi;
 
     /* A fresh image gets a fresh break and no TLS/mappings of its own. */
     p->brk             = USER_BRK_BASE;

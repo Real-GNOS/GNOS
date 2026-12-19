@@ -1064,6 +1064,7 @@ typedef struct {
 #define AT_CLKTCK 17
 #define AT_SECURE 23
 #define AT_RANDOM 25
+#define AT_EXECFN 31
 
 /* ---- prctl() option numbers ------------------------------------------- */
 #define PR_SET_NO_NEW_PRIVS 38

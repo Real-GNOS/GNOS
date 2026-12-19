@@ -31,6 +31,9 @@
  * no room for anything else to register at boot. */
 #define VFS_MAX_DEV   128
 #define VFS_MAX_PIPES 16
+/* Named FIFOs hold a buffer from mkfifo() until unlink(), so they must not
+ * compete with the anonymous pipe pool: see g_fifos in fs/core/vfs.c. */
+#define VFS_MAX_FIFOS 16
 #define VFS_NAME_MAX  32
 
 /* Pipe capacity.  POSIX only promises 512 bytes of atomicity; a page is
@@ -315,6 +318,7 @@ int  vfs_mkdir(const char *path);
 int  vfs_link(const char *oldpath, const char *newpath);
 int  vfs_symlink(const char *target, const char *path);
 int  vfs_dev_symlink(const char *path, const char *target);
+int  vfs_dev_symlink_remove(const char *path);
 int  vfs_readlink(const char *path, char *buf, uint32_t cap);
 int  vfs_rename(const char *src, const char *dst);
 

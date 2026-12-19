@@ -421,8 +421,11 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
     }
     case F_PIDS_MAX: {
         /* cgroup v2 spells the unlimited limit "max"; systemd writes it
-         * when configuring slices.  Reading it back also reports "max". */
-        if (end - p >= 3 && strncmp(p, "max", 3) == 0) {
+         * when configuring slices, and the read side reports it back.
+         * The token has to be exactly "max": a three-byte prefix match also
+         * accepted "maxx" and "maximum", which no kernel takes. */
+        if (end - p >= 3 && p[0] == 'm' && p[1] == 'a' && p[2] == 'x' &&
+            (p + 3 == end || p[3] == '\n')) {
             g->pids_max = -1;
             return (int)len;
         }

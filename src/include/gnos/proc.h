@@ -74,6 +74,7 @@ typedef enum {
                   * child execs or exits */
     WAIT_MUTEX,  /* kernel mutex: parked on a mutex_t's owner queue */
     WAIT_KLOGD,  /* [klogd]: parked until the next printk wake / tick backstop */
+    WAIT_NETD,   /* [netd]: parked until a NIC interrupt queued receive work */
 } wait_reason_t;
 
 /* Signal numbers, wait() flags and the rest of the user-visible constants
@@ -428,6 +429,18 @@ typedef struct proc {
      */
     char     cmdline[192];
     uint32_t cmdline_len;
+
+    /*
+     * The initial environment block, as a user address range rather than a
+     * copy: whatever exec placed on the fresh stack, [env_start, env_end).
+     * /proc/<pid>/environ reads those bytes straight out of the process's own
+     * pages, so what it reports is the environment the image was exec'd with
+     * -- not what setenv() has done since.  That is Linux's behaviour for the
+     * same reason: the kernel keeps no second copy to keep in sync.
+     *
+     * Zero length means "no environment" (envc == 0), which reads as EOF.
+     */
+    uint64_t env_start, env_end;
 } proc_t;
 
 /* fd_cloexec is a uint64_t bitmap indexed by descriptor number. */

@@ -51,9 +51,19 @@ void vfs_kernfs_init(void);
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt);
 static uint8_t dev_kind_to_dt(int kind);
 static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel);
+static int      pipe_holds_rd(int flags);
+static int      pipe_holds_wr(int flags);
+static int      dev_symlink_readdir(const char *dir, uint32_t want, uint32_t *idx,
+                                    char *name, uint8_t *dt);
+int             vfs_dev_symlink_remove(const char *path);
 
 typedef struct {
     int      used;
+    int      named;   /* 1 = a tmpfs FIFO owns this buffer.  Its directory
+                       * entry outlives every descriptor, so only unlink()
+                       * may start the release. */
+    int      fds;     /* open-file descriptions on a named FIFO */
+    int      zombie;  /* unlinked while still open: recycle on last close */
     int      readers; /* references held on the read end  */
     int      writers; /* references held on the write end */
     uint32_t head, tail, count;
@@ -253,6 +263,12 @@ static unsigned   g_dev_count;
 
 static vfs_file_t g_files[VFS_MAX_FILES];
 static pipe_t     g_pipes[VFS_MAX_PIPES];
+/* Named FIFOs get their own budget.  They used to draw from g_pipes, and a
+ * FIFO holds its buffer from mkfifo() until unlink(): sixteen mkfifo() calls
+ * emptied the sixteen-slot anonymous pool, which is what g_spawn() takes its
+ * close-on-exec error pipe from -- so creating FIFOs could stop the system
+ * from exec'ing anything.  Separate arrays make that impossible by shape. */
+static pipe_t     g_fifos[VFS_MAX_FIFOS];
 
 /* Map the ext2 driver's failure codes onto the errno the caller expects. */
 static int fs_errno(int e)
@@ -457,12 +473,19 @@ static const vfs_ops_t g_pipe_ops = {.read = pipe_node_read, .write = pipe_node_
  * opened FIFO behave exactly like the two ends of an anonymous pipe. */
 void *vfs_fifo_alloc(void)
 {
-    for (int i = 0; i < VFS_MAX_PIPES; i++)
-        if (!g_pipes[i].used) {
-            pipe_t *p = &g_pipes[i];
-            p->used = 1;
-            p->readers = 1;
-            p->writers = 1;
+    for (int i = 0; i < VFS_MAX_FIFOS; i++)
+        if (!g_fifos[i].used) {
+            pipe_t *p = &g_fifos[i];
+            p->used    = 1;
+            p->named   = 1;
+            p->fds     = 0;
+            p->zombie  = 0;
+            /* A FIFO just created has nobody on either end: that is what
+             * makes read() see EOF and write() see EPIPE until somebody
+             * opens it.  open() adds the ends, vfs_file_unref() removes
+             * them, and only vfs_fifo_free() ever clears the buffer. */
+            p->readers = 0;
+            p->writers = 0;
             p->head = p->tail = p->count = 0;
             return p;
         }
@@ -471,8 +494,23 @@ void *vfs_fifo_alloc(void)
 
 void vfs_fifo_free(void *pipe)
 {
-    if (pipe)
-        ((pipe_t *)pipe)->used = 0;
+    if (!pipe)
+        return;
+    pipe_t *p = (pipe_t *)pipe;
+    /* unlink() drops the directory entry, not the FIFO itself: a reader that
+     * still holds an fd has to keep reading this buffer (POSIX: an unlinked
+     * FIFO lives until the last descriptor closes).  Defer the recycle and
+     * let the last close do it.  node_free() clears the tmpfs pointer, so
+     * nothing else can reach this slot in the meantime. */
+    if (p->fds > 0) {
+        p->zombie = 1;
+        return;
+    }
+    p->used = 0;
+    p->named = 0;
+    p->fds = p->zombie = 0;
+    p->readers = p->writers = 0;
+    p->head = p->tail = p->count = 0;
 }
 
 const vfs_ops_t *vfs_fifo_ops(void)
@@ -1096,6 +1134,9 @@ int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt)
             return 0;
         }
     }
+
+    if (dev_symlink_readdir(dir, want, &idx, name, dt))
+        return 0;
 
     /* Mount-point directories exist even when nothing is mounted on them. */
     if (!dir[0]) {
@@ -1798,12 +1839,20 @@ static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)
 {
-    if (path && strcmp(path, "/proc") == 0)
-        return kernfs_unmount("/proc");
-    if (path && strcmp(path, "/sys") == 0)
-        return kernfs_unmount("/sys");
-    if (path && strcmp(path, "/debug") == 0)
-        return kernfs_unmount("/debug");
+    /* Kernel-pre-mounted pseudo filesystems (/proc, /sys, /debug, /dev,
+     * /sys/fs/cgroup) are singletons switched on by mount(2), not stackable
+     * mounts: Linux hides an older mount under a newer one but keeps it alive,
+     * and systemd's mount_setup_early mounts /proc and then umounts it as part
+     * of its normal bring-up.  Answering that umount by switching the tree off
+     * makes every /proc/<file> open afterwards fall through to the empty ext2
+     * directory and return ENOENT -- which is exactly how systemd's
+     * "Failed to fix up PID 1 environment" halt began.  These roots stay on:
+     * report success (the caller asked for an unmount and the pseudo tree is
+     * still serving its path) but keep them mounted. */
+    if (path && (strcmp(path, "/proc") == 0 || strcmp(path, "/sys") == 0 ||
+                 strcmp(path, "/debug") == 0 || strcmp(path, "/dev") == 0 ||
+                 strcmp(path, "/sys/fs/cgroup") == 0))
+        return kernfs_mounted(path) ? 0 : -E_NOENT;
     if (iso9660_umount(path) == 0) {
         for (int i = 0; i < g_mount_count; i++)
             if (g_mounts[i].type == MT_ISO && strcmp(g_mounts[i].mnt, path) == 0) {
@@ -1863,42 +1912,139 @@ static int umount_rest(const char *path)
  * but systemd creates /dev/log -> /run/systemd/journal/dev-log and
  * /dev/initctl -> /run/initctl.  Keep those in a small table and follow them
  * during path resolution; everything else under /dev stays a device node. */
-#define MAX_DEV_SYMLINKS 32
+/* 32 entries of two 4 KiB path buffers was 256 KiB of .bss held resident for a
+ * table that normally carries two links, and strncpy() silently truncated any
+ * longer target -- a wrong redirect with no error, which is the worst kind.
+ * 256 bytes covers /dev/disk/by-uuid/<uuid> (57 bytes) with room to spare;
+ * anything longer is now refused instead of mangled. */
+#define MAX_DEV_SYMLINKS     32
+#define DEV_SYMLINK_MAX_PATH 256
 static struct {
-    char path[GNUOS_PATH_MAX];
-    char target[GNUOS_PATH_MAX];
+    char path[DEV_SYMLINK_MAX_PATH];
+    char target[DEV_SYMLINK_MAX_PATH];
 } g_dev_symlinks[MAX_DEV_SYMLINKS];
 static int g_dev_symlink_count;
+
+static void dev_symlink_copy(char *dst, const char *src)
+{
+    size_t n = strlen(src);
+    memcpy(dst, src, n + 1);
+}
 
 int vfs_dev_symlink(const char *path, const char *target)
 {
     if (strncmp(path, "/dev/", 5) != 0 || !target || !target[0])
         return -E_INVAL;
+    if (strlen(path) >= DEV_SYMLINK_MAX_PATH ||
+        strlen(target) >= DEV_SYMLINK_MAX_PATH)
+        return -E_NAMETOOLONG;
     for (int i = 0; i < g_dev_symlink_count; i++)
         if (strcmp(g_dev_symlinks[i].path, path) == 0) {
-            strncpy(g_dev_symlinks[i].target, target, GNUOS_PATH_MAX - 1);
-            g_dev_symlinks[i].target[GNUOS_PATH_MAX - 1] = 0;
+            if (strcmp(g_dev_symlinks[i].target, target) == 0)
+                return 0;
+            dev_symlink_copy(g_dev_symlinks[i].target, target);
+            /* Retarget: any cached answer for this path is now wrong. */
+            dcache_flush();
             return 0;
         }
     if (g_dev_symlink_count >= MAX_DEV_SYMLINKS)
         return -E_NOSPC;
-    strncpy(g_dev_symlinks[g_dev_symlink_count].path, path, GNUOS_PATH_MAX - 1);
-    g_dev_symlinks[g_dev_symlink_count].path[GNUOS_PATH_MAX - 1] = 0;
-    strncpy(g_dev_symlinks[g_dev_symlink_count].target, target, GNUOS_PATH_MAX - 1);
-    g_dev_symlinks[g_dev_symlink_count].target[GNUOS_PATH_MAX - 1] = 0;
+    dev_symlink_copy(g_dev_symlinks[g_dev_symlink_count].path, path);
+    dev_symlink_copy(g_dev_symlinks[g_dev_symlink_count].target, target);
     g_dev_symlink_count++;
     dcache_flush();
     return 0;
+}
+
+/* Remove a table-only link.  The count is a live count, not a watermark: the
+ * last entry is moved into the hole, so a systemd unit that creates and
+ * destroys /dev/log on every daemon-reload cannot exhaust the table over a
+ * long uptime.  Returns -E_NOENT when the path is not in the table, which is
+ * how vfs_unlink() tells a link from a synthetic device node. */
+int vfs_dev_symlink_remove(const char *path)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++) {
+        if (strcmp(g_dev_symlinks[i].path, path) != 0)
+            continue;
+        if (i != g_dev_symlink_count - 1)
+            g_dev_symlinks[i] = g_dev_symlinks[g_dev_symlink_count - 1];
+        g_dev_symlink_count--;
+        dcache_flush();
+        return 0;
+    }
+    return -E_NOENT;
 }
 
 static int dev_symlink_redirect(const char *abs, char *out)
 {
     for (int i = 0; i < g_dev_symlink_count; i++)
         if (strcmp(g_dev_symlinks[i].path, abs) == 0) {
-            strncpy(out, g_dev_symlinks[i].target, GNUOS_PATH_MAX - 1);
-            out[GNUOS_PATH_MAX - 1] = 0;
+            dev_symlink_copy(out, g_dev_symlinks[i].target);
             return 1;
         }
+    return 0;
+}
+
+/* The link itself, for lookups that must not follow it (lstat, fstatat with
+ * AT_SYMLINK_NOFOLLOW, open with O_NOFOLLOW|O_PATH).  devtmpfs has no node for
+ * these entries -- they live in the table above -- so the node is synthesised
+ * on the spot.  size is the target length and kind is VFS_SYMLINK, which is
+ * what stat() needs to report S_ISLNK. */
+static int dev_symlink_node(const char *abs, vfs_node_t *out)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++) {
+        if (strcmp(g_dev_symlinks[i].path, abs) != 0)
+            continue;
+        const char *base = abs;
+        const char *q    = abs;
+        while (*q) {
+            if (*q == '/')
+                base = q + 1;
+            q++;
+        }
+        memset(out, 0, sizeof(*out));
+        out->kind = VFS_SYMLINK;
+        out->size = strlen(g_dev_symlinks[i].target);
+        out->mode = 0777;
+        strncpy(out->name, base, VFS_NAME_MAX - 1);
+        out->name[VFS_NAME_MAX - 1] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* Table-only links are directory entries too.  Without this /dev/log resolves,
+ * lstat()s and readlink()s while never appearing in readdir(), so `ls /dev`
+ * and stat("/dev/log") disagree about whether the file exists.  `dir` is the
+ * path relative to /dev ("" for /dev itself). */
+static int dev_symlink_readdir(const char *dir, uint32_t want, uint32_t *idx,
+                               char *name, uint8_t *dt)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++) {
+        const char *p    = g_dev_symlinks[i].path;
+        const char *base = p + 5; /* past "/dev/" */
+        const char *last = NULL;
+        const char *q    = base;
+        while (*q) {
+            if (*q == '/')
+                last = q;
+            q++;
+        }
+        if (last) {
+            size_t plen = (size_t)(last - base);
+            if (strlen(dir) != plen || strncmp(base, dir, plen) != 0)
+                continue;
+            base = last + 1;
+        } else if (dir[0]) {
+            continue; /* a direct child of /dev, but we are in a subdirectory */
+        }
+        if ((*idx)++ == want) {
+            strncpy(name, base, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            *dt                    = 10; /* DT_LNK */
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -1951,11 +2097,16 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     if (bind_redirect(path, redirect, bscratch))
         path = redirect;
 
-    /* A /dev symlink (systemd's /dev/log, /dev/initctl) redirects the
-     * lookup to its target before any cache/route lookup. */
+    /* A /dev symlink (systemd's /dev/log, /dev/initctl) redirects the lookup
+     * to its target before any cache/route lookup -- but only when the caller
+     * asked to follow it.  lstat()/fstatat(AT_SYMLINK_NOFOLLOW) must see the
+     * link, and this has to run before dcache_lookup(): otherwise one cached
+     * follow=1 answer would also answer the follow=0 question. */
     static char devsym_a[MAX_CPUS][GNUOS_PATH_MAX];
     char       *devredirect = devsym_a[cpu_self()->id];
-    if (dev_symlink_redirect(path, devredirect))
+    if (!follow && dev_symlink_node(path, out))
+        return 0;
+    if (follow && dev_symlink_redirect(path, devredirect))
         path = devredirect;
 
     /* The dentry cache serves static-tree lookups without re-walking the
@@ -2514,8 +2665,13 @@ int vfs_unlink(const char *path)
     dcache_flush(); /* namespace or metadata is about to change */
     /* /dev/shm holds real tmpfs files; shm_unlink() must be able to remove
      * them even though other /dev paths are synthetic device nodes. */
-    if (strncmp(path, "/dev/", 5) == 0 && strncmp(path, "/dev/shm/", 9) != 0)
-        return -E_PERM;
+    if (strncmp(path, "/dev/", 5) == 0 && strncmp(path, "/dev/shm/", 9) != 0) {
+        /* A link that exists only in the symlink table is removable; leaving
+         * the entry behind would keep readlink() answering for a name that
+         * no longer exists.  Everything else under /dev is a device node. */
+        int dr = vfs_dev_symlink_remove(path);
+        return dr == -E_NOENT ? -E_PERM : dr;
+    }
     int g = may_mutate_dir(path, path);
     if (g < 0)
         return g;
@@ -3139,6 +3295,21 @@ int vfs_file_open(const char *path, int flags)
     strncpy(g_files[h].path, path, VFS_PATH_MAX - 1);
     g_files[h].path[VFS_PATH_MAX - 1] = 0;
 
+    /* A FIFO's ends are counted by descriptors, not by its creator: mkfifo()
+     * leaves both at zero, exactly like a FIFO nobody has opened yet, so a
+     * read end with no writer sees EOF instead of blocking forever and a
+     * write end with no reader gets SIGPIPE.  This is the only place that
+     * can add an end; vfs_file_unref() takes it off again. */
+    if (g_files[h].node.kind == VFS_PIPE && g_files[h].node.priv) {
+        pipe_t *pp = (pipe_t *)g_files[h].node.priv;
+        if (pp->named)
+            pp->fds++;
+        if (pipe_holds_wr(flags))
+            pp->writers++;
+        if (pipe_holds_rd(flags))
+            pp->readers++;
+    }
+
     /* Per-open-file state (DRM's struct drm_file): created against the
      * file table's own node copy so two opens of /dev/dri/card0 never share
      * a handle table or event queue.  A failure releases the slot. */
@@ -3545,6 +3716,7 @@ int vfs_pipe(int *read_handle, int *write_handle)
     }
 
     p->used    = 1;
+    p->named   = 0;
     p->readers = 1;
     p->writers = 1;
     p->head = p->tail = p->count = 0;
@@ -3594,6 +3766,12 @@ int vfs_file_sock(int h)
     return (int)(uintptr_t)f->node.priv;
 }
 
+/* Which ends of a pipe_t does this descriptor hold?  fcntl(F_SETFL) folds
+ * O_NONBLOCK into f->flags, so only the access-mode bits may be compared.
+ * O_RDWR holds both ends -- that is how systemd opens /run/initctl. */
+static int pipe_holds_rd(int flags) { return (flags & 3) != O_WRONLY; }
+static int pipe_holds_wr(int flags) { return (flags & 3) != O_RDONLY; }
+
 void vfs_file_ref(int h)
 {
     vfs_file_t *f = get(h);
@@ -3603,12 +3781,9 @@ void vfs_file_ref(int h)
     f->refs++;
     if (f->node.kind == VFS_PIPE) {
         pipe_t *p = (pipe_t *)f->node.priv;
-        /* fcntl(F_SETFL, O_NONBLOCK) folds O_NONBLOCK into f->flags, so a
-         * plain "== O_WRONLY" would classify a NONBLOCK writer as a reader.
-         * Compare only the access-mode bits, exactly like vfs_file_read(). */
-        if ((f->flags & 3) == O_WRONLY)
+        if (pipe_holds_wr(f->flags))
             p->writers++;
-        else
+        if (pipe_holds_rd(f->flags))
             p->readers++;
     }
 }
@@ -3639,15 +3814,10 @@ void vfs_file_unref(int h)
     if (f->node.kind == VFS_PIPE) {
         pipe_t *p = (pipe_t *)f->node.priv;
 
-        /* Same access-mode mask as vfs_file_ref(): O_NONBLOCK may be set on
-         * this descriptor, so a strict "== O_WRONLY" would miscount the
-         * writer as a reader and the read end would never see EOF. */
-        if ((f->flags & 3) == O_WRONLY) {
-            if (p->writers > 0)
-                p->writers--;
-        } else if (p->readers > 0) {
+        if (pipe_holds_wr(f->flags) && p->writers > 0)
+            p->writers--;
+        if (pipe_holds_rd(f->flags) && p->readers > 0)
             p->readers--;
-        }
 
         /* Somebody may be asleep waiting for exactly this.  A writer closing
          * is precisely the EOF wakeup that g_spawn()/dbus wait for on their
@@ -3656,15 +3826,34 @@ void vfs_file_unref(int h)
 
         if (--f->refs <= 0) {
             f->refs = 0;
-            /* This open-file description has lost its last descriptor, so
-             * its end of the pipe is definitively gone.  Force the counter
-             * to zero as a backstop against any other miscount. */
-            if ((f->flags & 3) == O_WRONLY)
-                p->writers = 0;
-            else
-                p->readers = 0;
-            if (p->readers == 0 && p->writers == 0)
+            /* An anonymous pipe exists only as long as its descriptors do,
+             * so the last close may force the counter down and hand the
+             * buffer back to the pool.
+             *
+             * A named FIFO must not be treated that way.  Its directory
+             * entry outlives every descriptor, and recycling the buffer here
+             * is not a bookkeeping slip: readers == writers == 0 makes
+             * vfs_fifo_alloc()/vfs_pipe() hand this exact pipe_t to an
+             * unrelated pipe(2), so /run/initctl and a shell pipeline would
+             * then share one head/tail/count.  Only tmpfs node_free() ->
+             * vfs_fifo_free() frees a named FIFO. */
+            if (!p->named) {
+                if (pipe_holds_wr(f->flags))
+                    p->writers = 0;
+                if (pipe_holds_rd(f->flags))
+                    p->readers = 0;
+                if (p->readers == 0 && p->writers == 0)
+                    p->used = 0;
+            } else if (--p->fds <= 0 && p->zombie) {
+                /* Last description on an unlinked FIFO: the buffer can go
+                 * back to the pool now. */
+                p->fds = 0;
+                p->zombie = 0;
                 p->used = 0;
+                p->named = 0;
+                p->readers = p->writers = 0;
+                p->head = p->tail = p->count = 0;
+            }
         }
         return;
     }

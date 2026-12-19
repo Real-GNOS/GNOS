@@ -26,19 +26,23 @@
  *
  * ---- where this code runs -------------------------------------------------
  *
- * net_poll() is this kernel's version of a softirq, except that it is not
- * soft: it is called straight from the e1000 and timer interrupt handlers as
- * well as from socket system calls.  That is safe here for two reasons that
- * will stop being true the moment either changes:
+ * Receive work runs in two places, both of which hold the BKL:
  *
- *   1. Interrupt gates leave IF clear and no handler re-enables it, so an
- *      interrupt cannot nest and cannot pre-empt itself.
- *   2. The kernel is single-CPU and non-preemptible in kernel mode, so the
- *      only way two contexts can touch a socket at once is an interrupt
- *      landing inside a system call.  Syscall-side code that mutates shared
- *      state therefore runs under cli/sti, and net_poll() holds a re-entrancy
- *      flag so an interrupt that arrives mid-poll simply defers its work to
- *      the next tick instead of corrupting the one in progress.
+ *   1. Socket system calls call net_poll() directly.  They already own the
+ *      kernel, and draining there is one wakeup cheaper than handing off.
+ *   2. NIC interrupt handlers call net_schedule() only: set a flag, wake
+ *      [netd], acknowledge the card and return.  [netd] takes the BKL and
+ *      runs net_poll() in ordinary thread context.
+ *
+ * Before [netd] existed the whole stack ran inside the interrupt handler with
+ * IF clear, so one TCP segment's parsing delayed the entire machine.  The
+ * frames are safe to leave in the card's ring for a moment: net_poll() drains
+ * bounded batches and the ring holds far more than one batch.
+ *
+ * net_poll() keeps a re-entrancy flag as a belt-and-braces measure, but the
+ * real mutual exclusion is the BKL, so the two paths above cannot overlap.
+ * net_tick() (retransmit, ARP GC) still runs from the timer interrupt; it
+ * touches no socket queue that net_poll() mutates.
  */
 #ifndef GNOS_NET_H
 #define GNOS_NET_H
@@ -207,6 +211,11 @@ int net_if_ioctl(uint64_t cmd, uint64_t arg);
  * found.  Idempotent, bounded, and re-entrancy safe (see the header comment).
  */
 void net_poll(void);
+/* Queue receive work from interrupt context.  Cheap: one store and a wake. */
+void net_schedule(void);
+/* Start the [netd] receive thread.  Must follow proc_spawn_kthreadd(); a
+ * failure is not fatal -- net_schedule() then falls back to polling inline. */
+int net_spawn_netd(void);
 
 /* 100 Hz: ARP ageing, TCP retransmission, and a poll so that an otherwise
  * idle machine still empties the receive ring. */

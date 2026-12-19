@@ -776,6 +776,12 @@ void kernel_main(void)
     if (printk_spawn_klogd() < 0)
         panic("cannot start klogd");
 
+    /* [netd]: receive parsing out of the NIC interrupt.  Follows kthreadd for
+     * the same reason [klogd] does; failure only costs the inline fallback in
+     * net_schedule(), so it is not worth a panic on a machine with no NIC. */
+    if (net_spawn_netd() < 0)
+        dbg_puts("NET: no [netd], receive stays in interrupt context\r\n");
+
     /* TEMPORARY heartbeat to debugcon: lets the boot harness tell a live
      * kernel from a frozen one during the Xfce window-mapping investigation.
      * It runs independently of user space, so it keeps ticking unless the

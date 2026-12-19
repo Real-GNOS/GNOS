@@ -51,6 +51,17 @@ typedef struct {
 #define ELF_PT_INTERP  3
 #define ELF_EM_X86_64  62
 
+/* e_ident[] indexes and the values we can actually execute.  Linux validates
+ * these before anything else; a 32-bit or big-endian image reaching the
+ * PT_LOAD loop would be interpreted with 64-bit little-endian fields and
+ * either map nonsense or take a page fault deep inside the loader. */
+#define ELF_EI_CLASS   4
+#define ELF_EI_DATA    5
+#define ELF_EI_VERSION 6
+#define ELFCLASS64     2
+#define ELFDATA2LSB    1
+#define EV_CURRENT     1
+
 #define ELF_PF_X 1
 #define ELF_PF_W 2
 
@@ -131,9 +142,18 @@ static int is_elf(const uint8_t *img)
  * Symbol-based types (GLOB_DAT/JUMP_SLOT/COPY) belong to the user-space
  * dynamic linker, which runs afterwards for images with PT_INTERP.  For a
  * static PIE there is none, and only RELATIVE-class relocations are emitted.
+ *
+ * R_X86_64_IRELATIVE is the one type a kernel must *not* silently skip: it
+ * means "call this function, store what it returns".  Resolving it means
+ * executing image code with ring-0 privilege, which is not something an
+ * in-kernel loader can do safely.  A dynamically linked image is fine -- its
+ * ld-musl runs the resolver -- so the type is ignored when an interpreter is
+ * present, and an image that needs it with no interpreter is rejected below
+ * instead of being loaded with an ifunc slot still holding its link-time
+ * value (which faults on first use, far from the loader).
  */
 static int apply_relocations(addrspace_t *as, const uint8_t *img, const elf64_ehdr_t *eh,
-                             uint64_t base)
+                             uint64_t base, int has_interp)
 {
     const elf64_dyn_t *dyn  = NULL;
     uint64_t           rela = 0, relasz = 0, relaent = sizeof(elf64_rela_t);
@@ -198,6 +218,8 @@ static int apply_relocations(addrspace_t *as, const uint8_t *img, const elf64_eh
                 *dst = base + (uint64_t)r.r_addend;
             else if (type == R_X86_64_64 && sym == 0)
                 *dst = base + (uint64_t)r.r_addend;
+            else if (type == R_X86_64_IRELATIVE && !has_interp)
+                return -1; /* needs a resolver we may not call from ring 0 */
         }
     }
     if (relsz && relent == sizeof(elf64_rel_t)) {
@@ -216,6 +238,8 @@ static int apply_relocations(addrspace_t *as, const uint8_t *img, const elf64_eh
                 *dst += base;
             else if (type == R_X86_64_64 && sym == 0)
                 *dst += base;
+            else if (type == R_X86_64_IRELATIVE && !has_interp)
+                return -1; /* same policy as the RELA path above */
         }
     }
     return 0;
@@ -223,11 +247,15 @@ static int apply_relocations(addrspace_t *as, const uint8_t *img, const elf64_eh
 
 static int load_elf(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t dyn_base,
                     uint64_t *entry, uint64_t *phdr, uint16_t *phnum, char *interp,
-                    uint32_t interp_cap)
+                    uint32_t interp_cap, int is_ldso)
 {
     const elf64_ehdr_t *eh = (const elf64_ehdr_t *)img;
 
     if (size < sizeof(*eh))
+        return -1;
+    if (eh->e_ident[ELF_EI_CLASS] != ELFCLASS64 ||
+        eh->e_ident[ELF_EI_DATA] != ELFDATA2LSB ||
+        eh->e_ident[ELF_EI_VERSION] != EV_CURRENT)
         return -1;
     if (eh->e_type != ELF_ET_EXEC && eh->e_type != ELF_ET_DYN)
         return -1;
@@ -245,6 +273,28 @@ static int load_elf(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t
      * location) is relative and gets shifted by dyn_base.  ET_EXEC images
      * carry absolute addresses, so the shift is zero. */
     uint64_t base = (eh->e_type == ELF_ET_DYN) ? dyn_base : 0;
+
+    /* Whether a user-space dynamic linker will be started for this image.
+     * Needed before the relocation pass: with one, ld-musl resolves anything
+     * we decline to; without one, an unresolvable relocation is fatal.
+     *
+     * The interpreter image itself (is_ldso) is exempt: it never carries a
+     * PT_INTERP -- it IS the linker -- yet legitimately holds IRELATIVE slots
+     * of its own that it resolves in ring 3 once started.  Rejecting those
+     * here would make every dynamically linked program unexecutable (the
+     * ENOEXEC-on-/sbin/init regression).  Only a main program with no
+     * interpreter and an unresolvable IRELATIVE is refused. */
+    int has_interp = is_ldso;
+    if (!is_ldso) {
+        for (uint16_t i = 0; i < eh->e_phnum; i++) {
+            const elf64_phdr_t *ph =
+                (const elf64_phdr_t *)(img + eh->e_phoff + (uint64_t)i * eh->e_phentsize);
+            if (ph->p_type == ELF_PT_INTERP) {
+                has_interp = 1;
+                break;
+            }
+        }
+    }
 
     /* The program header table normally lives inside the first loadable
      * segment, so its virtual address is that segment's vaddr plus the
@@ -290,7 +340,7 @@ static int load_elf(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t
      * static PIE has no PT_INTERP, so this is the only relocation pass it
      * gets; for a dynamic binary ld-musl repeats the same base + addend
      * writes, which is harmless. */
-    if (base && apply_relocations(as, img, eh, base) < 0)
+    if (base && apply_relocations(as, img, eh, base, has_interp) < 0)
         return -1;
 
     /* Take back write on segments the ELF marks read-only.  PROT_READ=1,
@@ -406,7 +456,7 @@ static int load_aout(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_
 /* --------------------------- dispatch --------------------------- */
 int load_executable(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t dyn_base,
                     uint64_t *entry, uint64_t *phdr, uint16_t *phnum, char *interp,
-                    uint32_t interp_cap)
+                    uint32_t interp_cap, int is_ldso)
 {
     if (phdr)
         *phdr = 0;
@@ -417,7 +467,7 @@ int load_executable(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t
     if (size < 4)
         return 0;
     if (is_elf(img))
-        return load_elf(as, img, size, dyn_base, entry, phdr, phnum, interp, interp_cap);
+        return load_elf(as, img, size, dyn_base, entry, phdr, phnum, interp, interp_cap, is_ldso);
     if (is_aout(img, size))
         return load_aout(as, img, size, entry);
     return 0;

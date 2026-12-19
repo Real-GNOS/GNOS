@@ -39,10 +39,16 @@
  * If `interp`/`interp_cap` are non-NULL/non-zero, a PT_INTERP segment's path
  * (the dynamic linker to hand the entry point to) is copied there, NUL
  * terminated; an image with no PT_INTERP leaves it empty.
+ *
+ * `is_ldso` marks the image as the dynamic linker itself (the PT_INTERP
+ * target).  The linker never carries a PT_INTERP -- it IS the linker -- yet
+ * legitimately holds IRELATIVE slots of its own that it resolves in ring 3
+ * once started, so the kernel's IRELATIVE refusal (sound for a main program
+ * with no resolver) must not apply to it.  Pass 0 for every other image.
  */
 int load_executable(addrspace_t *as, const uint8_t *img, uint32_t size, uint64_t dyn_base,
                     uint64_t *entry, uint64_t *phdr, uint16_t *phnum, char *interp,
-                    uint32_t interp_cap);
+                    uint32_t interp_cap, int is_ldso);
 
 /* Load bases for dynamically linked processes: the PIE main program lands at
  * DYN_PROG_BASE (the same slot a static ET_EXEC occupies) and the dynamic
