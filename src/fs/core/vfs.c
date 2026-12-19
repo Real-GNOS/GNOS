@@ -76,6 +76,10 @@ typedef struct {
     uint64_t   pos;
     int        flags;
     char       path[VFS_PATH_MAX]; /* absolute path this descriptor names */
+    uint64_t   mnt_id; /* mount id resolved at open; statx(STATX_MNT_ID) and
+                        * /proc/<pid>/fdinfo's "mnt_id:" report this, which is
+                        * how systemd's path_is_mount_point() tells a mount
+                        * point from a plain directory under it. */
 } vfs_file_t;
 
 /* Storage for the boot volume, plus "which volume sits at / right now": the
@@ -1029,6 +1033,19 @@ static void mount_init_meta(int idx, uint64_t parent_id)
     g_mounts[idx].flags     = 0;
     g_mounts[idx].data[0]   = 0;
     g_mounts[idx].refs      = 0;
+}
+
+static vfs_file_t *get(int h); /* defined further down; needed by vfs_file_mnt_id */
+
+/* The mount id an open descriptor belongs to.  Resolved once at open (via
+ * mount_id_for_path) and cached in the file slot, so a statx read never
+ * re-walks the table and a descriptor's id stays stable across later mounts.
+ * This is the same number statx(STATX_MNT_ID) reports and the one systemd's
+ * path_is_mount_point() compares between a path and its parent. */
+uint64_t vfs_file_mnt_id(int h)
+{
+    vfs_file_t *f = get(h);
+    return f ? f->mnt_id : GNOS_ROOT_MOUNT_ID;
 }
 
 /*
@@ -3294,6 +3311,10 @@ int vfs_file_open(const char *path, int flags)
     g_files[h].flags = flags;
     strncpy(g_files[h].path, path, VFS_PATH_MAX - 1);
     g_files[h].path[VFS_PATH_MAX - 1] = 0;
+    /* Resolve the mount id once, while the path is still in hand, so a later
+     * statx(STATX_MNT_ID) / fdinfo read reports the mount this descriptor was
+     * opened under -- not whatever mount happens to cover the path now. */
+    g_files[h].mnt_id = vfs_mount_id_for_path(path);
 
     /* A FIFO's ends are counted by descriptors, not by its creator: mkfifo()
      * leaves both at zero, exactly like a FIFO nobody has opened yet, so a

@@ -201,30 +201,32 @@ static void gen_uptime(sbuf_t *s)
  * Linux's exact column layout: user nice system idle iowait irq softirq
  * steal guest guest_nice, all in USER_HZ ticks.  systemd's procfs_cpu_get_usage
  * parses the first line with sscanf("%lu %lu %lu %*u %*u %lu %lu %*u %lu %lu")
- * and only insists on the first five fields, so the iowait/irq/softirq/steal
- * columns may read zero; GNOS charges the timer tick into user/system/idle
- * per core (see timer.c) and has no IRQ/softirq/steal split, so those read
- * zero honestly rather than being omitted -- a missing column would shift
- * every field after it and parse as garbage. */
+ * and only insists on the first five fields.  GNOS charges the timer tick into
+ * user/system per core by the ring it landed in (see timer.c) and tracks no
+ * idle split -- the idle loop's ticks land in ring 0 and so count as system
+ * time, which over-states "busy" by the idle share.  That is the honest cost
+ * of not tracking idle; the alternative (reading scheduler state from the tick
+ * path) wedged the boot.  iowait/irq/softirq/steal/guest/guest_nice read zero
+ * rather than being omitted -- a missing column would shift every field after
+ * it and parse as garbage. */
 static void gen_stat(sbuf_t *s)
 {
     extern int g_ncpus;
     int n = (g_ncpus > 0) ? g_ncpus : 1;
 
-    /* Aggregate line: sum of every core's three buckets. */
-    uint64_t user = 0, nice = 0, system = 0, idle = 0;
+    /* Aggregate line: sum of every core's two buckets. */
+    uint64_t user = 0, system = 0;
     for (int i = 0; i < n; i++) {
-        uint64_t u, sy, id;
-        cpu_tick_buckets(i, &u, &sy, &id);
+        uint64_t u, sy;
+        cpu_tick_buckets(i, &u, &sy);
         user   += u;
         system += sy;
-        idle   += id;
     }
     sb_str(s, "cpu ");
     sb_dec(s, user, 0);   sb_char(s, ' ');
-    sb_dec(s, nice, 0);   sb_char(s, ' ');
+    sb_dec(s, 0, 0);     sb_char(s, ' ');   /* nice: never tracked */
     sb_dec(s, system, 0); sb_char(s, ' ');
-    sb_dec(s, idle, 0);   sb_char(s, ' ');
+    sb_dec(s, 0, 0);     sb_char(s, ' ');   /* idle: folded into system */
     /* iowait irq softirq: GNOS has no split for these; zero is honest. */
     sb_str(s, "0 0 0 ");
     /* steal guest guest_nice: zero. */
@@ -232,15 +234,15 @@ static void gen_stat(sbuf_t *s)
 
     /* Per-CPU lines. */
     for (int i = 0; i < n; i++) {
-        uint64_t u, sy, id;
-        cpu_tick_buckets(i, &u, &sy, &id);
+        uint64_t u, sy;
+        cpu_tick_buckets(i, &u, &sy);
         sb_str(s, "cpu");
         sb_dec(s, (uint64_t)i, 0);
         sb_char(s, ' ');
         sb_dec(s, u, 0);   sb_char(s, ' ');
-        sb_dec(s, nice, 0); sb_char(s, ' ');
+        sb_dec(s, 0, 0);   sb_char(s, ' ');   /* nice */
         sb_dec(s, sy, 0);  sb_char(s, ' ');
-        sb_dec(s, id, 0);  sb_char(s, ' ');
+        sb_dec(s, 0, 0);   sb_char(s, ' ');   /* idle: folded into system */
         sb_str(s, "0 0 0 0 0 0\n");
     }
 
@@ -1305,14 +1307,21 @@ static int32_t sysctl_write(vfs_node_t *n, uint64_t off, const void *buf, uint32
     sysctl_t *k = (sysctl_t *)n->priv;
     if (!k)
         return -E_INVAL;
-    /* sysctl(8) writes the value followed by a newline; keep the bytes as
-     * given but drop a trailing newline so the stored value stays clean. */
+    /* sysctl(8) writes the value followed by a newline; the stored value is
+     * trimmed of trailing \n/\r so reads stay clean, but the *return* must be
+     * the original len -- the bytes the caller submitted and this handler
+     * accepted.  Returning the post-trim length made a 1-byte "\n" write look
+     * like a zero-progress write, and glibc's unbuffered stdio (systemd's
+     * WRITE_STRING_FILE_DISABLE_BUFFER path) retries a zero-progress write
+     * forever: that is the "Failed to fix up PID 1 environment" byte loop.
+     * Linux's proc sysctl handlers report bytes accepted, not bytes stored. */
     if (len >= sizeof(k->val))
         return -E_INVAL;
     memcpy(k->val, buf, len);
     k->val[len] = '\0';
-    while (len > 0 && (k->val[len - 1] == '\n' || k->val[len - 1] == '\r'))
-        k->val[--len] = '\0';
+    uint32_t slen = len; /* stored length, trimmed of trailing newline */
+    while (slen > 0 && (k->val[slen - 1] == '\n' || k->val[slen - 1] == '\r'))
+        k->val[--slen] = '\0';
     return (int32_t)len;
 }
 
@@ -1620,28 +1629,6 @@ static int32_t procfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 {
     static char scratch[PROC_BUF];
     sbuf_t      s = {scratch, PROC_BUF, 0};
-
-    /* TEMPORARY probe: what does /proc/cmdline actually serve, and what does
-     * the reader get back? */
-    if (!((uintptr_t)n->priv & 1)) {
-        const procfile_t *f = (const procfile_t *)n->priv;
-        if (f && f->gen == gen_cmdline) {
-            extern void dbg_puts(const char *);
-            extern void dbg_puts_dec(uint32_t);
-            dbg_puts("RPROBE cmdline off=");
-            dbg_puts_dec((uint32_t)off);
-            dbg_puts(" len=");
-            dbg_puts_dec((uint32_t)len);
-            dbg_puts(" gclen=");
-            {
-                uint32_t gl = 0;
-                while (gl < 256 && g_boot_cmdline[gl])
-                    gl++;
-                dbg_puts_dec(gl);
-            }
-            dbg_puts("\n");
-        }
-    }
 
     if ((uintptr_t)n->priv & 1) {
         proc_t *p = proc_by_pid(priv_pid(n->priv));

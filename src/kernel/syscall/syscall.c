@@ -1018,19 +1018,27 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
     int         r;
     char        abs[GNUOS_PATH_MAX];
     const char *mntpath = NULL;
+    uint64_t   mntid     = 1; /* root mount id; resolved per-mount below */
 
     if (flags & AT_EMPTY_PATH) {
         int h = fd_handle(dirfd);
         r = vfs_fstat(h, &tmp);
-        if (r == 0)
+        if (r == 0) {
             mntpath = vfs_file_path(h);
+            mntid   = vfs_file_mnt_id(h);
+        }
     } else {
         r = path_at(dirfd, upath, abs);
         if (r < 0)
             return r;
         r = vfs_stat_linux(abs, &tmp, (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1);
-        if (r == 0)
+        if (r == 0) {
             mntpath = abs;
+            /* Pure path lookup -- no open, no side effects.  systemd's
+             * path_is_mount_point() compares this between a path and its
+             * parent to decide whether the path is a mount point. */
+            mntid = vfs_mount_id_for_path(abs);
+        }
     }
     if (r < 0)
         return r;
@@ -1063,9 +1071,14 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
     sx->stx_mtime_nsec = tmp.st_mtim_nsec;
     sx->stx_ctime_sec  = (int64_t)tmp.st_ctim_sec;
     sx->stx_ctime_nsec = tmp.st_ctim_nsec;
-    /* There is exactly one mount -- the built-in filesystem -- so the id
-     * is 1 and DIO has no alignment to report. */
-    sx->stx_mnt_id           = 1;
+    /* The mount id is per-mount, resolved at open: statx(STATX_MNT_ID) and
+     * /proc/<pid>/fdinfo's "mnt_id:" must agree, because systemd's
+     * path_is_mount_point() compares the id of a path against its parent to
+     * decide whether the path is a mount point.  A single constant for every
+     * path made every directory look like it shared the root's mount, so
+     * /sys/fs/cgroup never registered as a mount point and systemd's cgroup2
+     * setup fell over. */
+    sx->stx_mnt_id           = mntid;
     sx->stx_dio_mem_align    = 0;
     sx->stx_dio_offset_align = 0;
     sx->stx_mask |= STATX_MNT_ID | STATX_DIOALIGN;
@@ -1591,21 +1604,6 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
     if (r < 0)
         return r;
 
-    /* TEMPORARY probe: what does systemd mount, and where? */
-    {
-        char fstp[32];
-        fstp[0] = 0;
-        if (ufs && user_ptr_ok(ufs, 1))
-            strncpy(fstp, (const char *)(uintptr_t)ufs, sizeof(fstp) - 1);
-        dbg_puts("MPROBE tgt=");
-        dbg_puts(abs);
-        dbg_puts(" fst=");
-        dbg_puts(fstp);
-        dbg_puts(" flags=");
-        dbg_puts_hex((uint64_t)uflags);
-        dbg_puts("\n");
-    }
-
     char fst[32];
     if (ufs) {
         if (!user_ptr_ok(ufs, 1))
@@ -1670,16 +1668,7 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             return -E_FAULT;
         mdata = (const char *)(uintptr_t)udata;
     }
-    /* TEMPORARY probe: mount result code. */
-    {
-        int64_t mr = vfs_mount_fs(abs, fst, dev, mdata);
-        dbg_puts("MPRES tgt=");
-        dbg_puts(abs);
-        dbg_puts(" ret=");
-        dbg_puts_hex((uint64_t)(int64_t)mr);
-        dbg_puts("\n");
-        return mr;
-    }
+    return vfs_mount_fs(abs, fst, dev, mdata);
 }
 
 static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
@@ -1694,20 +1683,7 @@ static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
     int  r = path_norm("/", tgt, abs);
     if (r < 0)
         return r;
-    /* TEMPORARY probe: what does systemd umount? */
-    dbg_puts("UMPROBE tgt=");
-    dbg_puts(abs);
-    dbg_puts("\n");
-    /* TEMPORARY probe: umount result code. */
-    {
-        int64_t ur = vfs_umount(abs);
-        dbg_puts("UMRES tgt=");
-        dbg_puts(abs);
-        dbg_puts(" ret=");
-        dbg_puts_hex((uint64_t)(int64_t)ur);
-        dbg_puts("\n");
-        return ur;
-    }
+    return vfs_umount(abs);
 }
 
 /* ---- interval timers --------------------------------------------------

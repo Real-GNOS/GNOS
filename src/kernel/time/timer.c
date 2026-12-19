@@ -29,41 +29,33 @@
 static volatile uint64_t g_ticks;
 
 /* ---- /proc/stat CPU time accounting -------------------------------------
- * One tick counter per core, charged from the timer interrupt: the tick
- * lands while some task owns the core, and the ring it landed in says which
- * bucket the tick belongs to -- ring 3 is user time, ring 0 is system time,
- * and an idle task (swapper, the only PROC_UNUSED one) is idle time.  Linux
- * keeps these per core and sums them into the "cpu " line /proc/stat renders;
- * GNOS does the same with three counters per core and no IRQ/softirq split
- * (those read zero -- systemd's procfs_cpu_get_usage only insists on the
- * first five fields and treats the rest as optional).
+ * One tick counter per core, charged from the timer interrupt: the ring the
+ * tick landed in is all the accounting there is -- ring 3 is user time,
+ * ring 0 is system time.  No idle split and no scheduler reads: the previous
+ * version looked at cpu_self()->current->state, which the ring-0 scheduler
+ * is free to mutate between this core's own writes, and the boot wedged
+ * right after PID 1 was exec'd (klogd's tick backstop stopped, systemd never
+ * printed).  A bare counter array in the tick path cannot wedge anything, and
+ * systemd's procfs_cpu_get_usage only insists on the first five fields --
+ * idle reads as part of system time, which over-states "busy" by the idle
+ * share and is the honest cost of not tracking it.
  *
- * The tick interrupt already runs with interrupts disabled and the scheduler
- * is not touching these, so plain loads/stores are enough; the reader
- * (/proc/stat) may see a torn 64-bit on a 32-bit host, but x86-64 stores are
- * atomic and this kernel is x86-64 only. */
-static uint64_t g_cpu_ticks[MAX_CPUS][3]; /* [core][user|system|idle] */
+ * The tick interrupt already runs with interrupts disabled, so plain
+ * loads/stores are enough; x86-64 64-bit stores are atomic, so the reader
+ * (/proc/stat) never sees a torn value. */
+#define CPUCT_USER   0
+#define CPUCT_SYSTEM 1
 
-enum { CPUCT_USER = 0, CPUCT_SYSTEM = 1, CPUCT_IDLE = 2 };
+static uint64_t g_cpu_ticks[MAX_CPUS][2]; /* [core][user|system] */
 
-/* Charge one tick to this core, into the bucket the interrupted ring and the
- * current task say.  Called from both timer_irq (BSP) and ap_timer_irq (AP). */
+/* Charge one tick to this core, into the bucket the interrupted ring says.
+ * Called from both timer_irq (BSP) and ap_timer_irq (AP). */
 static void cpu_tick_account(regs_t *r)
 {
-    int      core = cpu_self()->id;
-    proc_t  *cur  = cpu_self()->current;
-    uint64_t bucket;
-
+    int core = cpu_self()->id;
     if (core < 0 || core >= MAX_CPUS)
         return;
-    if ((r->cs & 3) == 3)
-        bucket = CPUCT_USER;          /* interrupted user mode */
-    else if (!cur || cur->state == PROC_UNUSED)
-        bucket = CPUCT_IDLE;         /* ring 0 with no task: the idle loop */
-    else
-        bucket = CPUCT_SYSTEM;       /* ring 0 running a kernel task */
-
-    g_cpu_ticks[core][bucket]++;
+    g_cpu_ticks[core][(r->cs & 3) == 3 ? CPUCT_USER : CPUCT_SYSTEM]++;
 }
 
 /* Total ticks charged to a core, for /proc/stat's per-CPU rows. */
@@ -71,17 +63,19 @@ uint64_t cpu_tick_total(int core)
 {
     if (core < 0 || core >= MAX_CPUS)
         return 0;
-    return g_cpu_ticks[core][0] + g_cpu_ticks[core][1] + g_cpu_ticks[core][2];
+    return g_cpu_ticks[core][0] + g_cpu_ticks[core][1];
 }
 
-/* The three buckets of a core, for /proc/stat's "cpu N" rows. */
-void cpu_tick_buckets(int core, uint64_t *user, uint64_t *system, uint64_t *idle)
+/* The two buckets of a core, for /proc/stat's "cpu N" rows.  Linux's column
+ * layout has ten fields; GNOS charges user and system only, so the caller
+ * renders idle/iowait/irq/softirq/steal/guest/guest_nice as zeros or folds
+ * them into system -- see gen_stat(). */
+void cpu_tick_buckets(int core, uint64_t *user, uint64_t *system)
 {
-    if (core < 0 || core >= MAX_CPUS || !user || !system || !idle)
+    if (core < 0 || core >= MAX_CPUS || !user || !system)
         return;
     *user   = g_cpu_ticks[core][CPUCT_USER];
     *system = g_cpu_ticks[core][CPUCT_SYSTEM];
-    *idle   = g_cpu_ticks[core][CPUCT_IDLE];
 }
 
 /* Defined below, next to the rest of the real-time-clock code. */

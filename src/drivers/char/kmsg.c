@@ -12,18 +12,28 @@
 #include <gnos/kstring.h>
 #include <gnos/vfs.h> /* E_* */
 #include <gnos/sysnum.h> /* POLLIN */
+#include <gnos/syscall_impl.h> /* buf_ok: user-buffer validation before copy */
 #include <gnos/printk.h>
 #include <drm/drm_vsnprintf.h> /* plogk (registration / OOM messages) */
 
 #define KMSG_MAJOR 1
 #define KMSG_MINOR 11
 
-/* One read cursor per open file description, like Linux: journald keeps its
- * own position in the ring and a concurrent `dmesg` must not advance it.
- * The cursor lives in n->priv, allocated in the open hook and dropped in
- * close (the same per-open pattern the DRM node uses). */
+/* One read cursor and one write buffer per open file description, like Linux:
+ * journald keeps its own position in the ring and a concurrent `dmesg` must
+ * not advance it; likewise each writer accumulates its own partial line, so a
+ * byte-at-a-time writer (systemd's console_target kmsg mode) is not turned
+ * into one truncated record per byte.  Both live in n->priv, allocated in the
+ * open hook and dropped in close (the same per-open pattern the DRM node
+ * uses).  The write buffer is Linux's devkmsg_write line buffer: bytes pile up
+ * until a newline, then the whole line becomes one record. */
+#define KMSG_WBUF 1024
+
 typedef struct {
-    uint64_t seq;
+    uint64_t seq;     /* read cursor */
+    char     wbuf[KMSG_WBUF]; /* write line buffer */
+    uint32_t wlen;    /* bytes buffered so far */
+    int      wlevel;  /* parsed <n> priority, -1 = none yet */
 } kmsg_cursor_t;
 
 static int64_t kmsg_read_from(kmsg_cursor_t *c, void *buffer, size_t size)
@@ -77,7 +87,9 @@ static int kmsg_open(vfs_node_t *n)
         return -E_NOMEM;
     /* Start at the oldest live record, not at 0: a fresh reader of a ring
      * that started at sequence 900 should see everything still buffered. */
-    c->seq  = printk_first_seq();
+    c->seq   = printk_first_seq();
+    c->wlen  = 0;
+    c->wlevel = -1;
     n->priv = c;
     return 0;
 }
@@ -90,41 +102,96 @@ static void kmsg_close(vfs_node_t *n)
     }
 }
 
-/* Writes accept an optional leading "<n>" syslog priority. */
-static int64_t kmsg_write(void *ctx, void *private_data, uint64_t flags, const void *buffer,
-                          size_t offset, size_t size)
+/* Writes accumulate per open file description and emit one record per
+ * complete line, exactly Linux's devkmsg_write: bytes pile into the per-open
+ * buffer, a leading "<n>" syslog priority is parsed once at the start of a
+ * line, and a newline flushes the whole line as one record.  This is what
+ * keeps a byte-at-a-time writer (systemd's console_target kmsg mode) from
+ * turning every single byte into a truncated record -- the old code emitted
+ * immediately, so systemd's write(fd, &c, 1) loop "succeeded" 370k times
+ * without ever producing a log line it could move past. */
+static void kmsg_emit_line(kmsg_cursor_t *c)
 {
-    char       *message;
-    const char *text;
-    int         level = LOGLEVEL_INFO;
+    const char *text = c->wbuf;
+    int         level = (c->wlevel >= 0) ? c->wlevel : LOGLEVEL_INFO;
 
-    (void)ctx;
-    (void)private_data;
-    (void)flags;
-    (void)offset;
+    if (c->wlen == 0)
+        return;
+    /* A record with no payload is not a record; drop the bare newline. */
+    if (c->wlen > 0 && c->wbuf[c->wlen - 1] == '\n')
+        c->wlen--;
+    if (c->wlen > 0)
+        printk_emit_user(text, c->wlen, level);
+    c->wlen   = 0;
+    c->wlevel = -1;
+}
+
+static int64_t kmsg_write(kmsg_cursor_t *c, const void *buffer, size_t size)
+{
+    /* The caller's buffer is a *user* pointer: the syscall layer validated it
+     * with buf_ok() before it reached the VFS, but this function still must
+     * not dereference it byte-by-byte in ring 0 -- a buffer whose last page is
+     * not present (systemd's iovec runs to the image end, cr2 lands exactly on
+     * a page boundary) faults the kernel fatall.  Copy the whole range into a
+     * kernel scratch first; the line-buffer logic then runs over kernel
+     * memory, where a short page can not trap.  This is the same shape the old
+     * immediate-emit code had (kmalloc + memcpy), kept because the line buffer
+     * needs the bytes twice: once to scan for '\n', once to hand to
+     * printk_emit_user. */
+    char       *kbuf;
+    const char *p;
+    size_t     left = size;
+    size_t     i;
 
     if (!buffer && size)
         return -E_INVAL;
     if (!size)
         return 0;
+    if (!c)
+        return -E_INVAL;
     if (size > 8192)
         return -E_INVAL;
+    /* belt-and-braces: the syscall layer already ran buf_ok(), but a direct
+     * vfs_file_write() caller (selftest, a future ioctl) would not have. */
+    if (!buf_ok((uint64_t)(uintptr_t)buffer, size, 0))
+        return -E_INVAL;
 
-    message = kmalloc(size + 1);
-    if (!message) {
+    kbuf = kmalloc(size);
+    if (!kbuf) {
         plogk("kmsg: out of memory.\n");
         return -E_NOMEM;
     }
-    memcpy(message, buffer, size);
-    message[size] = '\0';
+    memcpy(kbuf, buffer, size);
+    p = kbuf;
 
-    text = message;
-    if (text[0] == '<' && text[1] >= '0' && text[1] <= '7' && text[2] == '>') {
-        level = text[1] - '0';
-        text += 3;
+    while (left) {
+        /* An over-long partial line is flushed rather than dropped, so a
+         * writer that never terminates still makes progress (Linux does the
+         * same: the buffer is 1024 bytes and a longer line is cut). */
+        if (c->wlen >= KMSG_WBUF - 1)
+            kmsg_emit_line(c);
+
+        for (i = 0; i < left; i++) {
+            char ch = p[i];
+            if (c->wlen == 0) {
+                /* Priority prefix only counts at the very start of a line. */
+                if (ch == '<' && left - i >= 3 && p[i + 1] >= '0' && p[i + 1] <= '7' &&
+                    p[i + 2] == '>') {
+                    c->wlevel = p[i + 1] - '0';
+                    i += 2;
+                    continue;
+                }
+            }
+            c->wbuf[c->wlen++] = ch;
+            if (ch == '\n') {
+                kmsg_emit_line(c);
+                break;
+            }
+        }
+        p   += i + 1;
+        left -= i + 1;
     }
-    printk_emit_user(text, (unsigned)strlen(text), level);
-    kfree(message);
+    kfree(kbuf);
     return (int64_t)size;
 }
 
@@ -136,8 +203,8 @@ static int32_t kmsg_vfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t le
 
 static int32_t kmsg_vfs_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
 {
-    (void)n;
-    return (int32_t)kmsg_write(NULL, NULL, 0, buf, (size_t)off, (size_t)len);
+    (void)off;
+    return (int32_t)kmsg_write(n ? (kmsg_cursor_t *)n->priv : NULL, buf, (size_t)len);
 }
 
 static const vfs_ops_t g_kmsg_vfs_ops = {

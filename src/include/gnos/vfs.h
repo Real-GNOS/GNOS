@@ -483,6 +483,18 @@ int vfs_mount_remount(const char *abs, uint32_t flags);
  * table and only valid until the next VFS call. */
 const char *vfs_file_path(int h);
 
+/* The mount id descriptor `h` was opened under -- the number statx(STATX_MNT_ID)
+ * and /proc/<pid>/fdinfo's "mnt_id:" line report, and the value systemd's
+ * path_is_mount_point() compares between a path and its parent to tell a mount
+ * point from a plain directory under it.  Resolved once at open; GNOS_ROOT_MOUNT_ID
+ * (1) for the root mount and any path no explicit mount covers. */
+uint64_t vfs_file_mnt_id(int h);
+
+/* The mount id of the calling process's descriptor `fd`, for the
+ * /proc/<pid>/fdinfo/<fd> "mnt_id:" line.  0 on success (with *out set),
+ * -E_BADF for a closed or out-of-range descriptor. */
+int vfs_mnt_id_of_fd(int fd, uint64_t *out);
+
 /* Copy the path the current process's descriptor `fd` was opened with into
  * buf.  Returns 0, or a negative errno (-E_BADF for a closed descriptor,
  * -E_INVAL when the file keeps no path).  Backs procfs's /proc/self/fd. */
