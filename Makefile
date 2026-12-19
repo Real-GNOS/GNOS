@@ -37,6 +37,14 @@ OVMF  := /usr/share/ovmf/OVMF.fd
 #   src               the original recipe: build coreutils/bash/curl/nano/
 #                     python/busybox/binutils/fastfetch/openrc from trees
 #                     fetched by hand into build/*src/.  Also opt-in.
+#   CloudFurry        the systemd+glibc recipe: tools/build-cloudfurry-rootfs.sh
+#                     stages Debian's own .deb packages (systemd, journald,
+#                     udevd, glibc runtime) into build/cloudfurry-rootfs and
+#                     PID 1 is /lib/systemd/systemd.  The host is x86_64 Debian
+#                     with glibc, so the prebuilt binaries run here unmodified --
+#                     the same trick install-alpine.sh uses for musl binaries,
+#                     one libc over.  GNOS's own ELF programs stay musl-static
+#                     and ride along in /bin for debugging.
 USERLAND ?= minirootfs
 
 # The system compiler for the userland programs.  Must be gcc-13: the
@@ -380,6 +388,11 @@ MUSL_PREFIX := $(BUILD)/alpine-root/usr
 else ifeq ($(USERLAND),minirootfs)
 # The minirootfs tree carries Alpine's musl-dev, so it doubles as the sysroot.
 MUSL_PREFIX := $(BUILD)/alpine-rootfs/usr
+else ifeq ($(USERLAND),CloudFurry)
+# CloudFurry's userland is Debian's glibc+systemd; GNOS's own ELF programs
+# still link against musl (the only static libc the build tree ships), so
+# they keep using the musl source tree as their sysroot.
+MUSL_PREFIX := $(BUILD)/muslsrc/musl
 else
 MUSL_PREFIX := $(BUILD)/muslsrc/musl
 endif
@@ -387,6 +400,16 @@ MUSL_LIB  := $(MUSL_PREFIX)/lib
 MUSL_CRT  := $(MUSL_PREFIX)/lib
 MUSL_INC  := $(MUSL_PREFIX)/include
 MUSL_GCC  := $(MUSL_PREFIX)/bin/musl-gcc
+
+# CloudFurry links GNOS's own ELF programs against the host's glibc instead of
+# musl: the host IS x86_64 Debian with glibc, so `x86_64-linux-gnu-gcc -static`
+# produces binaries that share the very libc the staged systemd stack uses --
+# the same ABI the guest will run them under.  No sysroot download, no source
+# build; the toolchain is already installed.
+GLIBC_GCC   := x86_64-linux-gnu-gcc
+GLIBC_LIB   := /usr/lib/x86_64-linux-gnu
+GLIBC_CRT   := /usr/lib/x86_64-linux-gnu
+GLIBC_INC   := /usr/include
 
 # Programs built against musl rather than ulib.
 MUSLPROGS := hello mount coldplug chvt getty login bgidm installer ttytest thrtest drmtest ptracetest insmod rmmod evtest eventest socktest ipctest wiggle nep1 cowtest bufoktest memtest nettest asmtest spawntest
@@ -572,6 +595,25 @@ MUSLCFLAGS := $(filter-out $(MUSL_DROP) \
                            -mgeneral-regs-only \
                            -mno-sse -mno-sse2 -mno-mmx -mno-80387,$(BASEFLAGS)) \
               -isystem $(abspath $(MUSL_INC)) -I$(USER_DIR) -fno-pie -fno-pic
+
+# CloudFurry compiles the same programs against glibc's headers instead.  The
+# kernel include path is filtered the same way; glibc's own headers come from
+# the host's /usr/include, which is a complete sysroot on its own.  -nostdinc
+# in BASEFLAGS must come OUT here: it hides the compiler's own builtin include
+# dir (where __gnuc_va_list and friends live), and glibc's stdio.h needs them.
+# User programs have no reason to fear glibc headers leaking -- only kernel
+# objects do, and those are built by their own rules with -nostdinc kept.
+# MUSL_DROP (the kernel include path) is filtered out ENTIRELY, not just its
+# -I flags: src/include/gnos/stddef.h defines its own size_t/NULL for the
+# freestanding kernel and would shadow glibc's stddef.h, breaking every glibc
+# header that includes it (__gnuc_va_list undefined).  A glibc user program
+# needs no kernel header at all; it gets $(USER_DIR) for its own programs.
+GLIBCFLAGS := $(filter-out $(MUSL_DROP) -nostdinc \
+                           -mgeneral-regs-only \
+                           -mno-sse -mno-sse2 -mno-mmx -mno-80387,$(BASEFLAGS)) \
+              -isystem $(abspath $(GLIBC_INC)) \
+              -isystem $(abspath $(GLIBC_INC)/x86_64-linux-gnu) \
+              -I$(USER_DIR) -fno-pie -fno-pic
 
 # Hardware handed to the guest beyond the PC platform minimum.  The e1000 is
 # the NIC src/kernel/e1000.c drives; the AC97 is the codec src/kernel/audio.c
@@ -806,6 +848,23 @@ alpine-base:
 # $(BUILD) dependency makes sure the parent directory exists first.
 $(ALPINE_ROOTFS): tools/build-alpine-rootfs.sh | $(BUILD)
 	tools/build-alpine-rootfs.sh
+
+# ---- CloudFurry: Debian systemd+glibc userland (USERLAND=CloudFurry) ------
+# The .deb counterpart of build-alpine-rootfs.sh: downloads Debian's own
+# systemd/journald/udevd/glibc packages, resolves their Depends tree, and
+# unpacks them into build/cloudfurry-rootfs/.  PID 1 is /lib/systemd/systemd.
+# The host is x86_64 Debian with glibc 2.38, so the prebuilt amd64 binaries
+# run here unmodified -- no cross-compilation, no source build.
+CLOUDFURRY_ROOTFS := $(BUILD)/cloudfurry-rootfs
+
+cloudfurry-base:
+	tools/build-cloudfurry-rootfs.sh
+
+# Same producer pattern as $(ALPINE_ROOTFS): a real file target so the initrd
+# rule can order itself after the tree exists.  The script is a prerequisite
+# because it owns the package list.
+$(CLOUDFURRY_ROOTFS): tools/build-cloudfurry-rootfs.sh | $(BUILD)
+	tools/build-cloudfurry-rootfs.sh
 
 # ---- hand-built third-party trees: USERLAND=src only -----------------------
 # Under the default USERLAND=alpine none of this is required, and none of it
@@ -1382,8 +1441,21 @@ $(BUILD)/user/%.o: src/usr/%.c | $(BUILD)/user
 # musl programs compile against musl's headers (see MUSLCFLAGS).  These are
 # static pattern rules, which beat the generic ulib ones above for exactly the
 # targets named in MUSL_OBJS / MUSL_ELFS and leave every other program alone.
-$(MUSL_OBJS): $(BUILD)/user/%.o: src/usr/%.c $(MUSL_LIB)/libc.a | $(BUILD)/user
-	$(CC) $(MUSLCFLAGS) $(DEPFLAGS) -c -o $@ $<
+# CloudFurry swaps the libc: the same programs compile against the host's glibc
+# headers and link against glibc's static libc.a, so their ABI matches the
+# staged systemd stack they will be debugged alongside.
+ifeq ($(USERLAND),CloudFurry)
+LIBC_CC     := $(GLIBC_GCC)
+LIBC_CFLAGS := $(GLIBCFLAGS)
+LIBC_AR     := $(GLIBC_LIB)/libc.a
+else
+LIBC_CC     := $(CC)
+LIBC_CFLAGS := $(MUSLCFLAGS)
+LIBC_AR     := $(MUSL_LIB)/libc.a
+endif
+
+$(MUSL_OBJS): $(BUILD)/user/%.o: src/usr/%.c $(LIBC_AR) | $(BUILD)/user
+	$(LIBC_CC) $(LIBC_CFLAGS) $(DEPFLAGS) -c -o $@ $<
 
 $(BUILD)/user/%.o: src/usr/%.asm | $(BUILD)/user
 	$(AS) -f elf64 -o $@ $<
@@ -1396,13 +1468,41 @@ $(BUILD)/%.elf: $(BUILD)/user/%.o $(UCRT) src/usr/user.ld
 # Order matters: crt1.o references __libc_start_main (in libc.a, so it comes
 # after), and the program object references printf (also in libc.a).  crtn.o
 # closes the .init/.fini sections opened by crti.o, so it is last.
+# CloudFurry links the same programs against glibc's crt1.o and static libc.a
+# instead; the object list is identical in shape, only the sysroot differs.
+ifeq ($(USERLAND),CloudFurry)
+LIBC_CRT1 := $(GLIBC_CRT)/crt1.o
+LIBC_CRTI := $(GLIBC_CRT)/crti.o
+LIBC_CRTN := $(GLIBC_CRT)/crtn.o
+else
+LIBC_CRT1 := $(MUSL_CRT)/crt1.o
+LIBC_CRTI := $(MUSL_CRT)/crti.o
+LIBC_CRTN := $(MUSL_CRT)/crtn.o
+endif
+
+# CloudFurry links against glibc's crt and static libc.a.  The musl recipe's
+# manual crt1/crti/object/libc/crtn order and user.ld do not fit glibc: its
+# crtbeginT.o carries .eh_frame that user.ld discards, and __preinit_array_*
+# / __unordtf2 need the preinit_array section and libgcc, which the manual
+# order never pulls.  So CloudFurry lets the compiler drive the link instead
+# (it lays down crt1/crti/crtn/crtbeginT/libc/libgcc in the right order and
+# uses the default linker script, which keeps every section glibc's crt needs).
+# The 0x400000 base is not preserved here -- glibc's default script places the
+# image wherever it likes -- but every user program gets its own page tables,
+# so the base address only has to be consistent within one process, and the
+# kernel's loader reads e_entry from the ELF header regardless.
+ifeq ($(USERLAND),CloudFurry)
+$(MUSL_ELFS): $(BUILD)/%.elf: $(BUILD)/user/%.o
+	$(GLIBC_GCC) -m64 -static -Wl,-z,max-page-size=0x1000 -o $@ $<
+else
 $(MUSL_ELFS): $(BUILD)/%.elf: $(BUILD)/user/%.o \
-              $(MUSL_CRT)/crt1.o $(MUSL_CRT)/crti.o $(MUSL_CRT)/crtn.o \
-              $(MUSL_LIB)/libc.a src/usr/user.ld
+              $(LIBC_CRT1) $(LIBC_CRTI) $(LIBC_CRTN) \
+              $(LIBC_AR) src/usr/user.ld
 	$(LD) -m elf_x86_64 -T src/usr/user.ld -z max-page-size=0x1000 \
 	  --build-id=none -static -nostdlib -o $@ \
-	  $(MUSL_CRT)/crt1.o $(MUSL_CRT)/crti.o $< \
-	  $(MUSL_LIB)/libc.a $(MUSL_CRT)/crtn.o
+	  $(LIBC_CRT1) $(LIBC_CRTI) $< \
+	  $(LIBC_AR) $(LIBC_CRTN)
+endif
 
 # dynhello — the one *dynamically linked* program on the system.  musl-gcc
 # links it as a PIE (ET_DYN) with a PT_INTERP pointing at
@@ -1460,6 +1560,11 @@ else ifeq ($(USERLAND),minirootfs)
 # directory already exists (a directory with no prerequisites is always
 # up to date); a missing one builds it via the rule below.
 INITRD_ULDEPS := $(ALPINE_ROOTFS)
+else ifeq ($(USERLAND),CloudFurry)
+# The CloudFurry tree is the userland; depending on it re-folds a refreshed
+# build/cloudfurry-rootfs into the image.  A missing one builds it via the
+# rule above.
+INITRD_ULDEPS := $(CLOUDFURRY_ROOTFS)
 else
 INITRD_ULDEPS := $(BB_BIN) $(BASH_BIN) $(CC_BIN) $(FF_BIN) $(CURL_BIN) \
                  $(NANO_BIN) $(PY_BIN) $(BUILD)/dynhello.elf
@@ -1470,9 +1575,18 @@ endif
 # move), which would leave a stale session script in a freshly built initrd.
 ROOTFS_FILES := $(shell find src/rootfs -type f)
 
+ifeq ($(USERLAND),CloudFurry)
+# CloudFurry carries Debian's glibc userland, not the musl tree, so the
+# musl-flavoured dynamic repro (gdbusrepro) and its glib .so are not built
+# or folded.  The initrd depends only on the CloudFurry tree.
+INITRD_EXTRA := $(CLOUDFURRY_ROOTFS)
+else
+INITRD_EXTRA := $(BUILD)/gdbusrepro.elf src/usr/gdbus-fix/libgio-2.0.so.0.9000.2
+endif
+
 $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
-           $(BUILD)/gdbusrepro.elf $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs \
-           src/usr/gdbus-fix/libgio-2.0.so.0.9000.2 | $(BUILD)
+           $(INITRD_EXTRA) $(BUILD)/.kcmd src/etc/inittab $(ROOTFS_FILES) src/rootfs \
+           | $(BUILD)
 	rm -rf $(BUILD)/initrd-root
 	mkdir -p $(BUILD)/initrd-root
 	# ---- FHS skeleton (empty dirs are harmless placeholders for now) ----
@@ -1561,12 +1675,23 @@ endif
 	# gdbusrepro is ET_DYN too; its glib .so dependencies are already in the
 	# tree from the alpine-rootfs copy below.  Copy it after that layer so it
 	# cannot be hidden (alpine-rootfs has no file of this name).
+ifeq ($(USERLAND),CloudFurry)
+	# CloudFurry: gdbusrepro links against the musl source tree's .so files,
+	# which only exist under USERLAND=src.  The CloudFurry image carries
+	# Debian's glibc instead, so the musl-flavoured dynamic repro is skipped.
+	# GNOS's own ELF programs (musl-static) still ride along in /bin.
+	mkdir -p $(BUILD)/initrd-root/lib
+else
 	cp $(BUILD)/gdbusrepro.elf $(BUILD)/initrd-root/bin/gdbusrepro.elf
 	cp $(MUSL_LIB)/libc.so $(BUILD)/initrd-root/lib/ld-musl-x86_64.so.1
 	cp $(MUSL_LIB)/libc.so $(BUILD)/initrd-root/lib/libc.so
+endif
 	# Alpine packages staged by `make autoinstall` ride along on every image
 	# build.  Their binaries link against /lib/ld-musl-x86_64.so.1, which
-	# the copy just above provides, so they run unmodified.
+	# the copy just above provides, so they run unmodified.  Not under
+	# CloudFurry: that image's userland is Debian's, and an Alpine fold here
+	# would clobber its /sbin/init (busybox) over systemd's.
+ifneq ($(USERLAND),CloudFurry)
 	if [ -d $(BUILD)/alpine-root ]; then \
 	    cp -af $(BUILD)/alpine-root/. $(BUILD)/initrd-root/; \
 	fi
@@ -1575,6 +1700,41 @@ endif
 	if [ -d $(BUILD)/alpine-rootfs ]; then \
 	    cp -af $(BUILD)/alpine-rootfs/. $(BUILD)/initrd-root/; \
 	fi
+endif
+	# CloudFurry (USERLAND=CloudFurry): Debian's systemd+glibc userland layers
+	# on top.  /lib/systemd/systemd becomes PID 1; the tree carries journald,
+	# udevd, networkd and the glibc runtime.  The whole fold is gated on
+	# USERLAND=CloudFurry at make level -- a leftover build/cloudfurry-rootfs
+	# from an earlier CloudFurry build must never leak into a default or
+	# alpine image.
+	#
+	# The initrd skeleton above laid down real directories for bin/lib/sbin
+	# (and the FHS /etc, /var, ...); the CloudFurry tree carries bin/lib/sbin/
+	# lib64 as merged-/usr symlinks (bin -> usr/bin etc).  tar extraction can
+	# replace an *empty* directory with a symlink, but a non-empty one blocks
+	# it, so the conflicting top-level entries are removed first -- the source
+	# tree supplies its own version of every one of them.  Everything the
+	# skeleton put under bin/lib/sbin that the tree lacks (the GNOS ELF
+	# programs) is re-copied after this fold, so nothing is lost.
+	#
+	# A few Debian packages also ship symlinks whose targets live in packages
+	# this resolver does not pull (ssh_config.d, modules-load.d, profile.d),
+	# so they are dangling; tar warns about them on stderr and that is
+	# tolerated -- the rest of the tree copies fine.
+ifeq ($(USERLAND),CloudFurry)
+	if [ -d $(BUILD)/cloudfurry-rootfs ]; then \
+	  for m in bin lib sbin lib64 etc var; do rm -rf $(BUILD)/initrd-root/$$m; done; \
+	  (cd $(BUILD)/cloudfurry-rootfs && tar -cf - .) | (cd $(BUILD)/initrd-root && tar -xf - 2>/dev/null) || true; \
+	  for p in $(UPROGS); do \
+	    cp $(BUILD)/$$p.elf $(BUILD)/initrd-root/bin/$$p.elf; \
+	  done; \
+	  cp $(BUILD)/ls.elf $(BUILD)/initrd-root/bin/dir.elf; \
+	  cp $(BUILD)/init.elf $(BUILD)/initrd-root/init.elf; \
+	  for p in $(MUSLPROGS); do \
+	    cp $(BUILD)/$$p.elf $(BUILD)/initrd-root/bin/$$p.elf; \
+	  done; \
+	fi
+endif
 	# GDBus lost-wakeup fix: override Alpine's stock libgio with the
 	# musl-rebuilt copy carrying 50 ms heartbeat GSources in the two
 	# synchronous GDBus wait loops (see tools/build-gdbus-fix.sh).  Must
@@ -1822,49 +1982,71 @@ endif  # USERLAND=src: busybox/bash/coreutils/binutils/fastfetch/curl/nano/pytho
 	# xfce4-terminal) come from build-alpine-rootfs.sh, and /sbin/start-xfce
 	# -- the client xinit runs -- is what brings the session components up.
 	
+ifneq ($(USERLAND),CloudFurry)
 	cp src/etc/inittab $(BUILD)/initrd-root/etc/inittab  # busybox init rewires openrc
-	# init-early.sh stub: upstream sets a console font/keymap via tty ioctls
-	# (kbd_mode/setfont/printf >/dev/console), and one of those syscalls
-	# wedges forever on this kernel, hanging openrc sysinit before any
-	# service runs.  The cosmetic font/keymap setup is not worth the boot;
-	# a plain exit-0 keeps the boot going while the tty path gets fixed.
-	# Alpine 3.25 moved OpenRC's sh tree to /usr/libexec/rc/sh; keep the old
-	# /lib/rc/sh copy too for the hand-built OpenRC (USERLAND=src) layout.
-	mkdir -p $(BUILD)/initrd-root/usr/libexec/rc/sh $(BUILD)/initrd-root/lib/rc/sh
-	printf '#!/bin/sh\n# stub: upstream console font/keymap ioctls wedge (see Makefile)\nexit 0\n' \
-	    > $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh
-	cp $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh \
-	   $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
-	chmod 755 $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh \
-	           $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
-	# Standard Alpine runlevel set: hostname/sysctl/bootmisc/localmount in the
-	# boot runlevel, the local(8) script dir at default.  Without the runlevel
-	# symlinks the openrc runlevels stay empty and "openrc boot/default"
-	# starts nothing; this mirrors what apk's maintainer scripts put there on
-	# a fully provisioned Alpine.  /run/openrc is openrc's state dir and must
-	# exist before "openrc sysinit" runs; /run is plain ext2 in the image.
-	mkdir -p $(BUILD)/initrd-root/etc/local.d \
-	         $(BUILD)/initrd-root/etc/runlevels/sysinit \
-	         $(BUILD)/initrd-root/etc/runlevels/boot \
-	         $(BUILD)/initrd-root/etc/runlevels/default \
-	         $(BUILD)/initrd-root/run/openrc \
-	         $(BUILD)/initrd-root/run/lock
-	for s in hostname sysctl bootmisc localmount; do \
-	  ln -sf /etc/init.d/$$s $(BUILD)/initrd-root/etc/runlevels/boot/$$s; \
-	done
-	ln -sf /etc/init.d/local $(BUILD)/initrd-root/etc/runlevels/default/local
-	# eudev: udevd in sysinit (Alpine/OpenRC non-systemd). GNOS AF_UNIX now
-	# accepts SOCK_SEQPACKET, which udevd's control socket requires.
-	ln -sf /etc/init.d/udev $(BUILD)/initrd-root/etc/runlevels/sysinit/udev
+else
+	# CloudFurry: PID 1 is /lib/systemd/systemd, not busybox init, so the
+	# Alpine inittab (openrc runlevels) is not installed.  systemd reads its
+	# own unit graph from /lib/systemd/system/*.wants and /etc/systemd/system.
+	rm -f $(BUILD)/initrd-root/etc/inittab
+endif
+ifeq ($(USERLAND),CloudFurry)
+	 # CloudFurry: systemd's own unit graph drives boot, so the OpenRC
+	 # runlevel symlinks and init-early stub are not installed.  /run is still
+	 # needed as systemd's state dir (it mounts a tmpfs over it at boot).
+	 mkdir -p $(BUILD)/initrd-root/run $(BUILD)/initrd-root/run/lock
+else
+	 # init-early.sh stub: upstream sets a console font/keymap via tty ioctls
+	 # (kbd_mode/setfont/printf >/dev/console), and one of those syscalls
+	 # wedges forever on this kernel, hanging openrc sysinit before any
+	 # service runs.  The cosmetic font/keymap setup is not worth the boot;
+	 # a plain exit-0 keeps the boot going while the tty path gets fixed.
+	 # Alpine 3.25 moved OpenRC's sh tree to /usr/libexec/rc/sh; keep the old
+	 # /lib/rc/sh copy too for the hand-built OpenRC (USERLAND=src) layout.
+	 mkdir -p $(BUILD)/initrd-root/usr/libexec/rc/sh $(BUILD)/initrd-root/lib/rc/sh
+	 printf '#!/bin/sh\n# stub: upstream console font/keymap ioctls wedge (see Makefile)\nexit 0\n' \
+	     > $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh
+	 cp $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh \
+	    $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
+	 chmod 755 $(BUILD)/initrd-root/usr/libexec/rc/sh/init-early.sh \
+	            $(BUILD)/initrd-root/lib/rc/sh/init-early.sh
+	 # Standard Alpine runlevel set: hostname/sysctl/bootmisc/localmount in the
+	 # boot runlevel, the local(8) script dir at default.  Without the runlevel
+	 # symlinks the openrc runlevels stay empty and "openrc boot/default"
+	 # starts nothing; this mirrors what apk's maintainer scripts put there on
+	 # a fully provisioned Alpine.  /run/openrc is openrc's state dir and must
+	 # exist before "openrc sysinit" runs; /run is plain ext2 in the image.
+	 mkdir -p $(BUILD)/initrd-root/etc/local.d \
+	           $(BUILD)/initrd-root/etc/runlevels/sysinit \
+	           $(BUILD)/initrd-root/etc/runlevels/boot \
+	           $(BUILD)/initrd-root/etc/runlevels/default \
+	           $(BUILD)/initrd-root/run/openrc \
+	           $(BUILD)/initrd-root/run/lock
+	 for s in hostname sysctl bootmisc localmount; do \
+	   ln -sf /etc/init.d/$$s $(BUILD)/initrd-root/etc/runlevels/boot/$$s; \
+	 done
+	 ln -sf /etc/init.d/local $(BUILD)/initrd-root/etc/runlevels/default/local
+	 # eudev: udevd in sysinit (Alpine/OpenRC non-systemd). GNOS AF_UNIX now
+	 # accepts SOCK_SEQPACKET, which udevd's control socket requires.
+	 ln -sf /etc/init.d/udev $(BUILD)/initrd-root/etc/runlevels/sysinit/udev
+endif
 	# startxfce: labwc desktop launcher (desktop=labwc).  Installed
 	# executable because the kernel honours the #! line only on a real exec.
 	cp src/usr/startxfce $(BUILD)/initrd-root/usr/bin/startxfce
 	chmod 755 $(BUILD)/initrd-root/usr/bin/startxfce
+ifneq ($(USERLAND),CloudFurry)
 	# Static system config (hosts, resolv.conf, nsswitch, services, protocols,
 	# passwd/group, hostname).  These make the BusyBox network tools and the
 	# C resolver actually work: ping/wget do DNS via /etc/resolv.conf, getent
 	# reads /etc/passwd, and `hostname` uses /etc/hostname.
 	cp -a src/rootfs/etc/. $(BUILD)/initrd-root/etc/
+else
+	# CloudFurry: Debian's own /etc (os-release, passwd, group, hostname) comes
+	# from the staged tree; the Alpine-flavoured src/rootfs/etc overlay is not
+	# applied.  GNOS's kernel-side /etc files that systemd needs (fstab, hosts)
+	# are laid down by build-cloudfurry-rootfs.sh instead.
+	mkdir -p $(BUILD)/initrd-root/etc
+endif
 	# XKB keymap: at startup Xorg pipes the keymap source into xkbcomp
 	# (Popen -> pipe + fork + execl("/bin/sh","sh","-c",...)), which writes
 	# /var/lib/xkb/server-0.xkm; the server then reads and unlinks that file.
@@ -1914,13 +2096,20 @@ ifeq ($(USERLAND),src)
 endif
 	# devfs would mount a tmpfs over /dev and hide the static character
 	# devices the kernel already provides (null, tty, ...); drop it from the
-	# sysinit runlevel so the rest of OpenRC can run headless.
+	# sysinit runlevel so the rest of OpenRC can run headless.  OpenRC-only:
+	# CloudFurry boots into systemd's unit graph, which has no init.d/devfs.
+ifneq ($(USERLAND),CloudFurry)
 	rm -f $(BUILD)/initrd-root/etc/runlevels/sysinit/devfs
 	# GNOS's /dev is a kernel-managed registry, not a writable tmpfs: mknod
 	# succeeds but symlink(2) returns EPERM.  Drop devfs's convenience
 	# symlinks so the dev-mount service can finish and udev can start.
-	sed -i '/ln -snf \/proc\/self\/fd/d; /ln -snf \/proc\/kcore/d' \
-	    $(BUILD)/initrd-root/etc/init.d/devfs
+	# The file only exists after an Alpine fold; a bare build never has it,
+	# so tolerate its absence instead of failing the whole initrd.
+	if [ -f $(BUILD)/initrd-root/etc/init.d/devfs ]; then \
+	  sed -i '/ln -snf \/proc\/self\/fd/d; /ln -snf \/proc\/kcore/d' \
+	      $(BUILD)/initrd-root/etc/init.d/devfs; \
+	fi
+endif
 	# ---- the ordinary user's home ----------------------------------------
 	mkdir -p $(BUILD)/initrd-root/home/elaina
 	cp -a src/rootfs/home/elaina/. $(BUILD)/initrd-root/home/elaina/ 2>/dev/null || true
