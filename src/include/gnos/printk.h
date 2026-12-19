@@ -46,7 +46,7 @@
 #define LOGLEVEL_INFO    6
 #define LOGLEVEL_DEBUG   7
 
-#define CONSOLE_LOGLEVEL_DEFAULT 7 /* show everything on consoles */
+#define CONSOLE_LOGLEVEL_DEFAULT 4 /* KERN_WARNING: a distro-style default */
 #define DEFAULT_MESSAGE_LOGLEVEL 4 /* printk() with no KERN_* prefix */
 #define MINIMUM_CONSOLE_LOGLEVEL 1
 

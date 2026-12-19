@@ -778,8 +778,10 @@ int printk_parse_param(const char *tok)
         return 1;
     }
     if (!strcmp(tok, "ignore_loglevel")) {
+        /* "Show everything" is now stronger than the default level, so it has
+         * to name the loudest level instead of reusing the default one. */
         ignore_loglevel  = 1;
-        console_loglevel = CONSOLE_LOGLEVEL_DEFAULT;
+        console_loglevel = LOGLEVEL_DEBUG;
         return 1;
     }
     if (!strcmp(tok, "quiet")) {
