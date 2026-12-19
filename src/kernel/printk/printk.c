@@ -179,12 +179,23 @@ static struct console g_serial_console = {
 
 static void fb_console_write(struct console *con, const char *t, unsigned n)
 {
+    /*
+     * Linux's tty0 rule: a kernel message is drawn on the *active* console, so
+     * it lands on whichever terminal the user is looking at.  Writing to
+     * console 0 unconditionally (as this did) meant the log painted a fixed
+     * cell buffer -- the one tty1 happened to own -- and destroyed that
+     * terminal's screen while leaving every other terminal's alone.
+     */
+    int c = fbcon_active();
+
     (void)con;
+    if (c < 0)
+        c = FBCON_KCON;
     for (unsigned i = 0; i < n; i++) {
         if (t[i] == '\n')
-            fbcon_putc('\n');  /* Use putc to ensure newline resets X position */
+            fbcon_lf_on(c); /* a line feed, so X position is kept */
         else if (t[i] != '\r')
-            fbcon_putc(t[i]);
+            fbcon_putc_on(c, t[i]);
     }
 }
 

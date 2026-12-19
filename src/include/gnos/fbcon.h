@@ -15,8 +15,17 @@
 #include <stdint.h>
 #include <gnos/bootinfo.h>
 
-/* How many consoles can exist at once.  One per virtual terminal. */
-#define FBCON_MAX_CONS 6
+/* How many consoles can exist at once: one per virtual terminal plus the
+ * kernel's own, which no VT may own.  Keeping them apart is what stops a
+ * printk burst from scrolling a shell away (see FBCON_KCON). */
+#define FBCON_MAX_CONS 7
+
+/* The kernel console: created by fbcon_init(), never claimed by a VT, and put
+ * on screen only while the kernel is still booting (nothing else exists yet)
+ * or by fbcon_panic().  printk() paints the *active* console instead, so a
+ * message lands on whichever terminal the user is looking at -- Linux's tty0
+ * rule -- without ever touching a hidden terminal's cells. */
+#define FBCON_KCON 0
 
 /*
  * Cell-buffer bounds.  Limine picks the mode, so the console geometry is not
@@ -34,6 +43,11 @@ void fbcon_init(const bootinfo_t *bi);
 /* Claim a console.  Returns its id, or -1 when they are all taken.  Console 0
  * is allocated by fbcon_init() and must not be claimed again. */
 int fbcon_alloc(void);
+
+/* Give `con` the kernel console's screen as it stands: cells, cursor, colours.
+ * Used once by tty_init() so tty1 continues below the boot log instead of
+ * starting on a blank screen. */
+void fbcon_clone_from_kernel(int con);
 
 /* Put `con` on the screen and repaint from its cells.  A no-op if it is
  * already active or the id is not a live console. */

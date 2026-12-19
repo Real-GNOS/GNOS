@@ -319,15 +319,30 @@ void tty_init(void)
     g_active = 0;
 
     for (int i = 0; i < NR_VT; i++) {
-        /* Terminal 1 draws on console 0, the one fbcon_init() already made
-         * and the kernel has been logging to since boot -- so the boot
-         * messages stay on screen and the first shell continues below them. */
-        g_vt[i].con      = (i == 0) ? 0 : fbcon_alloc();
+        /*
+         * Every terminal, tty1 included, gets a console of its own.  tty1 used
+         * to borrow console 0 -- the kernel's -- so that the boot log stayed
+         * on screen; that aliasing is exactly what made a running klog fatal
+         * to the terminal: printk() and the shell share one cell buffer, one
+         * cursor and one scroll region, so every kernel line moved the shell's
+         * cursor and, once the screen filled, scrolled its output away.
+         * The boot log still shows, because tty1 adopts console 0's screen
+         * right below (fbcon_clone_from_kernel) and keeps its own copy.
+         */
+        g_vt[i].con      = fbcon_alloc();
         g_vt[i].vt_mode  = VT_AUTO;
         g_vt[i].vt_newvt = -1;
         g_vt[i].kd_mode  = KD_TEXT;
         g_vt[i].kbd_mode = K_XLATE;
         tty_termios_defaults(&g_vt[i].tio);
+    }
+
+    /* Continue the boot log on tty1, then hand the screen to it: from here on
+     * the kernel's console is a separate buffer that only fbcon_panic() (or
+     * an explicit fbcon_activate(FBCON_KCON)) puts back on screen. */
+    if (g_vt[0].con >= 0) {
+        fbcon_clone_from_kernel(g_vt[0].con);
+        fbcon_activate(g_vt[0].con);
     }
 
     /* Modifier state is global (one keyboard), so it starts clean; the 8042

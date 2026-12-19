@@ -271,7 +271,7 @@ static void put_codepoint(console_t *c, uint32_t col, uint32_t row, uint32_t cp,
         right->bg     = c->ansi.bg;
     }
 
-    if (c == &g_con[g_active]) {
+    if (c == &g_con[g_active] && !g_suppressed) {
         fill_cell_bg(c, col, row);
         draw_cell(c, col, row);
         if (cjk && col + 1 < g_fb.cols)
@@ -299,7 +299,7 @@ static void clear_cells(console_t *c)
  * console owns the screen; a hidden one just updates its cells. */
 static void paint_console_bg(console_t *c)
 {
-    if (!g_fb.fb || c != &g_con[g_active])
+    if (!g_fb.fb || g_suppressed || c != &g_con[g_active])
         return;
     for (uint32_t y = 0; y < g_fb.h; y++)
         for (uint32_t x = 0; x < g_fb.stride; x++)
@@ -366,7 +366,7 @@ static void scroll_region(console_t *c, uint32_t top, uint32_t bot)
         cell->bg     = 0;
     }
 
-    if (c != &g_con[g_active] || !g_fb.fb)
+    if (c != &g_con[g_active] || !g_fb.fb || g_suppressed)
         return;
 
     uint32_t top_px = top * FONT_HEIGHT;
@@ -397,7 +397,7 @@ static void con_draw_char(void *ctx, uint32_t x, uint32_t y, uint32_t cp, int wi
 static void con_touch(void *ctx, uint32_t x, uint32_t y)
 {
     console_t *c = ctx;
-    if (c == &g_con[g_active])
+    if (c == &g_con[g_active] && !g_suppressed)
         draw_cell(c, x, y);
 }
 
@@ -572,7 +572,7 @@ static int con_alt_screen(void *ctx, int on)
 static void con_repaint(void *ctx)
 {
     console_t *c = ctx;
-    if (c == &g_con[g_active])
+    if (c == &g_con[g_active] && !g_suppressed)
         repaint(c);
 }
 
@@ -700,7 +700,10 @@ void fbcon_activate(int con)
             for (uint32_t x = 0; x < g_fb.stride; x++)
                 g_fb.fb[y * g_fb.stride + x] = g_con[con].def_bg;
     }
-    repaint(&g_con[con]);
+    /* Under DRM ownership the screen belongs to the client; only g_active
+     * moves, and the client's hand-back repaints from the cells. */
+    if (!g_suppressed)
+        repaint(&g_con[con]);
 }
 
 int fbcon_active(void)
@@ -716,6 +719,21 @@ static console_t *pick(int con)
     return &g_con[con];
 }
 
+/* Adopt the kernel console's screen.  tty_init() calls this for tty1 so the
+ * boot log stays above the first prompt; the kernel console itself keeps its
+ * own buffer and is only shown again by fbcon_panic(). */
+void fbcon_clone_from_kernel(int con)
+{
+    console_t *t = pick(con);
+
+    if (!t || con == FBCON_KCON)
+        return;
+    memcpy(t->cells, g_con[FBCON_KCON].cells, sizeof(t->cells));
+    t->ansi   = g_con[FBCON_KCON].ansi;
+    t->def_fg = g_con[FBCON_KCON].def_fg;
+    t->def_bg = g_con[FBCON_KCON].def_bg;
+}
+
 void fbcon_suppress(int on)
 {
     g_suppressed = on;
@@ -724,8 +742,10 @@ void fbcon_suppress(int on)
 void fbcon_putc_on(int con, char c)
 {
     console_t *t;
-    if (g_suppressed)
-        return;
+    /* No g_suppressed early-out: a DRM client owning the scanout suppresses
+     * *pixels*, not the console's state.  Dropping the byte here (as this did)
+     * lost everything a terminal printed while the client was up, and the
+     * repaint on hand-back could not recover it -- the cells never had it. */
     t = pick(con);
     if (t)
         vt_ansi_put_byte(&t->ansi, (uint8_t)c, &g_ansi_cb, t);
@@ -734,8 +754,6 @@ void fbcon_putc_on(int con, char c)
 void fbcon_lf_on(int con)
 {
     console_t *t;
-    if (g_suppressed)
-        return;
     t = pick(con);
     if (t)
         vt_ansi_line_feed(&t->ansi, &g_ansi_cb, t);
@@ -744,8 +762,6 @@ void fbcon_lf_on(int con)
 void fbcon_clear_on(int con)
 {
     console_t *t;
-    if (g_suppressed)
-        return;
     dbg_puts("FBCON fbcon_clear_on con=");
     dbg_puts_dec(con);
     dbg_puts("\n");
@@ -857,7 +873,8 @@ void fbcon_resize(uint32_t w, uint32_t h, uint32_t pitch)
     }
 
     clear_console(&g_con[g_active]);
-    repaint(&g_con[g_active]);
+    if (!g_suppressed)
+        repaint(&g_con[g_active]);
     dbg_puts("FBCON: resized to ");
     dbg_puts_dec(g_fb.cols);
     dbg_puts("x");
