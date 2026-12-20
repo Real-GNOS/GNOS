@@ -2388,6 +2388,29 @@ static int64_t sys_setsockopt(int fd, int level, int name, uint64_t uval, uint64
     uint8_t tmp[SOCKOPT_MAX];
     if (len)
         memcpy(tmp, (const void *)(uintptr_t)uval, (uint32_t)len);
+    if (s <= -1000) {
+        /* AF_NETLINK: the index rides in the -1000 encoding, so this must be
+         * handled before the generic s < 0 (AF_UNIX) branch -- otherwise a
+         * netlink fd is mistaken for a unix socket and every option is silently
+         * swallowed with a 0 answer.  systemd probes SOL_NETLINK options (and
+         * SO_PROTOCOL / SO_DOMAIN) right after opening the socket; answering
+         * them honestly here is what keeps its bookkeeping consistent.
+         * setsockopt() has no out-length to write (the 6th arg is the input
+         * value-length, not a pointer the kernel fills), so the value goes only
+         * into uval and nothing is written back. */
+        int u = -1000 - s;
+        if (level == SOL_NETLINK)
+            return nl_setsockopt(u, name, len ? tmp : NULL, (uint32_t)len);
+        if (level == SOL_SOCKET && (name == SO_TYPE || name == SO_PROTOCOL || name == SO_DOMAIN)) {
+            /* Honest read-back is a getsockopt concern; for setsockopt these are
+             * no-ops on a netlink socket (the family/protocol are fixed at
+             * create time), so accept and move on. */
+            return 0;
+        }
+        /* Anything else on a netlink socket: accept silently, as Linux does for
+         * options it does not model (the buffer size hints are advisory). */
+        return 0;
+    }
     if (s < 0) {
         /* AF_UNIX: almost nothing is configurable, but everything must be
          * accepted -- except SO_PASSCRED, which decides whether recvmsg()
@@ -2416,8 +2439,60 @@ static int64_t sys_getsockopt(int fd, int level, int name, uint64_t uval, uint64
     memcpy(&room, (const void *)(uintptr_t)ulen, sizeof(room));
     if (room > SOCKOPT_MAX)
         room = SOCKOPT_MAX;
-    if (!user_ptr_ok(uval, room))
+
+    /* A NULL value pointer with a zero length is the query-length idiom several
+     * protocols use -- NETLINK_LIST_MEMBERSHIPS is asked with (NULL, &len) to
+     * size the group bitmap before allocating it.  user_ptr_ok() rejects a NULL
+     * pointer outright, so checking it unconditionally turned that legitimate
+     * query into -E_FAULT (the netlink "Bad address" that made sd_netlink_open
+     * fail).  Only validate uval when there is actually a buffer to write. */
+    if (room && !user_ptr_ok(uval, room))
         return -E_FAULT;
+
+    if (s <= -1000) {
+        /* AF_NETLINK: the index rides in the -1000 encoding, so handle it before
+         * the generic s < 0 (AF_UNIX) branch.  The old code let a netlink fd fall
+         * into the unix path and answered every option with a bogus 0 -- including
+         * NETLINK_LIST_MEMBERSHIPS, which systemd's broadcast_groups_get() reads
+         * to size a group bitmap.  A 0-length "success" there hands it an empty
+         * bitmap it then tries to leave, corrupting its slot bookkeeping into the
+         * netlink_free() assert(s->floating) abort.  Answering SOL_NETLINK options
+         * with ENOPROTOOPT is exactly what broadcast_groups_get() tolerates (it
+         * sets broadcast_group_dont_leave and proceeds), so the netlink open stays
+         * healthy.  SO_PROTOCOL / SO_DOMAIN / SO_TYPE report honest values. */
+        int u = -1000 - s;
+        if (level == SOL_NETLINK)
+            return -E_NOPROTOOPT; /* the group bitmap is not modelled; systemd tolerates this */
+        if (level == SOL_SOCKET && name == SO_TYPE) {
+            int32_t v = 2 /* SOCK_RAW: netlink is always raw */;
+            if (room >= sizeof(v)) {
+                memcpy((void *)(uintptr_t)uval, &v, sizeof(v));
+                room = sizeof(v);
+            }
+            memcpy((void *)(uintptr_t)ulen, &room, sizeof(room));
+            return 0;
+        }
+        if (level == SOL_SOCKET && (name == SO_PROTOCOL || name == SO_DOMAIN)) {
+            int32_t v = (name == SO_PROTOCOL) ? nl_get_protocol(u) : AF_NETLINK;
+            if (v < 0)
+                return v;
+            if (room >= sizeof(v)) {
+                memcpy((void *)(uintptr_t)uval, &v, sizeof(v));
+                room = sizeof(v);
+            }
+            memcpy((void *)(uintptr_t)ulen, &room, sizeof(room));
+            return 0;
+        }
+        /* Any other SOL_NETLINK/SOL_SOCKET query on a netlink socket: report 0
+         * with the caller's buffer length, never an error that aborts the open. */
+        if (room >= 4) {
+            int32_t v = 0;
+            memcpy((void *)(uintptr_t)uval, &v, 4);
+            room = 4;
+        }
+        memcpy((void *)(uintptr_t)ulen, &room, sizeof(room));
+        return 0;
+    }
 
     if (s < 0) {
         /* Unix socket: the table index rides in the negative encoding

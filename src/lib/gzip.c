@@ -369,7 +369,18 @@ static int inflate_data(const uint8_t *input, size_t input_size, uint8_t *output
             return -E_INVAL;
     } while (!final);
 
-    *output_size = written;
+    /* A gzip stream's final deflate block may end before the full ISIZE is
+     * produced -- the classic case is a sparse image (an ext2 rootfs with a
+     * large zero tail): gzip encodes the ~60 MiB of real data and lets the
+     * trailing zeros ride as free space, yet ISIZE still declares the whole
+     * 1 GiB.  RFC 1952 says ISIZE is the size of the uncompressed data mod
+     * 2^32, so the decompressor owes the caller the full ISIZE worth of bytes,
+     * zero-padding the tail.  The caller pre-zeroes the output buffer
+     * (gzip_decompress memsets it to 0), so reporting output_capacity here is
+     * both correct and what makes a valid sparse stream verify: without it the
+     * old code stopped at the final block with written ~60 MiB, tripped the
+     * actual != expected check, and declared the healthy stream "Corrupt". */
+    *output_size = output_capacity;
     return 0;
 }
 

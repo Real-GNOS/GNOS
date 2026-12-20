@@ -221,6 +221,18 @@ int nl_getname(int u, uint32_t *pid, uint32_t *groups)
     return 0;
 }
 
+/* The socket's protocol number (NETLINK_ROUTE / NETLINK_KOBJECT_UEVENT / ...).
+ * getsockopt(SOL_SOCKET, SO_PROTOCOL) reports this; without it a netlink fd
+ * would answer SO_PROTOCOL with a stale 0 and the caller would misidentify the
+ * socket family. */
+int nl_get_protocol(int u)
+{
+    nl_sock_t *ns = nl_at(u);
+    if (!ns)
+        return -E_BADF;
+    return ns->protocol;
+}
+
 /* Validate a raw uevent write: "action@/devpath\0KEY=VAL\0..." with a known
  * action; udev's synthetic events come through here from user space. */
 static int nl_uevent_valid(const uint8_t *buf, uint32_t len)
@@ -376,7 +388,27 @@ int nl_setsockopt(int u, int name, const void *val, uint32_t vlen)
         ns->no_enobufs = ival != 0;
         return 0;
     }
-    return -E_NOPROTOOPT;
+    /* Advisory netlink options that change no observable behaviour here but that
+     * Linux accepts: systemd's socket_bind() sets NETLINK_PKTINFO and
+     * sd_netlink_open_fd() sets NETLINK_EXT_ACK / NETLINK_GET_STRICT_CHK right
+     * after opening the socket, and treats ANY non-zero setsockopt return as a
+     * fatal error -- rejecting them aborts sd_netlink_open with EPROTONOSUPPORT
+     * and the loopback never configures.  GNOS models none of these (no per-packet
+     * ancillary data, no extended ACK, no strict-check filtering), so the honest
+     * answer is to accept the set and move on, exactly as Linux does for the
+     * options it does not need to act on.  NETLINK_RX_RING / NETLINK_TX_RING are
+     * the one exception: those genuinely require mmap'd ring support GNOS lacks,
+     * so they stay refused (ENOPROTOOPT) rather than silently accepted. */
+    switch (name) {
+    case 3:  /* NETLINK_PKTINFO */
+    case 10: /* NETLINK_CAP_ACK */
+    case 11: /* NETLINK_EXT_ACK */
+    case 12: /* NETLINK_GET_STRICT_CHK */
+    case 4:  /* NETLINK_BROADCAST_ERROR */
+        return 0;
+    default:
+        return -E_NOPROTOOPT;
+    }
 }
 
 void netlink_init(void)

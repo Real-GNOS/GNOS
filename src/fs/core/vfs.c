@@ -2040,6 +2040,56 @@ static int dev_symlink_redirect(const char *abs, char *out)
     return 0;
 }
 
+/* A /proc/<pid>/fd/N link resolves to the absolute path of the descriptor's
+ * target file (vfs_path_of_fd).  systemd's fd_reopen() -- and libc's ttyname()
+ * -- reopen such a link with open("/proc/self/fd/N", O_RDONLY); without a
+ * follow-time redirect the lookup returns the bare VFS_SYMLINK node whose
+ * ops->read is NULL, so the subsequent read answers -E_INVAL (errno 22) and
+ * systemd's os-release parse fails with "Invalid argument".  Mirror the /dev
+ * symlink redirect: when the caller asked to follow, rewrite the lookup to the
+ * link's target.  The target is already an absolute path, so no normalisation
+ * is needed; a non-absolute target (should one ever appear) is left to the
+ * regular resolver rather than guessed at.  Returns 1 and fills `out` on a hit. */
+static int proc_fd_redirect(const char *abs, char *out)
+{
+    static char tgt_a[MAX_CPUS][GNUOS_PATH_MAX];
+    char *tgt = tgt_a[cpu_self()->id];
+
+    /* Only the fd links are redirected; /proc/<pid>/{exe,root,cwd} and the
+     * directory/file tables resolve through their own nodes. */
+    const char *pfx = "/fd/";
+    size_t     plen = sizeof(pfx) - 1;
+    size_t     alen = strlen(abs);
+    if (alen <= plen)
+        return 0;
+    /* abs must end with "/fd/<digits>" and start with "/proc/". */
+    if (strncmp(abs, "/proc/", 6) != 0)
+        return 0;
+    if (strncmp(abs + alen - plen, pfx, plen) != 0)
+        return 0;
+    const char *num = abs + alen - plen;
+    /* at least one digit after "/fd/" */
+    if (num[plen] < '0' || num[plen] > '9')
+        return 0;
+    for (const char *q = num + plen; *q; q++)
+        if (*q < '0' || *q > '9')
+            return 0;
+
+    int fd = 0;
+    for (const char *q = num + plen; *q; q++)
+        fd = fd * 10 + (*q - '0');
+    if (fd < 0 || fd >= PROC_MAX_FD)
+        return 0;
+
+    int n = vfs_path_of_fd(fd, tgt, sizeof(tgt_a[0]));
+    if (n <= 0)
+        return 0; /* not an open descriptor, or no path recorded */
+    if (tgt[0] != '/')
+        return 0; /* relative target: let the regular resolver handle it */
+    dev_symlink_copy(out, tgt);
+    return 1;
+}
+
 /* The link itself, for lookups that must not follow it (lstat, fstatat with
  * AT_SYMLINK_NOFOLLOW, open with O_NOFOLLOW|O_PATH).  devtmpfs has no node for
  * these entries -- they live in the table above -- so the node is synthesised
@@ -2163,6 +2213,14 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
         return 0;
     if (follow && dev_symlink_redirect(path, devredirect))
         path = devredirect;
+    /* /proc/<pid>/fd/N links point at the descriptor's target file.  Following
+     * one must reach that file, not the bare symlink node -- systemd's
+     * fd_reopen() reopens the chased O_PATH fd through this link and then reads
+     * it, and an unfollowed node (ops->read == NULL) answers -E_INVAL. */
+    static char procfd_a[MAX_CPUS][GNUOS_PATH_MAX];
+    char       *procfdredirect = procfd_a[cpu_self()->id];
+    if (follow && proc_fd_redirect(path, procfdredirect))
+        path = procfdredirect;
 
     /* The dentry cache serves static-tree lookups without re-walking the
      * ext2 directory blocks; dynamic pseudo-filesystems refuse to be
