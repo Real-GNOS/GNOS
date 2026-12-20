@@ -36,9 +36,15 @@
 >   复测错误计数 0/0/1；**尚未到达 `multi-user.target`**——本行不夸这一步。
 >   过程、判据与残留见 [`docs/Systemd_state.md`](docs/Systemd_state.md)（基线 `aff69983`）。
 >
-> 已知最近的参照项目都**不落在这个口径内**：Ginux（Rust，2026-10-27，曾到 Rocky 10
-> `multi-user.target`，但独立内核阶段已封存于 `bootable-kernel` 分支，主分支改为
-> gVisor 式用户态中介层）；gdoct/vibeos（C++，约 115 个 syscall，不跑 systemd）。
+> 已知最近的参照项目都**不落在这个口径内**，逐条对照见
+> [`docs/COMPARE-MCubeAIOS.md`](docs/COMPARE-MCubeAIOS.md)：
+>
+> - **Ginux**（Rust，2026-10-27）：曾到 Rocky Linux 10 `multi-user.target`，但独立内核阶段
+>   已封存于 `bootable-kernel` 分支，主分支转为 gVisor 式用户态中介层。
+> - **MCubeAIOS**（C，`-std=gnu11`，2026-10-31）：同语言、同方法、比本仓库更早成型，
+>   但跑的是自研 libc/shell，**不跑 systemd**——它不承载 Linux 用户态。
+> - **gdoct/vibeos**（C++，约 115 个 syscall）：不跑 systemd。
+> - **DimitriFourny/vibeOS**（Rust/arm64）：自带桌面与 SSH，不跑 systemd。
 
 GNOS 是一个面向 x86_64 的教学型操作系统。它用约 11 万行自研代码（wc 口径；
 tokei 统计 C 代码约 6.9 万行）实现了一个

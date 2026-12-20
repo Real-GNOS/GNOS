@@ -51,6 +51,7 @@ neorunst/
 !docs/SCHED-LOCK-SPLIT.md
 !docs/Systemd_state.md
 !docs/AI-PROVENANCE.md
+!docs/COMPARE-MCubeAIOS.md
 nohup.out
 output/
 HBOS/
