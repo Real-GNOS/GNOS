@@ -28,8 +28,10 @@
 >   `git log --format='%an|%ae|%B' | grep -iE 'gemini|claude|gpt-|chatgpt|openai|anthropic'`
 >   与 `grep -rIl -iE 'gemini|claude|chatgpt|openai|anthropic' src/`
 >   **均为空**——202 条提交、`src/` 全部源码里没有任何 Gemini / Claude / GPT 署名或引用。
->   实际署名的是 `AtomCode (Qwen4-35B-A3B / deepseek-v4-flash / glm5.3-flash)` 与
->   opencode.ai 工具链；全部协作来源都留在 `Co-Authored-By` 里，一条没删。
+>   实际能查到的是 `AtomCode (Qwen4-35B-A3B / deepseek-v4-flash / glm5.3-flash)` 与
+>   opencode.ai 工具链的 `Co-Authored-By`。**未署名的模型不在这里冒充**——内核起始的
+>   DeepSeek V4 Flash-0731、做 Limine 启动的 Hy 3（按作者要求用本名提交）等，逐条记在
+>   [`docs/AI-PROVENANCE.md`](docs/AI-PROVENANCE.md)，并明确标注“作者追述、git 不可复核”。
 > - **systemd 到 `main()`**：Debian trixie 的 systemd 以 PID 1 进入 `main()` 并运行至退出，
 >   复测错误计数 0/0/1；**尚未到达 `multi-user.target`**——本行不夸这一步。
 >   过程、判据与残留见 [`docs/Systemd_state.md`](docs/Systemd_state.md)（基线 `aff69983`）。

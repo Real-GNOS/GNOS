@@ -50,6 +50,7 @@ neorunst/
 !docs/GNOS-FACTS.md
 !docs/SCHED-LOCK-SPLIT.md
 !docs/Systemd_state.md
+!docs/AI-PROVENANCE.md
 nohup.out
 output/
 HBOS/
