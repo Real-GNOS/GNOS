@@ -229,7 +229,13 @@ static const vfs_ops_t g_kmsg_vfs_ops = {
 /* Register the /dev/kmsg character device. */
 void kmsgdev_init(void)
 {
-    if (cdev_add_vfs("", "kmsg", KMSG_MAJOR, KMSG_MINOR, 1, 0600, 0, 0, &g_kmsg_vfs_ops, NULL) !=
+    /* Linux ships /dev/kmsg as 0644 (crw-r--r--): write is root-only, but the
+     * read end is world-readable so `dmesg`, journald's server_read_dev_kmsg()
+     * and any unprivileged log collector can drain the ring.  The old 0600 made
+     * the read end root-only -- a non-root `dmesg`/journald got EACCES, the
+     * "klog missing" symptom.  GID 0 (root) matches Linux's root:root default;
+     * the kmsg group is cosmetic and GNOS has no group database to map it to. */
+    if (cdev_add_vfs("", "kmsg", KMSG_MAJOR, KMSG_MINOR, 1, 0644, 0, 0, &g_kmsg_vfs_ops, NULL) !=
         EOK)
         plogk("chrdev: Cannot register /dev/kmsg\n");
 }
