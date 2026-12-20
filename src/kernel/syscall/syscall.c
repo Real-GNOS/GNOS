@@ -1614,21 +1614,15 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         fst[0] = 0;
     }
 
-    /* MS_BIND: `usrc` is the source path, `abs` the mount point.  The fstype
-     * is irrelevant for a bind mount (mount --bind ignores -t). */
-    if (uflags & MS_BIND) {
-        if (!user_ptr_ok(usrc, 1))
-            return -E_FAULT;
-        char src[GNUOS_PATH_MAX];
-        r = path_abs(usrc, src);
-        if (r < 0)
-            return r;
-        r = resolve_final_symlink(src);
-        if (r < 0)
-            return r;
-        return vfs_mount_bind(abs, src);
-    }
-
+    /* MS_REMOUNT is checked BEFORE MS_BIND because the two combine: systemd's
+     * mount_nofollow(NULL, path, NULL, MS_BIND|MS_REMOUNT|MS_RDONLY, NULL) is the
+     * "re-flag an existing bind mount in place" form -- source is NULL and the
+     * fstype is empty, so the MS_BIND branch's unconditional `usrc` requirement
+     * would answer -E_FAULT (the "/etc/machine-id ... Bad address" warning).
+     * Linux treats MS_BIND|MS_REMOUNT as a remount of the existing mount, ignoring
+     * the source, so handling MS_REMOUNT first is both correct and what the caller
+     * means.  A bare MS_BIND (no MS_REMOUNT) still falls through to the bind branch
+     * below, where source is mandatory. */
     if (uflags & MS_REMOUNT) {
         /* Merge flag bits from both the syscall flags and the data string;
          * the text tokens (ro/rw/nosuid/...) take precedence, matching how
@@ -1642,6 +1636,21 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             parse_mount_data_flags(&flags, (const char *)(uintptr_t)udata);
         }
         return vfs_mount_remount(abs, flags);
+    }
+
+    /* MS_BIND: `usrc` is the source path, `abs` the mount point.  The fstype
+     * is irrelevant for a bind mount (mount --bind ignores -t). */
+    if (uflags & MS_BIND) {
+        if (!user_ptr_ok(usrc, 1))
+            return -E_FAULT;
+        char src[GNUOS_PATH_MAX];
+        r = path_abs(usrc, src);
+        if (r < 0)
+            return r;
+        r = resolve_final_symlink(src);
+        if (r < 0)
+            return r;
+        return vfs_mount_bind(abs, src);
     }
 
     /* Propagation-only mount: mount(NULL, tgt, NULL, MS_REC|MS_SHARED, NULL),
