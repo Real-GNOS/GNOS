@@ -192,10 +192,19 @@ static void fb_console_write(struct console *con, const char *t, unsigned n)
     if (c < 0)
         c = FBCON_KCON;
     for (unsigned i = 0; i < n; i++) {
-        if (t[i] == '\n')
-            fbcon_lf_on(c); /* a line feed, so X position is kept */
-        else if (t[i] != '\r')
-            fbcon_putc_on(c, t[i]);
+        if (t[i] == '\n') {
+            /*
+             * ONLCR, which is what a tty does to a kernel message in Linux:
+             * down one row *and* back to column 0.  Leaving the column where
+             * the last line ended (and swallowing the '\r' legacy callers
+             * write) made the next record start mid-row and wrap -- the
+             * "one line squeezes another into a line break" symptom.
+             */
+            fbcon_lf_on(c);
+            fbcon_putc_on(c, '\r');
+        } else {
+            fbcon_putc_on(c, t[i]); /* '\r' -> column 0, inside the ANSI parser */
+        }
     }
 }
 
@@ -337,6 +346,16 @@ static void cont_flush(uint64_t now)
 {
     if (!g_cont.open)
         return;
+    /*
+     * A record that is committed without a trailing '\n' makes the *next*
+     * record start on the same line: the console sinks then write two
+     * records into one row and the second one wraps.  Terminate here, once,
+     * for every path (explicit '\n', line-limit flush, owner switch, panic
+     * flush), so the ring never holds a half line.
+     */
+    if (g_cont.len < sizeof(g_cont.buf) - 1 &&
+        (g_cont.len == 0 || g_cont.buf[g_cont.len - 1] != '\n'))
+        g_cont.buf[g_cont.len++] = '\n';
     g_cont.buf[g_cont.len] = 0;
     commit_record(g_cont.buf, g_cont.len + 1, g_cont.level, g_cont.facility, LOG_FLAG_CONT, now);
     g_cont.open = 0;
@@ -460,17 +479,20 @@ static int console_drain(uint64_t upto, int force)
 
             if (force || ignore_loglevel || (con->flags & CON_IGNORE_LOGLEVEL) ||
                 h.level <= (uint8_t)console_loglevel) {
-                if (force) {
-                    con->write(con, text, tl - 1);
-                } else {
-                    char     line[LOG_LINE_MAX + 32];
-                    unsigned i    = format_ts(line, h.ts_nsec);
-                    unsigned tlen = tl - 1;
-                    if (i + tlen > sizeof(line))
-                        tlen = (unsigned)sizeof(line) - i;
-                    memcpy(line + i, text, tlen);
-                    con->write(con, line, i + tlen);
-                }
+                /*
+                 * Every sink that takes formatted records gets the same line:
+                 * "[    0.123456] text\n".  `force` (panic) means "ignore
+                 * loglevel", it does not mean "drop the timestamp" -- a panic
+                 * log with no timestamps cannot be lined up against a serial
+                 * capture, which is the only other copy that survives.
+                 */
+                char     line[LOG_LINE_MAX + 32];
+                unsigned i    = format_ts(line, h.ts_nsec);
+                unsigned tlen = tl - 1;
+                if (i + tlen > sizeof(line))
+                    tlen = (unsigned)sizeof(line) - i;
+                memcpy(line + i, text, tlen);
+                con->write(con, line, i + tlen);
             }
             con->idx = (con->idx + h.len) & g_log_mask;
             con->seq++;
@@ -725,8 +747,18 @@ void printk_deferred(const char *fmt, ...)
 
 /* Compatibility sink: raw text, possibly a fragment of a line.  All the old
  * dbg_puts/dbg_puts_hex/console_puts calls land here.  The debug port sees
- * the exact bytes immediately; the ring gets ONE clean KERN_INFO record per
- * newline-terminated line. */
+ * the exact bytes immediately; the ring gets ONE clean record per
+ * newline-terminated line.
+ *
+ * The record carries default_message_loglevel, not LOGLEVEL_INFO, and that
+ * distinction is the difference between "the screen shows the kernel talking"
+ * and "the screen shows nothing": with console_loglevel at its KERN_WARNING
+ * default, an INFO record (6) is filtered out of tty0/ttyS0 entirely, so every
+ * legacy line -- and its "[    0.000000] " prefix with it -- vanished from
+ * fbcon and serial while the byte-transparent 0xE9 port kept printing, which
+ * looks like "klog never reached the screen".  Default message level (4)
+ * passes the filter; a userspace /dev/kmsg relay that says "<6>" still does
+ * not, so journald forwarding cannot flood the VT. */
 void printk_compat_emit(const char *s, uint32_t len)
 {
     int                cpu;
@@ -738,13 +770,13 @@ void printk_compat_emit(const char *s, uint32_t len)
     cpu = printk_cpu();
     ctx = &g_pctx[cpu];
     if (ctx->context == PRINTK_CTX_NMI || ctx->recursion) {
-        safe_append(cpu, s, len, LOGLEVEL_INFO);
+        safe_append(cpu, s, len, default_message_loglevel);
         return;
     }
     spin_lock_irqsave(&logbuf_lock, &f);
     ctx->recursion = 1;
     debugcon_write_raw(s, len); /* byte-transparent, serialized */
-    cont_put(s, len, LOGLEVEL_INFO, 0, cpu, printk_clock());
+    cont_put(s, len, default_message_loglevel, 0, cpu, printk_clock());
     ctx->recursion = 0;
     spin_unlock_irqrestore(&logbuf_lock, f);
     printk_tail();
