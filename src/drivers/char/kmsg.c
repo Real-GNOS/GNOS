@@ -171,6 +171,15 @@ static int64_t kmsg_write(kmsg_cursor_t *c, const void *buffer, size_t size)
         if (c->wlen >= KMSG_WBUF - 1)
             kmsg_emit_line(c);
 
+        /* `i` ends at the newline index when one was consumed (break), or at
+         * `left` when the whole remainder buffered without one.  The +1 below
+         * skips past the newline ONLY in the former case; applying it
+         * unconditionally underflowed `left` (size_t) to SIZE_MAX whenever the
+         * write carried no trailing newline -- systemd's "<28>" priority-prefix
+         * segment is exactly that -- and while(left) spun forever walking `p`
+         * off the end of the kernel buffer.  That is the writev wedge that froze
+         * PID 1 before main(). */
+        int hit_nl = 0;
         for (i = 0; i < left; i++) {
             char ch = p[i];
             if (c->wlen == 0) {
@@ -185,11 +194,13 @@ static int64_t kmsg_write(kmsg_cursor_t *c, const void *buffer, size_t size)
             c->wbuf[c->wlen++] = ch;
             if (ch == '\n') {
                 kmsg_emit_line(c);
+                hit_nl = 1;
                 break;
             }
         }
-        p   += i + 1;
-        left -= i + 1;
+        size_t consumed = i + (hit_nl ? 1 : 0);
+        p   += consumed;
+        left -= consumed;
     }
     kfree(kbuf);
     return (int64_t)size;
