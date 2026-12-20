@@ -420,6 +420,24 @@ void tmpfs_parse_data(const char *data, uint64_t *size_bytes)
                 v = v * 10 + (uint64_t)(*num - '0');
                 num++;
             }
+            /* systemd mounts /run with size=20% — a percentage of physical
+             * RAM, not a byte count.  The old parser read the digits, ignored
+             * the '%', and stored size_limit = 20 BYTES, so every write to
+             * /run tripped the per-instance cap and returned ENOSPC (the
+             * "Cannot write /run/machine-id: No space left on device" halt).
+             * Resolve the percentage against the shared arena, which is this
+             * kernel's tmpfs ceiling, and clamp to it. */
+            if (*num == '%') {
+                extern uint64_t pmm_total_frames(void);
+                uint64_t total = pmm_total_frames() * 4096ull; /* frames -> bytes */
+                v = (v * total) / 100ull;
+                if (size_bytes)
+                    *size_bytes = v;
+                if (!comma)
+                    break;
+                p = comma + 1;
+                continue;
+            }
             uint64_t mul = 1;
             if (*num == 'k' || *num == 'K')      mul = 1024ull;
             else if (*num == 'm' || *num == 'M') mul = 1024ull * 1024;

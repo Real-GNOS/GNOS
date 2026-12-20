@@ -1644,6 +1644,24 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_remount(abs, flags);
     }
 
+    /* Propagation-only mount: mount(NULL, tgt, NULL, MS_REC|MS_SHARED, NULL),
+     * which systemd uses at boot to mark "/" shared so nspawn/container tooling
+     * works out of the box.  There is no source device and no fstype -- the call
+     * only changes how mounts under `tgt' propagate.  GNOS has no real mount
+     * propagation tree, so the honest answer is to accept the call and record the
+     * requested propagation mode on the mount's flags (readable back via
+     * mount_flags_for_path); without this the empty fstype fell through to
+     * vfs_find_fstype("") and answered ENODEV -- the "Failed to set up the root
+     * directory for shared mount propagation: No such device" warning.  A bare
+     * MS_MOVE is the one propagation-style flag that is NOT a no-op here (it
+     * relocates a mount); refuse it rather than silently drop the move. */
+    if ((uflags & (MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE)) && !ufs) {
+        if (uflags & MS_MOVE)
+            return -E_INVAL; /* relocation needs a real mount tree */
+        uint32_t prop = uflags & (MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE);
+        return vfs_set_mount_propagation(abs, prop);
+    }
+
     /* Type dispatch is the registry's job now -- one table lookup instead of
      * this strcmp chain, and the very same table fsopen(2) resolves through.
      * proc/sys/debug use the target path as their prefix (they used to ignore
@@ -1668,6 +1686,19 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             return -E_FAULT;
         mdata = (const char *)(uintptr_t)udata;
     }
+
+    /* An empty-fstype, no-source mount is a no-op on Linux: mount(NULL, tgt,
+     * NULL, flags, NULL) carries no filesystem to instantiate, it only restates
+     * mount options (propagation, remount, bind flags already handled above).
+     * GNOS has no mount-option store to update beyond the propagation branch, so
+     * accept it as success rather than letting the empty type fall through to
+     * vfs_find_fstype("") and answer ENODEV -- the residual "Failed to ... on
+     * /etc/machine-id ... No such device / Bad address" warnings systemd logs
+     * during mount_setup().  A non-empty type still goes through the registry and
+     * keeps its real ENODEV for an unknown filesystem. */
+    if (!fst[0] && !dev)
+        return 0;
+
     return vfs_mount_fs(abs, fst, dev, mdata);
 }
 

@@ -1852,6 +1852,44 @@ int vfs_mount_remount(const char *abs, uint32_t flags)
     return 0;
 }
 
+/* Record a mount-propagation mode on the mount covering `abs`.  GNOS keeps no
+ * real propagation tree (there is no peer group to propagate mounts through), so
+ * this only stores the requested mode in the mount's flag word where
+ * mount_flags_for_path() can read it back -- the honest minimum that lets
+ * systemd's boot-time mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL) succeed
+ * instead of failing with ENODEV.  The four propagation modes are mutually
+ * exclusive, so the new mode replaces any existing one; the other flag bits
+ * (MS_RDONLY, MS_NOSUID, ...) are preserved. */
+int vfs_set_mount_propagation(const char *abs, uint32_t prop)
+{
+    if (!abs || abs[0] != '/' || !prop)
+        return -E_INVAL;
+    const uint32_t modes = MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE;
+    if (prop & ~modes)
+        return -E_INVAL; /* only a pure propagation mode is accepted here */
+
+    if (strcmp(abs, "/") == 0) {
+        g_root_flags = (g_root_flags & ~modes) | prop;
+        dcache_flush();
+        return 0;
+    }
+    int best = -1, bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        int ml = (int)strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            ml > bestlen) {
+            best = i;
+            bestlen = ml;
+        }
+    }
+    if (best < 0)
+        return -E_INVAL; /* no mount covers this path */
+    g_mounts[best].flags = (g_mounts[best].flags & ~modes) | prop;
+    dcache_flush();
+    return 0;
+}
+
 static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)

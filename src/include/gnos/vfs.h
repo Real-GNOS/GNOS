@@ -478,6 +478,16 @@ int vfs_path_is_ro(const char *abs);
 int vfs_path_is_nosuid(const char *abs);
 int vfs_mount_remount(const char *abs, uint32_t flags);
 
+/* Record a mount-propagation mode (MS_SHARED/MS_PRIVATE/MS_SLAVE/MS_UNBINDABLE)
+ * on the mount covering `abs`, or the root mount for "/".  GNOS keeps no real
+ * propagation tree, so this only stores the mode in the mount's flag word for
+ * mount_flags_for_path() to read back -- enough for systemd's boot-time
+ * mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL) to succeed instead of ENODEV.
+ * The four modes are mutually exclusive; the new mode replaces any existing one
+ * and the other flag bits are preserved.  Returns 0, -E_INVAL on a bad path or
+ * a non-propagation flag, -E_INVAL when no mount covers the path. */
+int vfs_set_mount_propagation(const char *abs, uint32_t prop);
+
 /* The absolute path a descriptor names (for fchdir / relative openat).
  * Returns NULL if the handle is not open.  The pointer is into the open-file
  * table and only valid until the next VFS call. */

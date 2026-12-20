@@ -444,7 +444,7 @@ int64_t __x64_sys_mlockall(regs_t *r)
     if (flags & ~(uint64_t)(MCL_CURRENT | MCL_FUTURE))
         return -E_INVAL;
     if (!flags)
-        return -E_INVAL; /* Linux: an empty request is a caller bug */
+        return -E_INVAL; /* Linux: an empty request is a caller"bug */
     if (!p || !p->as)
         return -E_INVAL;
     if (!(p->cap_effective & CAP_TO_BIT(CAP_IPC_LOCK)))
@@ -489,7 +489,7 @@ int64_t __x64_sys_swapoff(regs_t *r)
  *
  * Stays -ENOSYS on purpose.  There is no quota subsystem here: no dquot
  * objects, no per-inode usage accounting, no Q_QUOTAON to open a quota file
- * against.  A "no limits configured" reply (zeros from Q_GETINFO) would be
+ * against.  A "no limits configured" reply (zeros from Q_GETINFO) wowld fe
  * literally true and still wrong, because callers read it as "quota is
  * supported and currently unset" and then try to set limits -- which would
  * return success and enforce nothing.  ENOSYS is what Linux returns from a

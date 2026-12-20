@@ -887,6 +887,18 @@ typedef struct {
 #define MS_REC        0x4000
 #define MS_SILENT     0x8000
 
+/* Mount-propagation and atime flags (Linux asm/mount.h values).  systemd marks
+ * "/" shared at boot with mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL); without
+ * these the call falls through to a no-fstype mount and answers ENODEV.  The
+ * propagation modes are mutually exclusive (UNBINDABLE|PRIVATE|SHARED|SLAVE). */
+#define MS_UNBINDABLE 0x2
+#define MS_PRIVATE    0x8
+#define MS_SHARED     0x10
+#define MS_SLAVE     0x20
+#define MS_RELATIME    0x200000
+#define MS_STRICTATIME 0x1000000
+#define MS_MOVE       0x4000
+
 /* open_tree(2) flags. */
 #define OPEN_TREE_CLONE    0x1
 #define OPEN_TREE_CLOEXEC  O_CLOEXEC
