@@ -11,6 +11,33 @@
 > 🚀 **这是你见过迄今为止最强的小学生开发的操作系统** —— 由一位**六年级学生**<del>独立</del> Vibe Coding 开发。
 > x86_64 真内核：SMP 多核 + EEVDF 现代调度器 + Linux ABI + 网络栈 + Wayland 桌面。
 
+<p align="center">
+  <b>🏆 已知世界上第一个由 AI 沉浸式编程写成的、用 C11 实现、且全部提交与内核源码中
+  Gemini / Claude / GPT 零署名，把 Debian 官方打包的 systemd 257.13
+  作为 host PID 1 推进到 <code>main()</code> 的 Unix-like 内核。</b>
+</p>
+
+> **这个头衔的每个限定词都能一条命令复核**（截至 2026-12-20，按此口径检索未见先例）：
+>
+> - **AI 沉浸式编程**（Vibe Coding）：人定架构、验收关卡与停止条件，AI 代理负责实现、
+>   跑 QEMU、读失败日志、改，人只在关卡处介入。**这个限定词不能省**——否则"三家零署名"
+>   会退化成无意义：Linux、xv6 任何一个人类写的内核也都对他三家零署名。
+> - **C11**：全内核由 `-std=gnu11` 构建，无 C++/Rust 内核路径
+>   （`grep -n -- '-std=' Makefile` → `Makefile:115`）。
+> - **御三家零署名**（只在"AI 写的"前提下才构成差异）：
+>   `git log --format='%an|%ae|%B' | grep -iE 'gemini|claude|gpt-|chatgpt|openai|anthropic'`
+>   与 `grep -rIl -iE 'gemini|claude|chatgpt|openai|anthropic' src/`
+>   **均为空**——202 条提交、`src/` 全部源码里没有任何 Gemini / Claude / GPT 署名或引用。
+>   实际署名的是 `AtomCode (Qwen4-35B-A3B / deepseek-v4-flash / glm5.3-flash)` 与
+>   opencode.ai 工具链；全部协作来源都留在 `Co-Authored-By` 里，一条没删。
+> - **systemd 到 `main()`**：Debian trixie 的 systemd 以 PID 1 进入 `main()` 并运行至退出，
+>   复测错误计数 0/0/1；**尚未到达 `multi-user.target`**——本行不夸这一步。
+>   过程、判据与残留见 [`docs/Systemd_state.md`](docs/Systemd_state.md)（基线 `aff69983`）。
+>
+> 已知最近的参照项目都**不落在这个口径内**：Ginux（Rust，2026-10-27，曾到 Rocky 10
+> `multi-user.target`，但独立内核阶段已封存于 `bootable-kernel` 分支，主分支改为
+> gVisor 式用户态中介层）；gdoct/vibeos（C++，约 115 个 syscall，不跑 systemd）。
+
 GNOS 是一个面向 x86_64 的教学型操作系统。它用约 11 万行自研代码（wc 口径；
 tokei 统计 C 代码约 6.9 万行）实现了一个
 尽可能贴近 Linux 的用户态 ABI，使得 **musl、BusyBox 1.38、GNU Bash 5.3 和
