@@ -62,6 +62,17 @@ typedef struct unix_sock {
      * hinges on this: without it the daemon cannot verify the client's
      * claimed uid and every session connection is refused. */
     uint32_t peer_pid, peer_uid, peer_gid;
+
+    /* SO_PASSCRED.  Linux stamps the sending task's credentials on every
+     * message and only decides at recvmsg() time whether to report them;
+     * doing it the same way keeps the credential of a message equal to the
+     * credentials of whoever actually wrote the bytes, not of whoever
+     * connected.  One slot, because the transport is a byte ring rather
+     * than a queue of records -- dbus and logind read one message at a
+     * time, which is the case this has to be right for. */
+    int         passcred;
+    int         has_cred;
+    unix_cred_t rx_cred;
 } unix_t;
 
 static unix_t g_unix[UNIX_MAX];
@@ -583,12 +594,29 @@ int32_t unix_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
     return unix_recv_data(s, buf, len, 0, 0);
 }
 
+/* Stamp the writing task's credentials on the receiving end.  Linux fills
+ * SCM_CREDENTIALS for every message once the receiver sets SO_PASSCRED, and
+ * does it for plain write(2) too, so this runs on both paths. */
+static void unix_stamp_cred(unix_t *s)
+{
+    proc_t *p;
+
+    if (!s->peer)
+        return;
+    p                    = proc_current();
+    s->peer->rx_cred.pid = p ? p->pid : 0;
+    s->peer->rx_cred.uid = p ? p->uid : 0;
+    s->peer->rx_cred.gid = p ? p->gid : 0;
+    s->peer->has_cred    = 1;
+}
+
 int32_t unix_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
 {
     (void)off;
     unix_t *s = unix_at(-2 - (int)(uintptr_t)n->priv);
     if (!s)
         return -E_BADF;
+    unix_stamp_cred(s);
     return unix_send_data(s, buf, len);
 }
 
@@ -608,17 +636,53 @@ int unix_sendmsg(int u, const void *buf, uint32_t len, const int *fds, int nfds)
         if (r < 0)
             return r;
     }
+    /* Stamp the sender's credentials on the receiving end.  This is what
+     * dbus's per-message check is built on: the daemon sets SO_PASSCRED and
+     * then trusts the uid it gets back, so stamping has to use the writing
+     * task's creds at write time. */
+    unix_stamp_cred(s);
     return unix_send_data(s, buf, len);
+}
+
+int unix_set_passcred(int u, int on)
+{
+    unix_t *s = unix_at(u);
+    if (!s)
+        return -E_BADF;
+    s->passcred = on != 0;
+    return 0;
+}
+
+int unix_get_passcred(int u)
+{
+    unix_t *s = unix_at(u);
+    if (!s)
+        return -E_BADF;
+    return s->passcred;
 }
 
 /* Returns bytes read, and fills `fds` (up to *nfds) with handles to
  * install in the receiver's table.  The caller owns them after this call.
  * MSG_PEEK leaves both data and fds queued. */
-int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags)
+int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags,
+                 unix_cred_t *cred)
 {
     unix_t *s = unix_at(u);
     if (!s)
         return -E_BADF;
+
+    if (cred) {
+        /* A zeroed credential with present=0 reads to userspace as "no
+         * SCM_CREDENTIALS cmsg", which is what a receiver that never set
+         * SO_PASSCRED must see. */
+        memset(cred, 0, sizeof(*cred));
+        if (s->passcred && s->has_cred) {
+            *cred = s->rx_cred;
+            cred->present = 1;
+            if (!(flags & MSG_PEEK))
+                s->has_cred = 0;
+        }
+    }
 
     if (!(flags & MSG_PEEK)) {
         int room = *nfds;

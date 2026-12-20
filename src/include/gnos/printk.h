@@ -46,7 +46,7 @@
 #define LOGLEVEL_INFO    6
 #define LOGLEVEL_DEBUG   7
 
-#define CONSOLE_LOGLEVEL_DEFAULT 7 /* show everything on consoles */
+#define CONSOLE_LOGLEVEL_DEFAULT 4 /* KERN_WARNING: a distro-style default */
 #define DEFAULT_MESSAGE_LOGLEVEL 4 /* printk() with no KERN_* prefix */
 #define MINIMUM_CONSOLE_LOGLEVEL 1
 
@@ -104,6 +104,9 @@ void register_console(struct console *con);
 void unregister_console(struct console *con);
 /* The framebuffer console is registered separately, once fbcon_init() ran. */
 void printk_register_fbcon_console(void);
+/* Spawn the [klogd] deferred-console thread and switch the emit path over to
+ * it.  Must run after proc_spawn_kthreadd().  Returns 0 on success. */
+int  printk_spawn_klogd(void);
 void console_unlock(void); /* [klogd]: drain pending records */
 int  printk_pending(void);
 

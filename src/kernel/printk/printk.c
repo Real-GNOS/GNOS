@@ -30,6 +30,7 @@
 #include <gnos/vmm.h> /* user_ptr_ok() */
 #include <gnos/serial8250.h>
 #include <gnos/fbcon.h>
+#include <gnos/proc.h>  /* [klogd]: sched_block_timeout() / PROC_BLOCKED */
 
 #define LOG_BUF_MAX  (256u * 1024u)
 #define LOG_ALIGN    8u
@@ -97,6 +98,13 @@ static uint64_t log_next_seq;
 static uint64_t syslog_seq;
 static uint64_t clear_seq;
 static uint64_t g_dropped;
+
+/* 顺序读取游标：record_copy() 原本对每个 seq 都从 log_first_idx 重新遍历，
+ * 而 syslog_read()/dev/kmsg 都是 seq 递增地读，整段日志因此是 O(N^2)。
+ * 缓存下一个要读的记录偏移，命中时 O(1)；命中条件由记录头里的 seq 校验，
+ * 环形覆盖或清环后自然失效并退回遍历。全程在 logbuf_lock 下访问。 */
+static uint64_t g_read_seq = UINT64_MAX;
+static uint32_t g_read_idx;
 
 static spinlock_t logbuf_lock;
 static spinlock_t console_lock;
@@ -171,12 +179,23 @@ static struct console g_serial_console = {
 
 static void fb_console_write(struct console *con, const char *t, unsigned n)
 {
+    /*
+     * Linux's tty0 rule: a kernel message is drawn on the *active* console, so
+     * it lands on whichever terminal the user is looking at.  Writing to
+     * console 0 unconditionally (as this did) meant the log painted a fixed
+     * cell buffer -- the one tty1 happened to own -- and destroyed that
+     * terminal's screen while leaving every other terminal's alone.
+     */
+    int c = fbcon_active();
+
     (void)con;
+    if (c < 0)
+        c = FBCON_KCON;
     for (unsigned i = 0; i < n; i++) {
         if (t[i] == '\n')
-            fbcon_putc('\n');  /* Use putc to ensure newline resets X position */
+            fbcon_lf_on(c); /* a line feed, so X position is kept */
         else if (t[i] != '\r')
-            fbcon_putc(t[i]);
+            fbcon_putc_on(c, t[i]);
     }
 }
 
@@ -483,6 +502,89 @@ void console_unlock(void)
     console_lock_flush(log_next_seq, 0);
 }
 
+/* The [klogd] deferred-console thread (proc.c spawns it after kthreadd):
+ * drain pending records into the consoles, then sleep until the next
+ * wake_up_klogd() / printk_tick() re-arm.  The timeout backstop is what
+ * keeps the consoles current when a wake raced the park: the CAS in
+ * proc_try_wake_klogd() can only fire on a task already marked
+ * PROC_BLOCKED, so a printk that lands between the drain and the park
+ * would otherwise sit until the next message arrives. */
+static void klogd_main(void *arg)
+{
+    (void)arg;
+    unsigned long loops = 0, wakes = 0, drained = 0;
+    for (;;) {
+        while (printk_pending()) {
+            console_unlock();
+            drained++;
+        }
+        loops++;
+        /* DIAG: byte-transparent liveness/rate proof for the deferred loop;
+         * remove once the fbcon stall is root-caused. */
+        if ((loops & 0x3F) == 1) {
+            char b[48];
+            int  n = 0;
+            const char *pre = "KLOGD loops=";
+            for (const char *p = pre; *p; p++)
+                b[n++] = *p;
+            uint64_t v = loops;
+            char     tmp[24];
+            int     tn = 0;
+            if (!v)
+                tmp[tn++] = '0';
+            while (v) {
+                tmp[tn++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            while (tn)
+                b[n++] = tmp[--tn];
+            b[n++] = ' ';
+            b[n++] = 'w';
+            b[n++] = '=';
+            v = wakes;
+            tn = 0;
+            if (!v)
+                tmp[tn++] = '0';
+            while (v) {
+                tmp[tn++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            while (tn)
+                b[n++] = tmp[--tn];
+            b[n++] = ' ';
+            b[n++] = 'd';
+            b[n++] = '=';
+            v = drained;
+            tn = 0;
+            if (!v)
+                tmp[tn++] = '0';
+            while (v) {
+                tmp[tn++] = (char)('0' + (v % 10));
+                v /= 10;
+            }
+            while (tn)
+                b[n++] = tmp[--tn];
+            b[n++] = '\n';
+            debugcon_write_raw(b, (unsigned)n);
+        }
+        wakes++;
+        sched_block_timeout(WAIT_KLOGD, 1);
+    }
+}
+
+/* Spawn [klogd] and hand its proc_t to the drain machinery.  Must run
+ * after proc_spawn_kthreadd(): kthread_create() only queues work for PID 2
+ * to execute.  Returns 0 on success. */
+int printk_spawn_klogd(void)
+{
+    proc_t *p = kthread_create("klogd", klogd_main, NULL);
+    if (!p)
+        return -1;
+    printk_set_klogd(p);
+    printk_deferred_enable(); /* switch the emit path off the synchronous drain */
+    return 0;
+}
+
 void register_console(struct console *con)
 {
     unsigned long f, f2;
@@ -687,8 +789,10 @@ int printk_parse_param(const char *tok)
         return 1;
     }
     if (!strcmp(tok, "ignore_loglevel")) {
+        /* "Show everything" is now stronger than the default level, so it has
+         * to name the loudest level instead of reusing the default one. */
         ignore_loglevel  = 1;
-        console_loglevel = CONSOLE_LOGLEVEL_DEFAULT;
+        console_loglevel = LOGLEVEL_DEBUG;
         return 1;
     }
     if (!strcmp(tok, "quiet")) {
@@ -749,6 +853,7 @@ void printk_init(const char *cmdline)
     ignore_loglevel          = 0;
     spin_lock_init(&logbuf_lock);
     spin_lock_init(&console_lock);
+    g_read_seq = UINT64_MAX; /* 清环后序号会复用，顺序读缓存必须失效 */
     printk_parse_cmdline(cmdline);
     g_deferred     = 0;
     g_panicking    = 0;
@@ -847,34 +952,56 @@ uint64_t printk_next_seq(void)
     return log_next_seq;
 }
 
+/* 调用者持 logbuf_lock：求出 seq 对应记录在环里的字节偏移。
+ * 顺序读取（上一个记录的下一个）直接走 g_read_idx，命中即 O(1)。 */
+static int record_index(uint64_t seq, uint32_t *idx)
+{
+    struct printk_log h;
+    uint64_t          s;
+
+    if (seq < log_first_seq || seq >= log_next_seq)
+        return 0;
+    if (log_next_seq - seq > 1000000ULL)
+        return 0;
+
+    if (seq == g_read_seq) {
+        ring_copy_out(g_read_idx, &h, sizeof(h));
+        if (h.seq == seq && h.len && h.len <= g_log_buf_len) {
+            *idx = g_read_idx;
+            return 1;
+        }
+    }
+
+    s    = log_first_seq;
+    *idx = log_first_idx;
+    while (s < seq) {
+        ring_copy_out(*idx, &h, sizeof(h));
+        if (h.len == 0 || h.len > g_log_buf_len)
+            return 0;
+        *idx = (*idx + h.len) & g_log_mask;
+        s++;
+    }
+    return 1;
+}
+
 static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg, int with_ts)
 {
     struct printk_log h;
     char              text[LOG_LINE_MAX];
     uint32_t          idx, tl;
-    uint64_t          s;
 
     if (cap == 0)
         return 0;
     if (seq < log_first_seq)
         seq = log_first_seq;
-    if (seq >= log_next_seq)
+    if (!record_index(seq, &idx))
         return 0;
-    if (log_next_seq - seq > 1000000ULL)
-        return 0;
-
-    idx = log_first_idx;
-    s   = log_first_seq;
-    while (s < seq) {
-        ring_copy_out(idx, &h, sizeof(h));
-        if (h.len == 0 || h.len > g_log_buf_len)
-            return 0;
-        idx = (idx + h.len) & g_log_mask;
-        s++;
-    }
     ring_copy_out(idx, &h, sizeof(h));
     if (h.len == 0 || h.len > g_log_buf_len || h.text_len == 0)
         return 0;
+    /* 下一次顺序读直接命中；记录被覆盖/清环时头部 seq 校验会让它自动失效。 */
+    g_read_seq = seq + 1;
+    g_read_idx = (idx + h.len) & g_log_mask;
     tl = h.text_len;
     if (tl > sizeof(text))
         tl = sizeof(text);
@@ -898,9 +1025,12 @@ static int record_copy(uint64_t seq, char *out, unsigned cap, int kmsg, int with
         return (int)n;
     }
     {
+        /* Third field is microseconds since boot, not nanoseconds: journald
+         * parses this as usec (kmsg_dump/kmsg printk do the same division),
+         * and a ns value makes every entry land about 1000x in the future. */
         int n =
             snprintf(out, cap, "%u,%llu,%llu,%u;%s\n", (unsigned)h.level, (unsigned long long)h.seq,
-                     (unsigned long long)h.ts_nsec, (unsigned)h.flags, text);
+                     (unsigned long long)(h.ts_nsec / 1000), (unsigned)h.flags, text);
         if (n <= 0)
             return 0;
         return (n > (int)cap) ? (int)cap : n;
@@ -1027,6 +1157,7 @@ static int64_t syslog_clear_all(void)
     syslog_seq                   = 0;
     clear_seq                    = 0;
     g_dropped                    = 0;
+    g_read_seq                   = UINT64_MAX;
     g_cont.open                  = 0;
     g_cont.len                   = 0;
     for (con = g_consoles; con; con = con->next) {

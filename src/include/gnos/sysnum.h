@@ -829,6 +829,7 @@ typedef struct {
 #define STATX_MNT_ID      0x1000
 #define STATX_DIOALIGN    0x2000
 #define STATX_BTIME       0x0800
+#define STATX_ATTR_MOUNT_ROOT 0x00002000 /* stx_attributes bit */
 
 /*
  * Reading a directory descriptor yields a whole number of these records
@@ -885,6 +886,18 @@ typedef struct {
 #define MS_BIND       0x1000
 #define MS_REC        0x4000
 #define MS_SILENT     0x8000
+
+/* Mount-propagation and atime flags (Linux asm/mount.h values).  systemd marks
+ * "/" shared at boot with mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL); without
+ * these the call falls through to a no-fstype mount and answers ENODEV.  The
+ * propagation modes are mutually exclusive (UNBINDABLE|PRIVATE|SHARED|SLAVE). */
+#define MS_UNBINDABLE 0x2
+#define MS_PRIVATE    0x8
+#define MS_SHARED     0x10
+#define MS_SLAVE     0x20
+#define MS_RELATIME    0x200000
+#define MS_STRICTATIME 0x1000000
+#define MS_MOVE       0x4000
 
 /* open_tree(2) flags. */
 #define OPEN_TREE_CLONE    0x1
@@ -1013,6 +1026,14 @@ typedef struct {
 #define EXT2_SUPER_MAGIC 0xEF53
 #define TMPFS_MAGIC      0x01021994
 #define PROC_SUPER_MAGIC 0x9FA0
+#define SYSFS_MAGIC       0x62656572
+#define CGROUP2_SUPER_MAGIC 0x63677270
+#define DEBUGFS_MAGIC     0x64626720
+#define SECURITYFS_MAGIC  0x73636673
+#define SMACKFS_MAGIC     0x43415d53
+#define PSTORE_MAGIC      0x6165676c
+#define BPF_FS_MAGIC      0xcafe4a11
+#define DEVPTS_SUPER_MAGIC 0x1cd1
 
 /*
  * sysinfo(99).  Linux's struct sysinfo on 64-bit: no padding needed because
@@ -1055,6 +1076,7 @@ typedef struct {
 #define AT_CLKTCK 17
 #define AT_SECURE 23
 #define AT_RANDOM 25
+#define AT_EXECFN 31
 
 /* ---- prctl() option numbers ------------------------------------------- */
 #define PR_SET_NO_NEW_PRIVS 38
@@ -1172,7 +1194,11 @@ struct sock_filter {
 
 #define SYS_fallocate 285
 
-#define SYS_rseq 386
+/* 334, not 386: 386 belongs to no x86-64 syscall, so the entry pointed at a
+ * hole in sys_call_table and every rseq() landed in the ENOSYS logger.  glibc
+ * registers rseq during startup and treats ENOSYS as "fall back to atomics",
+ * which is why nothing noticed. */
+#define SYS_rseq 334
 
 #define SYS_epoll_pwait2 441
 

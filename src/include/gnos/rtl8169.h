@@ -12,7 +12,7 @@
  * drivers/net/ethernet/realtek/rtl8169.c (Copyright (C) 2020 ViudiraTech,
  * Apache-2.0), reworked for GNOS: no worker kthread, no net_device_t, and no
  * private IRQ slots.  The IP stack pulls frames with nic_recv(); the IRQ
- * handler only acknowledges the card and nudges net_poll().
+ * handler only acknowledges the card and calls net_schedule().
  */
 #ifndef GNOS_RTL8169_H
 #define GNOS_RTL8169_H

@@ -50,9 +50,21 @@
 
 void vfs_kernfs_init(void);
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt);
+static uint8_t dev_kind_to_dt(int kind);
+static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel);
+static int      pipe_holds_rd(int flags);
+static int      pipe_holds_wr(int flags);
+static int      dev_symlink_readdir(const char *dir, uint32_t want, uint32_t *idx,
+                                    char *name, uint8_t *dt);
+int             vfs_dev_symlink_remove(const char *path);
 
 typedef struct {
     int      used;
+    int      named;   /* 1 = a tmpfs FIFO owns this buffer.  Its directory
+                       * entry outlives every descriptor, so only unlink()
+                       * may start the release. */
+    int      fds;     /* open-file descriptions on a named FIFO */
+    int      zombie;  /* unlinked while still open: recycle on last close */
     int      readers; /* references held on the read end  */
     int      writers; /* references held on the write end */
     uint32_t head, tail, count;
@@ -65,6 +77,10 @@ typedef struct {
     uint64_t   pos;
     int        flags;
     char       path[VFS_PATH_MAX]; /* absolute path this descriptor names */
+    uint64_t   mnt_id; /* mount id resolved at open; statx(STATX_MNT_ID) and
+                        * /proc/<pid>/fdinfo's "mnt_id:" report this, which is
+                        * how systemd's path_is_mount_point() tells a mount
+                        * point from a plain directory under it. */
 } vfs_file_t;
 
 /* Storage for the boot volume, plus "which volume sits at / right now": the
@@ -259,6 +275,12 @@ static unsigned   g_dev_count;
 
 static vfs_file_t g_files[VFS_MAX_FILES];
 static pipe_t     g_pipes[VFS_MAX_PIPES];
+/* Named FIFOs get their own budget.  They used to draw from g_pipes, and a
+ * FIFO holds its buffer from mkfifo() until unlink(): sixteen mkfifo() calls
+ * emptied the sixteen-slot anonymous pool, which is what g_spawn() takes its
+ * close-on-exec error pipe from -- so creating FIFOs could stop the system
+ * from exec'ing anything.  Separate arrays make that impossible by shape. */
+static pipe_t     g_fifos[VFS_MAX_FIFOS];
 
 /* Map the ext2 driver's failure codes onto the errno the caller expects. */
 static int fs_errno(int e)
@@ -458,6 +480,56 @@ static int32_t pipe_node_write(vfs_node_t *n, uint64_t off, const void *buf, uin
 
 static const vfs_ops_t g_pipe_ops = {.read = pipe_node_read, .write = pipe_node_write};
 
+/* A named FIFO is a tmpfs node whose priv is a pipe buffer from the same
+ * pool vfs_pipe() uses.  The ops are the ones above, so read/write on an
+ * opened FIFO behave exactly like the two ends of an anonymous pipe. */
+void *vfs_fifo_alloc(void)
+{
+    for (int i = 0; i < VFS_MAX_FIFOS; i++)
+        if (!g_fifos[i].used) {
+            pipe_t *p = &g_fifos[i];
+            p->used    = 1;
+            p->named   = 1;
+            p->fds     = 0;
+            p->zombie  = 0;
+            /* A FIFO just created has nobody on either end: that is what
+             * makes read() see EOF and write() see EPIPE until somebody
+             * opens it.  open() adds the ends, vfs_file_unref() removes
+             * them, and only vfs_fifo_free() ever clears the buffer. */
+            p->readers = 0;
+            p->writers = 0;
+            p->head = p->tail = p->count = 0;
+            return p;
+        }
+    return NULL;
+}
+
+void vfs_fifo_free(void *pipe)
+{
+    if (!pipe)
+        return;
+    pipe_t *p = (pipe_t *)pipe;
+    /* unlink() drops the directory entry, not the FIFO itself: a reader that
+     * still holds an fd has to keep reading this buffer (POSIX: an unlinked
+     * FIFO lives until the last descriptor closes).  Defer the recycle and
+     * let the last close do it.  node_free() clears the tmpfs pointer, so
+     * nothing else can reach this slot in the meantime. */
+    if (p->fds > 0) {
+        p->zombie = 1;
+        return;
+    }
+    p->used = 0;
+    p->named = 0;
+    p->fds = p->zombie = 0;
+    p->readers = p->writers = 0;
+    p->head = p->tail = p->count = 0;
+}
+
+const vfs_ops_t *vfs_fifo_ops(void)
+{
+    return &g_pipe_ops;
+}
+
 int vfs_init(uint8_t *img, uint32_t img_size)
 {
     memset(&g_boot_fs, 0, sizeof(g_boot_fs));
@@ -540,6 +612,18 @@ static uint32_t dev_decode_minor(uint64_t dev)
 
 int vfs_mknod(const char *path, uint32_t mode, uint64_t dev)
 {
+    /* S_IFIFO: a named FIFO lives in a tmpfs mount (systemd's ListenFIFO=
+     * creates /run/initctl with mkfifo).  It is a real pipe node -- open()
+     * yields the same g_pipe_ops an anonymous pipe uses -- not a regular
+     * file pretending to be one. */
+    if ((mode & 0xF000) == 0x1000) {
+        char     rel[GNUOS_PATH_MAX];
+        tmpfs_t *tfs = vfs_route_tmpfs(path, rel);
+        if (!tfs)
+            return -E_NODEV;
+        return tmpfs_create_fifo(tfs, rel, mode & 07777);
+    }
+
     char       name[VFS_NAME_MAX];
     uint32_t   maj  = dev_decode_major(dev);
     uint32_t   min  = dev_decode_minor(dev);
@@ -689,12 +773,44 @@ static int kfn_cgroup_readdir(const char *abs, const char *rel, uint32_t idx, ch
     return cgfs_readdir(rel, idx, name, dt);
 }
 
+/* A device name may carry a '/', e.g. "dri/card0" or "pts/3".  Those
+ * components are implicit directories under the flat /dev registry; this
+ * helper says whether `p` (relative to /dev, no leading slash) is such a
+ * directory.  "shm" and "pts" are always present as mount points even before
+ * systemd mounts anything on them -- Linux's devtmpfs exposes them too. */
+static int dev_is_implicit_dir(const char *p)
+{
+    if (!p || !*p)
+        return 1;
+    if (strcmp(p, "shm") == 0 || strcmp(p, "pts") == 0)
+        return 1;
+    size_t plen = strlen(p);
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        const char *n = g_dev[i].name;
+        if (strncmp(n, p, plen) == 0 && n[plen] == '/')
+            return 1;
+    }
+    return 0;
+}
+
+/* Copy the last component of a '/'-separated name into `out`. */
+static void dev_leaf_name(const char *p, char *out)
+{
+    const char *leaf = p;
+    for (const char *q = p; *q; q++)
+        if (*q == '/')
+            leaf = q + 1;
+    size_t n = strlen(leaf);
+    if (n >= VFS_NAME_MAX)
+        n = VFS_NAME_MAX - 1;
+    memcpy(out, leaf, n);
+    out[n] = 0;
+}
+
 static int kfn_dev_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
 {
+    (void)abs;
     (void)follow;
-    /* /dev/shm is POSIX shared memory: let the tmpfs routing below win. */
-    if (strcmp(rel, "/shm") == 0 || strncmp(rel, "/shm/", 5) == 0)
-        return -E_INVAL;
     if (!strcmp(rel, "/")) {
         memset(out, 0, sizeof(*out));
         strncpy(out->name, "dev", VFS_NAME_MAX - 1);
@@ -702,18 +818,141 @@ static int kfn_dev_resolve(const char *abs, const char *rel, int follow, vfs_nod
         out->mode = 0755;
         return 0;
     }
-    vfs_node_t *d = dev_lookup(rel + 1);
-    if (!d)
-        return -E_NOENT;
-    *out = *d;
-    return 0;
+    const char *p = rel + 1;
+    vfs_node_t *d = dev_lookup(p);
+    if (d) {
+        *out = *d;
+        dev_leaf_name(p, out->name);
+        return 0;
+    }
+    if (dev_is_implicit_dir(p)) {
+        memset(out, 0, sizeof(*out));
+        dev_leaf_name(p, out->name);
+        out->kind = VFS_DIR;
+        out->mode = 0755;
+        return 0;
+    }
+    return -E_NOENT;
 }
 static int kfn_dev_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
 {
     (void)abs;
-    if (strcmp(rel, "/shm") == 0 || strncmp(rel, "/shm/", 5) == 0)
-        return -E_INVAL; /* POSIX shm subtree belongs to its tmpfs mount */
     return devtmpfs_readdir(rel, idx, name, dt);
+}
+
+/* systemd mounts several LSM/pseudo filesystems it only needs to exist as
+ * empty directories (securityfs, smackfs, pstore, bpf).  One shared pair of
+ * callbacks serves them all: the root is a directory, every child is absent
+ * until a real generator is written for it. */
+static void kfn_emptyfs_root_name(const char *abs, char *name)
+{
+    const char *leaf = abs;
+    for (const char *p = abs; *p; p++)
+        if (*p == '/' && p[1])
+            leaf = p + 1;
+    size_t n = strlen(leaf);
+    if (n >= VFS_NAME_MAX)
+        n = VFS_NAME_MAX - 1;
+    memcpy(name, leaf, n);
+    name[n] = 0;
+}
+
+static int kfn_emptyfs_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)follow;
+    if (rel && strcmp(rel, "/") != 0)
+        return -E_NOENT;
+    memset(out, 0, sizeof(*out));
+    kfn_emptyfs_root_name(abs, out->name);
+    out->kind = VFS_DIR;
+    out->mode = 0755;
+    return 0;
+}
+
+static int kfn_emptyfs_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)abs;
+    (void)rel;
+    if (idx == 0) {
+        strcpy(name, ".");
+        *dt = 4;
+        return 0;
+    }
+    if (idx == 1) {
+        strcpy(name, "..");
+        *dt = 4;
+        return 0;
+    }
+    return -E_NOENT;
+}
+
+/* devpts is the mount systemd puts on /dev/pts.  GNOS keeps pty slaves in
+ * the flat device registry as "pts/N"; devpts must expose the same nodes so
+ * mounting it does not hide them.  /dev/pts/ptmx aliases /dev/ptmx. */
+static int kfn_devpts_resolve(const char *abs, const char *rel, int follow, vfs_node_t *out)
+{
+    (void)abs;
+    (void)follow;
+    if (!rel || strcmp(rel, "/") == 0) {
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, "pts", VFS_NAME_MAX - 1);
+        out->kind = VFS_DIR;
+        out->mode = 0755;
+        return 0;
+    }
+    const char *p = rel + 1;
+    if (strchr(p, '/'))
+        return -E_NOENT;
+
+    char devname[VFS_NAME_MAX];
+    if (strcmp(p, "ptmx") == 0) {
+        strncpy(devname, "ptmx", VFS_NAME_MAX - 1);
+    } else {
+        size_t n = strlen(p);
+        if (n + 4 >= VFS_NAME_MAX)
+            return -E_NOENT;
+        memcpy(devname, "pts/", 4);
+        memcpy(devname + 4, p, n + 1);
+    }
+    vfs_node_t *d = dev_lookup(devname);
+    if (!d)
+        return -E_NOENT;
+    *out = *d;
+    strncpy(out->name, p, VFS_NAME_MAX - 1);
+    return 0;
+}
+
+static int kfn_devpts_readdir(const char *abs, const char *rel, uint32_t idx, char *name, uint8_t *dt)
+{
+    (void)abs;
+    if (rel && strcmp(rel, "/") != 0)
+        return -E_NOENT;
+    if (idx == 0) {
+        strcpy(name, ".");
+        *dt = 4;
+        return 0;
+    }
+    if (idx == 1) {
+        strcpy(name, "..");
+        *dt = 4;
+        return 0;
+    }
+    uint32_t want = idx - 2;
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        const char *n = g_dev[i].name;
+        if (strncmp(n, "pts/", 4) != 0)
+            continue;
+        const char *rest = n + 4;
+        if (!*rest || strchr(rest, '/'))
+            continue;
+        if (want-- == 0) {
+            strncpy(name, rest, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            *dt = dev_kind_to_dt(g_dev[i].kind);
+            return 0;
+        }
+    }
+    return -E_NOENT;
 }
 
 void vfs_kernfs_init(void)
@@ -724,6 +963,11 @@ void vfs_kernfs_init(void)
     kernfs_register("/sys", kfn_sys_resolve, kfn_sys_readdir);
     kernfs_register("/debug", kfn_debug_resolve, kfn_debug_readdir);
     kernfs_register("/dev", kfn_dev_resolve, kfn_dev_readdir);
+    kernfs_register("/sys/kernel/security", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/sys/fs/smackfs", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/sys/fs/pstore", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/sys/fs/bpf", kfn_emptyfs_resolve, kfn_emptyfs_readdir);
+    kernfs_register("/dev/pts", kfn_devpts_resolve, kfn_devpts_readdir);
 }
 
 /* ---- mount table ------------------------------------------------------
@@ -801,6 +1045,19 @@ static void mount_init_meta(int idx, uint64_t parent_id)
     g_mounts[idx].refs      = 0;
 }
 
+static vfs_file_t *get(int h); /* defined further down; needed by vfs_file_mnt_id */
+
+/* The mount id an open descriptor belongs to.  Resolved once at open (via
+ * mount_id_for_path) and cached in the file slot, so a statx read never
+ * re-walks the table and a descriptor's id stays stable across later mounts.
+ * This is the same number statx(STATX_MNT_ID) reports and the one systemd's
+ * path_is_mount_point() compares between a path and its parent. */
+uint64_t vfs_file_mnt_id(int h)
+{
+    vfs_file_t *f = get(h);
+    return f ? f->mnt_id : GNOS_ROOT_MOUNT_ID;
+}
+
 /*
  * Block I/O shims.  The device node travels in the blkio ctx (a vfs_node_t *),
  * so these serve every volume equally -- the root one mounted straight from a
@@ -823,27 +1080,116 @@ static int32_t bfs_blk_write(void *ctx, uint64_t off, const void *buf, uint32_t 
  * (vfs_node_t.vol), so there is nothing volume-specific left to duplicate.
  * The old g_bfs_* pair existed only to hardcode a second filesystem. */
 
-/* Return the tmpfs instance (if any) that owns `abs`, choosing the longest
- * matching mount prefix, and write the path relative to that instance's root
- * into `rel` (always begins with '/').  Returns NULL when `abs` is on no
- * mount. */
-/* devtmpfs readdir: enumerate the live registry by index -- every device
- * the drivers registered is visible, nothing else is. */
+static uint8_t dev_kind_to_dt(int kind)
+{
+    return kind == VFS_BLOCKDEV ? 6 /* DT_BLK */
+           : kind == VFS_DIR    ? 4 /* DT_DIR */
+                                : 2 /* DT_CHR */;
+}
+
+/* If `full` (a device name, '/' separated) has an immediate child below
+ * directory `dir` (relative to /dev, no leading slash), write that child's
+ * name and d_type and return 1.  An intermediate component is a directory,
+ * the final one takes the device's own type. */
+static int dev_child_name(const char *dir, const char *full, int kind, char *child, uint8_t *dt)
+{
+    size_t dl = strlen(dir);
+    const char *rest;
+    if (dl == 0) {
+        rest = full;
+    } else {
+        if (strncmp(full, dir, dl) != 0 || full[dl] != '/')
+            return 0;
+        rest = full + dl + 1;
+    }
+    if (!*rest)
+        return 0;
+
+    const char *slash = rest;
+    while (*slash && *slash != '/')
+        slash++;
+    size_t cl = (size_t)(slash - rest);
+    if (cl >= VFS_NAME_MAX)
+        cl = VFS_NAME_MAX - 1;
+    memcpy(child, rest, cl);
+    child[cl] = 0;
+    *dt = (*slash == '/') ? 4 /* DT_DIR */ : dev_kind_to_dt(kind);
+    return 1;
+}
+
+/* devtmpfs readdir: enumerate the live registry by index.  Device names with
+ * a '/' expose their components as directories ("dri/card0" shows "card0"
+ * inside "dri"), "shm" and "pts" are always present as mount points, and
+ * duplicate components contributed by several devices are emitted once. */
 int devtmpfs_readdir(const char *mntrel, uint32_t pos, char *name, uint8_t *dt)
 {
-    (void)mntrel; /* the flat dev table has no per-mount view */
-    uint32_t idx = 0;
-    for (unsigned i = 0; i < g_dev_count; i++) {
-        if (idx++ < pos)
-            continue;
-        strncpy(name, g_dev[i].name, VFS_NAME_MAX - 1);
-        name[VFS_NAME_MAX - 1] = 0;
-        *dt                    = g_dev[i].kind == VFS_BLOCKDEV ? 6 /* DT_BLK */
-                                 : g_dev[i].kind == VFS_DIR    ? 4 /* DT_DIR */
-                                                               : 2 /* DT_CHR */;
+    if (pos == 0) {
+        strcpy(name, ".");
+        *dt = 4;
         return 0;
     }
-    return -1;
+    if (pos == 1) {
+        strcpy(name, "..");
+        *dt = 4;
+        return 0;
+    }
+    const char *dir = (mntrel && mntrel[0] == '/') ? mntrel + 1 : (mntrel ? mntrel : "");
+    uint32_t    want = pos - 2;
+    uint32_t    idx  = 0;
+
+    for (unsigned i = 0; i < g_dev_count; i++) {
+        char    cname[VFS_NAME_MAX];
+        uint8_t cdt;
+        if (!dev_child_name(dir, g_dev[i].name, g_dev[i].kind, cname, &cdt))
+            continue;
+        int dup = 0;
+        for (unsigned j = 0; j < i; j++) {
+            char    pname[VFS_NAME_MAX];
+            uint8_t pdt;
+            if (dev_child_name(dir, g_dev[j].name, g_dev[j].kind, pname, &pdt) &&
+                strcmp(pname, cname) == 0) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        if (idx++ == want) {
+            strncpy(name, cname, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            *dt                    = cdt;
+            return 0;
+        }
+    }
+
+    if (dev_symlink_readdir(dir, want, &idx, name, dt))
+        return 0;
+
+    /* Mount-point directories exist even when nothing is mounted on them. */
+    if (!dir[0]) {
+        static const char *const synth[] = {"shm", "pts"};
+        for (unsigned s = 0; s < 2; s++) {
+            int dup = 0;
+            for (unsigned j = 0; j < g_dev_count; j++) {
+                char    pname[VFS_NAME_MAX];
+                uint8_t pdt;
+                if (dev_child_name(dir, g_dev[j].name, g_dev[j].kind, pname, &pdt) &&
+                    strcmp(pname, synth[s]) == 0) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+            if (idx++ == want) {
+                strncpy(name, synth[s], VFS_NAME_MAX - 1);
+                name[VFS_NAME_MAX - 1] = 0;
+                *dt                    = 4;
+                return 0;
+            }
+        }
+    }
+    return -E_NOENT;
 }
 
 /* Longest mount prefix of any type that covers `abs', or 0 if none does.
@@ -868,7 +1214,12 @@ static size_t mount_prefix_len(const char *abs)
     return best;
 }
 
-static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
+/* Return the explicit tmpfs mount that owns `abs`, choosing the longest
+ * matching mount prefix, and write the path relative to that mount's root
+ * into `rel` (always begins with '/').  Returns NULL when `abs` is on no
+ * explicit tmpfs mount.  Kept separate from vfs_route_tmpfs() so callers can
+ * check a real tmpfs mount before the kernfs pseudo-filesystem layer. */
+static tmpfs_t *vfs_route_tmpfs_explicit(const char *abs, char *rel)
 {
     tmpfs_t *best    = NULL;
     int      bestlen = -1;
@@ -893,16 +1244,24 @@ static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
             }
         }
     }
+    return best;
+}
+
+static tmpfs_t *vfs_route_tmpfs(const char *abs, char *rel)
+{
+    tmpfs_t *best = vfs_route_tmpfs_explicit(abs, rel);
+    if (best)
+        return best;
 
     /* A tmpfs root has no mount entry to match (its prefix would be "/",
      * which the loop above cannot express); it is the last resort instead.
      * Every path that no other mount claims belongs to it. */
-    if (!best && g_root_tfs && !mount_prefix_len(abs)) {
+    if (g_root_tfs && !mount_prefix_len(abs)) {
         strncpy(rel, abs, GNUOS_PATH_MAX - 1);
         rel[GNUOS_PATH_MAX - 1] = 0;
         return g_root_tfs;
     }
-    return best;
+    return NULL;
 }
 
 /* Is `abs` under a cgroup mount?  Same longest-prefix rule as
@@ -971,9 +1330,19 @@ int vfs_mount_devtmpfs(const char *path)
 {
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
-    for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, path) == 0)
+    for (int i = 0; i < g_mount_count; i++) {
+        if (strcmp(g_mounts[i].mnt, path) == 0) {
+            /* The boot path already exposes devtmpfs at /dev; a later
+             * mount(2) of the same type there (systemd does this) succeeds
+             * idempotently instead of failing with EBUSY/EEXIST. */
+            if (g_mounts[i].type == MT_DEV) {
+                if (strcmp(path, "/dev") == 0)
+                    kernfs_mount("/dev");
+                return 0;
+            }
             return -E_EXIST;
+        }
+    }
 
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
@@ -993,9 +1362,17 @@ int vfs_mount_cgroupfs(const char *path)
 {
     if (g_mount_count >= MAX_MOUNTS)
         return -E_NFILE;
-    for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, path) == 0)
+    for (int i = 0; i < g_mount_count; i++) {
+        if (strcmp(g_mounts[i].mnt, path) == 0) {
+            /* cgroup2 is a singleton hierarchy already attached by init. */
+            if (g_mounts[i].type == MT_CGROUP) {
+                if (strcmp(path, "/sys/fs/cgroup") == 0)
+                    kernfs_mount("/sys/fs/cgroup");
+                return 0;
+            }
             return -E_EXIST;
+        }
+    }
     strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     g_mounts[g_mount_count].type                    = MT_CGROUP;
@@ -1491,16 +1868,62 @@ int vfs_mount_remount(const char *abs, uint32_t flags)
     return 0;
 }
 
+/* Record a mount-propagation mode on the mount covering `abs`.  GNOS keeps no
+ * real propagation tree (there is no peer group to propagate mounts through), so
+ * this only stores the requested mode in the mount's flag word where
+ * mount_flags_for_path() can read it back -- the honest minimum that lets
+ * systemd's boot-time mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL) succeed
+ * instead of failing with ENODEV.  The four propagation modes are mutually
+ * exclusive, so the new mode replaces any existing one; the other flag bits
+ * (MS_RDONLY, MS_NOSUID, ...) are preserved. */
+int vfs_set_mount_propagation(const char *abs, uint32_t prop)
+{
+    if (!abs || abs[0] != '/' || !prop)
+        return -E_INVAL;
+    const uint32_t modes = MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE;
+    if (prop & ~modes)
+        return -E_INVAL; /* only a pure propagation mode is accepted here */
+
+    if (strcmp(abs, "/") == 0) {
+        g_root_flags = (g_root_flags & ~modes) | prop;
+        dcache_flush();
+        return 0;
+    }
+    int best = -1, bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        const char *m = g_mounts[i].mnt;
+        int ml = (int)strlen(m);
+        if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
+            ml > bestlen) {
+            best = i;
+            bestlen = ml;
+        }
+    }
+    if (best < 0)
+        return -E_INVAL; /* no mount covers this path */
+    g_mounts[best].flags = (g_mounts[best].flags & ~modes) | prop;
+    dcache_flush();
+    return 0;
+}
+
 static int umount_rest(const char *path);
 
 int vfs_umount(const char *path)
 {
-    if (path && strcmp(path, "/proc") == 0)
-        return kernfs_unmount("/proc");
-    if (path && strcmp(path, "/sys") == 0)
-        return kernfs_unmount("/sys");
-    if (path && strcmp(path, "/debug") == 0)
-        return kernfs_unmount("/debug");
+    /* Kernel-pre-mounted pseudo filesystems (/proc, /sys, /debug, /dev,
+     * /sys/fs/cgroup) are singletons switched on by mount(2), not stackable
+     * mounts: Linux hides an older mount under a newer one but keeps it alive,
+     * and systemd's mount_setup_early mounts /proc and then umounts it as part
+     * of its normal bring-up.  Answering that umount by switching the tree off
+     * makes every /proc/<file> open afterwards fall through to the empty ext2
+     * directory and return ENOENT -- which is exactly how systemd's
+     * "Failed to fix up PID 1 environment" halt began.  These roots stay on:
+     * report success (the caller asked for an unmount and the pseudo tree is
+     * still serving its path) but keep them mounted. */
+    if (path && (strcmp(path, "/proc") == 0 || strcmp(path, "/sys") == 0 ||
+                 strcmp(path, "/debug") == 0 || strcmp(path, "/dev") == 0 ||
+                 strcmp(path, "/sys/fs/cgroup") == 0))
+        return kernfs_mounted(path) ? 0 : -E_NOENT;
     if (iso9660_umount(path) == 0) {
         for (int i = 0; i < g_mount_count; i++)
             if (g_mounts[i].type == MT_ISO && strcmp(g_mounts[i].mnt, path) == 0) {
@@ -1558,6 +1981,196 @@ static int umount_rest(const char *path)
  * iterate to handle nested binds (bounded by the mount-table size so a bind
  * cycle cannot hang).  Returns 1 and fills `out` when redirected.
  * `scratch` must be GNUOS_PATH_MAX bytes and distinct from `abs`. */
+/* Symlinks under /dev: devtmpfs is a flat registry with no directory nodes,
+ * but systemd creates /dev/log -> /run/systemd/journal/dev-log and
+ * /dev/initctl -> /run/initctl.  Keep those in a small table and follow them
+ * during path resolution; everything else under /dev stays a device node. */
+/* 32 entries of two 4 KiB path buffers was 256 KiB of .bss held resident for a
+ * table that normally carries two links, and strncpy() silently truncated any
+ * longer target -- a wrong redirect with no error, which is the worst kind.
+ * 256 bytes covers /dev/disk/by-uuid/<uuid> (57 bytes) with room to spare;
+ * anything longer is now refused instead of mangled. */
+#define MAX_DEV_SYMLINKS     32
+#define DEV_SYMLINK_MAX_PATH 256
+static struct {
+    char path[DEV_SYMLINK_MAX_PATH];
+    char target[DEV_SYMLINK_MAX_PATH];
+} g_dev_symlinks[MAX_DEV_SYMLINKS];
+static int g_dev_symlink_count;
+
+static void dev_symlink_copy(char *dst, const char *src)
+{
+    size_t n = strlen(src);
+    memcpy(dst, src, n + 1);
+}
+
+int vfs_dev_symlink(const char *path, const char *target)
+{
+    if (strncmp(path, "/dev/", 5) != 0 || !target || !target[0])
+        return -E_INVAL;
+    if (strlen(path) >= DEV_SYMLINK_MAX_PATH ||
+        strlen(target) >= DEV_SYMLINK_MAX_PATH)
+        return -E_NAMETOOLONG;
+    for (int i = 0; i < g_dev_symlink_count; i++)
+        if (strcmp(g_dev_symlinks[i].path, path) == 0) {
+            if (strcmp(g_dev_symlinks[i].target, target) == 0)
+                return 0;
+            dev_symlink_copy(g_dev_symlinks[i].target, target);
+            /* Retarget: any cached answer for this path is now wrong. */
+            dcache_flush();
+            return 0;
+        }
+    if (g_dev_symlink_count >= MAX_DEV_SYMLINKS)
+        return -E_NOSPC;
+    dev_symlink_copy(g_dev_symlinks[g_dev_symlink_count].path, path);
+    dev_symlink_copy(g_dev_symlinks[g_dev_symlink_count].target, target);
+    g_dev_symlink_count++;
+    dcache_flush();
+    return 0;
+}
+
+/* Remove a table-only link.  The count is a live count, not a watermark: the
+ * last entry is moved into the hole, so a systemd unit that creates and
+ * destroys /dev/log on every daemon-reload cannot exhaust the table over a
+ * long uptime.  Returns -E_NOENT when the path is not in the table, which is
+ * how vfs_unlink() tells a link from a synthetic device node. */
+int vfs_dev_symlink_remove(const char *path)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++) {
+        if (strcmp(g_dev_symlinks[i].path, path) != 0)
+            continue;
+        if (i != g_dev_symlink_count - 1)
+            g_dev_symlinks[i] = g_dev_symlinks[g_dev_symlink_count - 1];
+        g_dev_symlink_count--;
+        dcache_flush();
+        return 0;
+    }
+    return -E_NOENT;
+}
+
+static int dev_symlink_redirect(const char *abs, char *out)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++)
+        if (strcmp(g_dev_symlinks[i].path, abs) == 0) {
+            dev_symlink_copy(out, g_dev_symlinks[i].target);
+            return 1;
+        }
+    return 0;
+}
+
+/* A /proc/<pid>/fd/N link resolves to the absolute path of the descriptor's
+ * target file (vfs_path_of_fd).  systemd's fd_reopen() -- and libc's ttyname()
+ * -- reopen such a link with open("/proc/self/fd/N", O_RDONLY); without a
+ * follow-time redirect the lookup returns the bare VFS_SYMLINK node whose
+ * ops->read is NULL, so the subsequent read answers -E_INVAL (errno 22) and
+ * systemd's os-release parse fails with "Invalid argument".  Mirror the /dev
+ * symlink redirect: when the caller asked to follow, rewrite the lookup to the
+ * link's target.  The target is already an absolute path, so no normalisation
+ * is needed; a non-absolute target (should one ever appear) is left to the
+ * regular resolver rather than guessed at.  Returns 1 and fills `out` on a hit. */
+static int proc_fd_redirect(const char *abs, char *out)
+{
+    static char tgt_a[MAX_CPUS][GNUOS_PATH_MAX];
+    char *tgt = tgt_a[cpu_self()->id];
+
+    /* Only the fd links are redirected; /proc/<pid>/{exe,root,cwd} and the
+     * directory/file tables resolve through their own nodes. */
+    const char *pfx = "/fd/";
+    size_t     plen = sizeof(pfx) - 1;
+    size_t     alen = strlen(abs);
+    if (alen <= plen)
+        return 0;
+    /* abs must end with "/fd/<digits>" and start with "/proc/". */
+    if (strncmp(abs, "/proc/", 6) != 0)
+        return 0;
+    if (strncmp(abs + alen - plen, pfx, plen) != 0)
+        return 0;
+    const char *num = abs + alen - plen;
+    /* at least one digit after "/fd/" */
+    if (num[plen] < '0' || num[plen] > '9')
+        return 0;
+    for (const char *q = num + plen; *q; q++)
+        if (*q < '0' || *q > '9')
+            return 0;
+
+    int fd = 0;
+    for (const char *q = num + plen; *q; q++)
+        fd = fd * 10 + (*q - '0');
+    if (fd < 0 || fd >= PROC_MAX_FD)
+        return 0;
+
+    int n = vfs_path_of_fd(fd, tgt, sizeof(tgt_a[0]));
+    if (n <= 0)
+        return 0; /* not an open descriptor, or no path recorded */
+    if (tgt[0] != '/')
+        return 0; /* relative target: let the regular resolver handle it */
+    dev_symlink_copy(out, tgt);
+    return 1;
+}
+
+/* The link itself, for lookups that must not follow it (lstat, fstatat with
+ * AT_SYMLINK_NOFOLLOW, open with O_NOFOLLOW|O_PATH).  devtmpfs has no node for
+ * these entries -- they live in the table above -- so the node is synthesised
+ * on the spot.  size is the target length and kind is VFS_SYMLINK, which is
+ * what stat() needs to report S_ISLNK. */
+static int dev_symlink_node(const char *abs, vfs_node_t *out)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++) {
+        if (strcmp(g_dev_symlinks[i].path, abs) != 0)
+            continue;
+        const char *base = abs;
+        const char *q    = abs;
+        while (*q) {
+            if (*q == '/')
+                base = q + 1;
+            q++;
+        }
+        memset(out, 0, sizeof(*out));
+        out->kind = VFS_SYMLINK;
+        out->size = strlen(g_dev_symlinks[i].target);
+        out->mode = 0777;
+        strncpy(out->name, base, VFS_NAME_MAX - 1);
+        out->name[VFS_NAME_MAX - 1] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+/* Table-only links are directory entries too.  Without this /dev/log resolves,
+ * lstat()s and readlink()s while never appearing in readdir(), so `ls /dev`
+ * and stat("/dev/log") disagree about whether the file exists.  `dir` is the
+ * path relative to /dev ("" for /dev itself). */
+static int dev_symlink_readdir(const char *dir, uint32_t want, uint32_t *idx,
+                               char *name, uint8_t *dt)
+{
+    for (int i = 0; i < g_dev_symlink_count; i++) {
+        const char *p    = g_dev_symlinks[i].path;
+        const char *base = p + 5; /* past "/dev/" */
+        const char *last = NULL;
+        const char *q    = base;
+        while (*q) {
+            if (*q == '/')
+                last = q;
+            q++;
+        }
+        if (last) {
+            size_t plen = (size_t)(last - base);
+            if (strlen(dir) != plen || strncmp(base, dir, plen) != 0)
+                continue;
+            base = last + 1;
+        } else if (dir[0]) {
+            continue; /* a direct child of /dev, but we are in a subdirectory */
+        }
+        if ((*idx)++ == want) {
+            strncpy(name, base, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            *dt                    = 10; /* DT_LNK */
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int bind_redirect(const char *abs, char *out, char *scratch)
 {
     const char *cur = abs;
@@ -1607,6 +2220,26 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     if (bind_redirect(path, redirect, bscratch))
         path = redirect;
 
+    /* A /dev symlink (systemd's /dev/log, /dev/initctl) redirects the lookup
+     * to its target before any cache/route lookup -- but only when the caller
+     * asked to follow it.  lstat()/fstatat(AT_SYMLINK_NOFOLLOW) must see the
+     * link, and this has to run before dcache_lookup(): otherwise one cached
+     * follow=1 answer would also answer the follow=0 question. */
+    static char devsym_a[MAX_CPUS][GNUOS_PATH_MAX];
+    char       *devredirect = devsym_a[cpu_self()->id];
+    if (!follow && dev_symlink_node(path, out))
+        return 0;
+    if (follow && dev_symlink_redirect(path, devredirect))
+        path = devredirect;
+    /* /proc/<pid>/fd/N links point at the descriptor's target file.  Following
+     * one must reach that file, not the bare symlink node -- systemd's
+     * fd_reopen() reopens the chased O_PATH fd through this link and then reads
+     * it, and an unfollowed node (ops->read == NULL) answers -E_INVAL. */
+    static char procfd_a[MAX_CPUS][GNUOS_PATH_MAX];
+    char       *procfdredirect = procfd_a[cpu_self()->id];
+    if (follow && proc_fd_redirect(path, procfdredirect))
+        path = procfdredirect;
+
     /* The dentry cache serves static-tree lookups without re-walking the
      * ext2 directory blocks; dynamic pseudo-filesystems refuse to be
      * cached inside dcache itself. */
@@ -1614,15 +2247,6 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
         return 0;
     if (!path || path[0] != '/')
         return -E_INVAL;
-
-    /* Every pseudo filesystem is reached through one shared tree layer.
-     * -E_INVAL means no root covers this path, so the disk/tmpfs backends
-     * below still get their chance. */
-    {
-        int kr = kernfs_resolve(path, out, follow);
-        if (kr != -E_INVAL)
-            return kr;
-    }
 
     /* One shared 4 KiB scratch per CPU for the route checks below: each
      * check only needs it synchronously.  Running six kmalloc(4096)/kfree
@@ -1634,8 +2258,27 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     static char route_scratch[MAX_CPUS][GNUOS_PATH_MAX];
     char       *rel = route_scratch[cpu_self()->id];
 
-    /* /dev is now served entirely by kernfs (kfn_dev_resolve), which declines
-     * /dev/shm so the tmpfs mount below wins.  No separate dev block here. */
+    /* An explicit tmpfs mount shadows the pseudo filesystem it sits on.
+     * Check it before kernfs so a mounted /dev/shm or /run wins over the
+     * /dev devtmpfs root that otherwise owns the path. */
+    {
+        tmpfs_t *mfs = vfs_route_tmpfs_explicit(path, rel);
+        if (mfs)
+            return tmpfs_resolve(mfs, rel, out);
+    }
+
+    /* Every pseudo filesystem is reached through one shared tree layer.
+     * -E_INVAL means no root covers this path, so the disk/tmpfs backends
+     * below still get their chance. */
+    {
+        int kr = kernfs_resolve(path, out, follow);
+        if (kr != -E_INVAL)
+            return kr;
+    }
+
+    /* /dev is now served entirely by kernfs (kfn_dev_resolve), which exposes
+     * /dev/shm and /dev/pts as directories so systemd can stat the mount
+     * points before mounting on them.  An explicit tmpfs mount above wins. */
 
     /* An unmounted pseudo filesystem falls through to the ext2 image, whose
      * empty /proc, /sys and /dev directories exist only as mount points --
@@ -1957,6 +2600,17 @@ int64_t vfs_dir_getdents64(int h, void *buf, uint32_t len)
     if (f->node.kind != VFS_DIR)
         return -E_NOTDIR;
 
+    /* An explicit tmpfs mount shadows the pseudo filesystem below it. */
+    {
+        char *mrel = kmalloc(GNUOS_PATH_MAX);
+        if (!mrel)
+            return -E_NOMEM;
+        tmpfs_t *mfs = vfs_route_tmpfs_explicit(f->path, mrel);
+        kfree(mrel);
+        if (mfs)
+            return tmpfs_getdents64(f, buf, len);
+    }
+
     /* All pseudo filesystems share the kernfs enumerator. */
     {
         int64_t r = kernfs_getdents64(f, buf, len);
@@ -1967,7 +2621,7 @@ int64_t vfs_dir_getdents64(int h, void *buf, uint32_t len)
     /* Unmounted pseudo filesystems are empty mount-point directories in the
      * ext2 image, enumerated by the disk path at the end of this function. */
 
-    /* A tmpfs mount is enumerated the same way: by index from its tree. */
+    /* The tmpfs root fallback is enumerated the same way: by index. */
     {
         char *mrel = kmalloc(GNUOS_PATH_MAX);
         if (!mrel)
@@ -2142,8 +2796,13 @@ int vfs_unlink(const char *path)
     dcache_flush(); /* namespace or metadata is about to change */
     /* /dev/shm holds real tmpfs files; shm_unlink() must be able to remove
      * them even though other /dev paths are synthetic device nodes. */
-    if (strncmp(path, "/dev/", 5) == 0 && strncmp(path, "/dev/shm/", 9) != 0)
-        return -E_PERM;
+    if (strncmp(path, "/dev/", 5) == 0 && strncmp(path, "/dev/shm/", 9) != 0) {
+        /* A link that exists only in the symlink table is removable; leaving
+         * the entry behind would keep readlink() answering for a name that
+         * no longer exists.  Everything else under /dev is a device node. */
+        int dr = vfs_dev_symlink_remove(path);
+        return dr == -E_NOENT ? -E_PERM : dr;
+    }
     int g = may_mutate_dir(path, path);
     if (g < 0)
         return g;
@@ -2285,7 +2944,7 @@ int vfs_mkdir(const char *path)
 int vfs_symlink(const char *target, const char *path)
 {
     if (strncmp(path, "/dev/", 5) == 0)
-        return -E_PERM;
+        return vfs_dev_symlink(path, target);
     int g = may_mutate_dir(path, NULL);
     if (g < 0)
         return g;
@@ -2346,8 +3005,8 @@ int vfs_link(const char *oldpath, const char *newpath)
 }
 
 /* statfs(2)/fstatfs(2).  GNOS has one real filesystem (the ext2 root) plus
- * tmpfs mounts; both report through this single shape, with the ext2
- * superblock as the honest source for the root. */
+ * tmpfs and kernfs-backed pseudo filesystems; each reports its own Linux
+ * f_type magic so user space can identify what is mounted where. */
 int vfs_statfs(const char *path, void *out)
 {
     if (!out)
@@ -2385,6 +3044,44 @@ int vfs_statfs(const char *path, void *out)
             st->f_bavail = bfree;
             st->f_namelen = VFS_NAME_MAX - 1;
             return 0;
+        }
+    }
+
+    /* Kernfs-backed pseudo filesystems.  Checked before the tmpfs-root
+     * fallback so a mounted /proc or /sys still identifies itself when the
+     * real root itself lives on tmpfs. */
+    if (path && path[0] == '/') {
+        char      rel[GNUOS_PATH_MAX];
+        kernfs_t *kfs = kernfs_route(path, rel);
+        if (kfs) {
+            uint32_t magic = 0;
+            if (strcmp(kfs->prefix, "/proc") == 0)
+                magic = PROC_SUPER_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/cgroup") == 0)
+                magic = CGROUP2_SUPER_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/kernel/security") == 0)
+                magic = SECURITYFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/smackfs") == 0)
+                magic = SMACKFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/pstore") == 0)
+                magic = PSTORE_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys/fs/bpf") == 0)
+                magic = BPF_FS_MAGIC;
+            else if (strcmp(kfs->prefix, "/sys") == 0)
+                magic = SYSFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/debug") == 0)
+                magic = DEBUGFS_MAGIC;
+            else if (strcmp(kfs->prefix, "/dev/pts") == 0)
+                magic = DEVPTS_SUPER_MAGIC;
+            else if (strcmp(kfs->prefix, "/dev") == 0)
+                magic = TMPFS_MAGIC; /* devtmpfs is tmpfs-backed on Linux */
+            if (magic) {
+                st->f_type    = magic;
+                st->f_bsize   = 4096;
+                st->f_frsize  = 4096;
+                st->f_namelen = VFS_NAME_MAX - 1;
+                return 0;
+            }
         }
     }
 
@@ -2436,10 +3133,35 @@ int vfs_statfs(const char *path, void *out)
     return 0;
 }
 
+int vfs_is_mount_root(const char *path)
+{
+    if (!path || path[0] != '/')
+        return 0;
+    if (strcmp(path, "/") == 0)
+        return 1;
+    for (int i = 0; i < g_mount_count; i++) {
+        if (mount_is_detached(i))
+            continue;
+        if (strcmp(g_mounts[i].mnt, path) == 0)
+            return 1;
+    }
+    return kernfs_mounted(path);
+}
+
 int vfs_readlink(const char *path, char *buf, uint32_t cap)
 {
-    if (strncmp(path, "/dev/", 5) == 0)
+    if (strncmp(path, "/dev/", 5) == 0) {
+        for (int i = 0; i < g_dev_symlink_count; i++)
+            if (strcmp(g_dev_symlinks[i].path, path) == 0) {
+                size_t n = strlen(g_dev_symlinks[i].target);
+                if (n >= cap)
+                    n = cap - 1;
+                memcpy(buf, g_dev_symlinks[i].target, n);
+                buf[n] = 0;
+                return (int)n;
+            }
         return -E_INVAL;
+    }
 
     /* procfs owns every link under /proc, and its readlink has to work even
      * though the node is not on a mount: /proc/self/fd/N (libc's ttyname())
@@ -2703,6 +3425,25 @@ int vfs_file_open(const char *path, int flags)
     g_files[h].flags = flags;
     strncpy(g_files[h].path, path, VFS_PATH_MAX - 1);
     g_files[h].path[VFS_PATH_MAX - 1] = 0;
+    /* Resolve the mount id once, while the path is still in hand, so a later
+     * statx(STATX_MNT_ID) / fdinfo read reports the mount this descriptor was
+     * opened under -- not whatever mount happens to cover the path now. */
+    g_files[h].mnt_id = vfs_mount_id_for_path(path);
+
+    /* A FIFO's ends are counted by descriptors, not by its creator: mkfifo()
+     * leaves both at zero, exactly like a FIFO nobody has opened yet, so a
+     * read end with no writer sees EOF instead of blocking forever and a
+     * write end with no reader gets SIGPIPE.  This is the only place that
+     * can add an end; vfs_file_unref() takes it off again. */
+    if (g_files[h].node.kind == VFS_PIPE && g_files[h].node.priv) {
+        pipe_t *pp = (pipe_t *)g_files[h].node.priv;
+        if (pp->named)
+            pp->fds++;
+        if (pipe_holds_wr(flags))
+            pp->writers++;
+        if (pipe_holds_rd(flags))
+            pp->readers++;
+    }
 
     /* Per-open-file state (DRM's struct drm_file): created against the
      * file table's own node copy so two opens of /dev/dri/card0 never share
@@ -3110,6 +3851,7 @@ int vfs_pipe(int *read_handle, int *write_handle)
     }
 
     p->used    = 1;
+    p->named   = 0;
     p->readers = 1;
     p->writers = 1;
     p->head = p->tail = p->count = 0;
@@ -3159,6 +3901,12 @@ int vfs_file_sock(int h)
     return (int)(uintptr_t)f->node.priv;
 }
 
+/* Which ends of a pipe_t does this descriptor hold?  fcntl(F_SETFL) folds
+ * O_NONBLOCK into f->flags, so only the access-mode bits may be compared.
+ * O_RDWR holds both ends -- that is how systemd opens /run/initctl. */
+static int pipe_holds_rd(int flags) { return (flags & 3) != O_WRONLY; }
+static int pipe_holds_wr(int flags) { return (flags & 3) != O_RDONLY; }
+
 void vfs_file_ref(int h)
 {
     vfs_file_t *f = get(h);
@@ -3168,12 +3916,9 @@ void vfs_file_ref(int h)
     f->refs++;
     if (f->node.kind == VFS_PIPE) {
         pipe_t *p = (pipe_t *)f->node.priv;
-        /* fcntl(F_SETFL, O_NONBLOCK) folds O_NONBLOCK into f->flags, so a
-         * plain "== O_WRONLY" would classify a NONBLOCK writer as a reader.
-         * Compare only the access-mode bits, exactly like vfs_file_read(). */
-        if ((f->flags & 3) == O_WRONLY)
+        if (pipe_holds_wr(f->flags))
             p->writers++;
-        else
+        if (pipe_holds_rd(f->flags))
             p->readers++;
     }
 }
@@ -3204,15 +3949,10 @@ void vfs_file_unref(int h)
     if (f->node.kind == VFS_PIPE) {
         pipe_t *p = (pipe_t *)f->node.priv;
 
-        /* Same access-mode mask as vfs_file_ref(): O_NONBLOCK may be set on
-         * this descriptor, so a strict "== O_WRONLY" would miscount the
-         * writer as a reader and the read end would never see EOF. */
-        if ((f->flags & 3) == O_WRONLY) {
-            if (p->writers > 0)
-                p->writers--;
-        } else if (p->readers > 0) {
+        if (pipe_holds_wr(f->flags) && p->writers > 0)
+            p->writers--;
+        if (pipe_holds_rd(f->flags) && p->readers > 0)
             p->readers--;
-        }
 
         /* Somebody may be asleep waiting for exactly this.  A writer closing
          * is precisely the EOF wakeup that g_spawn()/dbus wait for on their
@@ -3221,15 +3961,34 @@ void vfs_file_unref(int h)
 
         if (--f->refs <= 0) {
             f->refs = 0;
-            /* This open-file description has lost its last descriptor, so
-             * its end of the pipe is definitively gone.  Force the counter
-             * to zero as a backstop against any other miscount. */
-            if ((f->flags & 3) == O_WRONLY)
-                p->writers = 0;
-            else
-                p->readers = 0;
-            if (p->readers == 0 && p->writers == 0)
+            /* An anonymous pipe exists only as long as its descriptors do,
+             * so the last close may force the counter down and hand the
+             * buffer back to the pool.
+             *
+             * A named FIFO must not be treated that way.  Its directory
+             * entry outlives every descriptor, and recycling the buffer here
+             * is not a bookkeeping slip: readers == writers == 0 makes
+             * vfs_fifo_alloc()/vfs_pipe() hand this exact pipe_t to an
+             * unrelated pipe(2), so /run/initctl and a shell pipeline would
+             * then share one head/tail/count.  Only tmpfs node_free() ->
+             * vfs_fifo_free() frees a named FIFO. */
+            if (!p->named) {
+                if (pipe_holds_wr(f->flags))
+                    p->writers = 0;
+                if (pipe_holds_rd(f->flags))
+                    p->readers = 0;
+                if (p->readers == 0 && p->writers == 0)
+                    p->used = 0;
+            } else if (--p->fds <= 0 && p->zombie) {
+                /* Last description on an unlinked FIFO: the buffer can go
+                 * back to the pool now. */
+                p->fds = 0;
+                p->zombie = 0;
                 p->used = 0;
+                p->named = 0;
+                p->readers = p->writers = 0;
+                p->head = p->tail = p->count = 0;
+            }
         }
         return;
     }
@@ -3780,6 +4539,13 @@ static const vfs_fstype_t g_fs_types[] = {
     { {"sysfs", NULL}, ft_sysfs, 1 },
     { {"debugfs", NULL}, ft_debugfs, 1 },
     { {"ext2", "ext3", "ext4", "vfat", "fat", "msdos", "iso9660", NULL}, ft_blockdev, 0 },
+    /* LSM/pseudo filesystems systemd mounts at boot.  They are global
+     * singleton trees switched on by mount(2), so they refuse detachment. */
+    { {"securityfs", NULL}, ft_procfs, 1 },
+    { {"smackfs", NULL}, ft_procfs, 1 },
+    { {"pstore", NULL}, ft_procfs, 1 },
+    { {"bpf", NULL}, ft_procfs, 1 },
+    { {"devpts", NULL}, ft_procfs, 1 },
 };
 
 #define FS_TYPE_COUNT   ((int)(sizeof(g_fs_types) / sizeof(g_fs_types[0])))

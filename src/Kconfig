@@ -550,7 +550,9 @@ config GNOS_SYSTRACE
     bool "系统调用跟踪 (SYSTRACE)"
     default y
     help
-      在控制台输出系统调用调试信息。用于开发和调试。
+      在调试控制台 (0xe9) 输出系统调用跟踪信息，经 dbg_puts 直出，
+      不写入 klog/printk 环形缓冲（dmesg 看不到）。用于开发和调试；
+      命令行 make SYSTRACE=0/1 可覆盖此选项。
 
 config GNOS_DEBUG_CONSOLE
     bool "调试控制台 (0xe9)"

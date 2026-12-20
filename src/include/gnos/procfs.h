@@ -32,9 +32,9 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
  * -E_INVAL for a bad path or -E_NOSPC when the blob table is full. */
 int procfs_add_blob(const char *path, const void *data, uint32_t size);
 
-/* Resolve the symlink at `path` (only /proc/self/fd/<n> is a link here),
- * writing the target into buf (cap bytes).  Returns the number of bytes, or
- * a negative errno. */
+/* Resolve the symlink at `path` (/proc/self/exe, /proc/<pid>/exe, and
+ * /proc/self/fd/<n> are links), writing the target into buf (cap bytes).
+ * Returns the number of bytes, or a negative errno. */
 int procfs_readlink(const char *path, char *buf, uint32_t cap);
 
 #endif

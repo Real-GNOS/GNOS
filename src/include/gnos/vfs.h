@@ -31,6 +31,9 @@
  * no room for anything else to register at boot. */
 #define VFS_MAX_DEV   128
 #define VFS_MAX_PIPES 16
+/* Named FIFOs hold a buffer from mkfifo() until unlink(), so they must not
+ * compete with the anonymous pipe pool: see g_fifos in fs/core/vfs.c. */
+#define VFS_MAX_FIFOS 16
 #define VFS_NAME_MAX  32
 
 /* Pipe capacity.  POSIX only promises 512 bytes of atomicity; a page is
@@ -265,6 +268,13 @@ int vfs_dev_set_perm(const char *name, uint16_t mode, uint32_t uid, uint32_t gid
  * carry S_IFCHR/S_IFBLK in its high bits.  Returns 0 or a negative errno. */
 int vfs_mknod(const char *path, uint32_t mode, uint64_t dev);
 
+/* Named FIFO support.  A tmpfs node of kind VFS_PIPE borrows one buffer from
+ * the kernel pipe pool; these expose that pool and its read/write ops to
+ * tmpfs.c so mkfifo(3) can create a real, openable FIFO. */
+void              *vfs_fifo_alloc(void);
+void               vfs_fifo_free(void *pipe);
+const vfs_ops_t   *vfs_fifo_ops(void);
+
 /* Create an anonymous open file -- no directory entry, no path.  This is
  * what memfd_create, eventfd and epoll_create1 hand back: a slot in the
  * open-file table carrying a synthetic node of `kind` whose ops/priv the
@@ -307,6 +317,8 @@ int  vfs_rmdir(const char *path);
 int  vfs_mkdir(const char *path);
 int  vfs_link(const char *oldpath, const char *newpath);
 int  vfs_symlink(const char *target, const char *path);
+int  vfs_dev_symlink(const char *path, const char *target);
+int  vfs_dev_symlink_remove(const char *path);
 int  vfs_readlink(const char *path, char *buf, uint32_t cap);
 int  vfs_rename(const char *src, const char *dst);
 
@@ -317,6 +329,10 @@ int vfs_fstat(int h, lstat_t *st);
 /* statfs(137)/fstatfs(138): fill the kstatfs_t (sysnum.h) for the filesystem
  * backing `path` (or the root fs when path is NULL). */
 int vfs_statfs(const char *path, void *out);
+
+/* Is `path` the root of a currently active mount?  Covers the boot root,
+ * kernfs pseudo-filesystem roots, and attached mount-table entries. */
+int vfs_is_mount_root(const char *path);
 
 /* Tree navigation.  For tmpfs- and ext2/ext4-backed nodes these use the
  * persistent parent/children links; device/anon nodes have no tree and
@@ -466,10 +482,32 @@ int vfs_path_is_ro(const char *abs);
 int vfs_path_is_nosuid(const char *abs);
 int vfs_mount_remount(const char *abs, uint32_t flags);
 
+/* Record a mount-propagation mode (MS_SHARED/MS_PRIVATE/MS_SLAVE/MS_UNBINDABLE)
+ * on the mount covering `abs`, or the root mount for "/".  GNOS keeps no real
+ * propagation tree, so this only stores the mode in the mount's flag word for
+ * mount_flags_for_path() to read back -- enough for systemd's boot-time
+ * mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL) to succeed instead of ENODEV.
+ * The four modes are mutually exclusive; the new mode replaces any existing one
+ * and the other flag bits are preserved.  Returns 0, -E_INVAL on a bad path or
+ * a non-propagation flag, -E_INVAL when no mount covers the path. */
+int vfs_set_mount_propagation(const char *abs, uint32_t prop);
+
 /* The absolute path a descriptor names (for fchdir / relative openat).
  * Returns NULL if the handle is not open.  The pointer is into the open-file
  * table and only valid until the next VFS call. */
 const char *vfs_file_path(int h);
+
+/* The mount id descriptor `h` was opened under -- the number statx(STATX_MNT_ID)
+ * and /proc/<pid>/fdinfo's "mnt_id:" line report, and the value systemd's
+ * path_is_mount_point() compares between a path and its parent to tell a mount
+ * point from a plain directory under it.  Resolved once at open; GNOS_ROOT_MOUNT_ID
+ * (1) for the root mount and any path no explicit mount covers. */
+uint64_t vfs_file_mnt_id(int h);
+
+/* The mount id of the calling process's descriptor `fd`, for the
+ * /proc/<pid>/fdinfo/<fd> "mnt_id:" line.  0 on success (with *out set),
+ * -E_BADF for a closed or out-of-range descriptor. */
+int vfs_mnt_id_of_fd(int fd, uint64_t *out);
 
 /* Copy the path the current process's descriptor `fd` was opened with into
  * buf.  Returns 0, or a negative errno (-E_BADF for a closed descriptor,

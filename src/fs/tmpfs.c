@@ -50,6 +50,7 @@ struct tmpfs_node {
     uint32_t           shm_npages;
     uint32_t           shm_mappers;
     char              *target; /* symlink target (into g_arena) */
+    void              *fifo;   /* named FIFO: a pipe buffer from vfs_fifo_alloc() */
     struct tmpfs_node *parent;
     struct tmpfs_node *children; /* linked list of children */
     struct tmpfs_node *next;     /* sibling link */
@@ -114,6 +115,10 @@ static void node_free(struct tmpfs_node *n)
         kfree(n->shm);
         n->shm        = NULL;
         n->shm_npages = 0;
+    }
+    if (n->fifo) {
+        vfs_fifo_free(n->fifo);
+        n->fifo = NULL;
     }
     int idx = (int)(n - g_pool);
     if (idx >= 0 && idx < MAX_TMPFS_NODES)
@@ -320,7 +325,9 @@ static void fill_vfs(struct tmpfs_node *n, vfs_node_t *out)
     out->name[VFS_NAME_MAX - 1] = 0;
     out->kind                   = n->kind;
     out->size                   = n->size;
-    out->ops                    = (n->kind == VFS_DIR) ? &g_tmpfs_dir_ops : &g_tmpfs_file_ops;
+    out->ops                    = (n->kind == VFS_DIR)   ? &g_tmpfs_dir_ops
+                                  : (n->kind == VFS_PIPE) ? vfs_fifo_ops()
+                                                          : &g_tmpfs_file_ops;
     out->priv                   = n;
     /* Borrowed tree links to the persistent tmpfs dentry; device/anon nodes
      * leave these NULL (memset above). */
@@ -412,6 +419,24 @@ void tmpfs_parse_data(const char *data, uint64_t *size_bytes)
             while (*num >= '0' && *num <= '9') {
                 v = v * 10 + (uint64_t)(*num - '0');
                 num++;
+            }
+            /* systemd mounts /run with size=20% — a percentage of physical
+             * RAM, not a byte count.  The old parser read the digits, ignored
+             * the '%', and stored size_limit = 20 BYTES, so every write to
+             * /run tripped the per-instance cap and returned ENOSPC (the
+             * "Cannot write /run/machine-id: No space left on device" halt).
+             * Resolve the percentage against the shared arena, which is this
+             * kernel's tmpfs ceiling, and clamp to it. */
+            if (*num == '%') {
+                extern uint64_t pmm_total_frames(void);
+                uint64_t total = pmm_total_frames() * 4096ull; /* frames -> bytes */
+                v = (v * total) / 100ull;
+                if (size_bytes)
+                    *size_bytes = v;
+                if (!comma)
+                    break;
+                p = comma + 1;
+                continue;
             }
             uint64_t mul = 1;
             if (*num == 'k' || *num == 'K')      mul = 1024ull;
@@ -748,6 +773,38 @@ int tmpfs_create_socket(tmpfs_t *fs, const char *rel, uint32_t mode)
     n->kind = VFS_SOCKET;
     n->mode = (mode & 07777) ? (mode & 07777) : 0777;
     n->ino  = fs->next_ino++;
+    strncpy(n->name, leaf, VFS_NAME_MAX - 1);
+    n->name[VFS_NAME_MAX - 1] = 0;
+    n->parent                 = parent;
+    n->owner                  = parent->owner;
+    n->next                   = parent->children;
+    parent->children          = n;
+    return 0;
+}
+
+int tmpfs_create_fifo(tmpfs_t *fs, const char *rel, uint32_t mode)
+{
+    char leaf[VFS_NAME_MAX];
+    if (is_fs_root(rel))
+        return -E_ISDIR;
+    struct tmpfs_node *parent = split_parent(fs->root, rel, leaf, sizeof leaf);
+    if (!parent || parent->kind != VFS_DIR)
+        return -E_NOENT;
+    if (find_child(parent, leaf, strlen(leaf)))
+        return -E_EXIST;
+
+    void *pipe = vfs_fifo_alloc();
+    if (!pipe)
+        return -E_NOMEM;
+    struct tmpfs_node *n = node_alloc();
+    if (!n) {
+        vfs_fifo_free(pipe);
+        return -E_NOSPC;
+    }
+    n->kind = VFS_PIPE;
+    n->mode = (mode & 07777) ? (mode & 07777) : 0644;
+    n->ino  = fs->next_ino++;
+    n->fifo = pipe;
     strncpy(n->name, leaf, VFS_NAME_MAX - 1);
     n->name[VFS_NAME_MAX - 1] = 0;
     n->parent                 = parent;

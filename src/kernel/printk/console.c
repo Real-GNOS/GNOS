@@ -40,12 +40,24 @@ void console_choose(const char *opt)
         g_console = CONSOLE_TTY0; /* tty0, fb, or anything unknown */
 }
 
+/* The framebuffer sink is the *active* console, not a fixed one: console 0 is
+ * now the kernel's private buffer and is off screen whenever a terminal is
+ * live (fbcon.h, FBCON_KCON). */
+static void fbcon_putc_active(char c)
+{
+    int con = fbcon_active();
+
+    if (con < 0)
+        con = FBCON_KCON;
+    fbcon_putc_on(con, c);
+}
+
 void console_putc(char c)
 {
     if (g_console == CONSOLE_TTYS0)
         serial8250_putc(c);
     else
-        fbcon_putc(c);
+        fbcon_putc_active(c);
 }
 
 void console_puts(const char *s)
@@ -53,5 +65,6 @@ void console_puts(const char *s)
     if (g_console == CONSOLE_TTYS0)
         serial8250_puts(s);
     else
-        fbcon_puts(s);
+        while (*s)
+            fbcon_putc_active(*s++);
 }

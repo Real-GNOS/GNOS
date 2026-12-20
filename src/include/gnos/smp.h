@@ -11,7 +11,7 @@
  * of the C/asm ABI.
  *
  * Locking: the run queue and the process table are guarded by a spinlock
- * (g_proc_lock, private to proc.c).  Everything else the kernel shares is
+ * (g_proc_lock, defined in kernel/scheduler/sched_rr.c).  Everything else the kernel shares is
  * serialised by the big kernel lock, so the rest of the tree stays
  * lock-free exactly as it was on one core.
  */

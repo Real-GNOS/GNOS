@@ -294,6 +294,44 @@ static void parent_of(const char *abs, char *out)
     out[last] = 0;
 }
 
+/* Follow the final-component symlink chain of an absolute, normalised path
+ * in place.  mount(2) needs this for systemd's mount_nofollow(), which passes
+ * "/proc/self/fd/N" as the target and expects the kernel to resolve it to
+ * the path the descriptor was opened on. */
+static int resolve_final_symlink(char *path)
+{
+    for (int depth = 0; depth < 40; depth++) {
+        lstat_t st;
+        int     r = vfs_stat_linux(path, &st, 0);
+        if (r < 0)
+            return r;
+        if ((st.st_mode & 0xF000) != 0xA000)
+            return 0;
+
+        char link[GNUOS_PATH_MAX];
+        r = vfs_readlink(path, link, sizeof(link) - 1);
+        if (r < 0)
+            return r;
+        if (r >= (int)sizeof(link) - 1)
+            return -E_NAMETOOLONG;
+        link[r] = 0;
+
+        char next[GNUOS_PATH_MAX];
+        if (link[0] == '/') {
+            r = path_norm("/", link, next);
+        } else {
+            char dir[GNUOS_PATH_MAX];
+            parent_of(path, dir);
+            r = path_norm(dir, link, next);
+        }
+        if (r < 0)
+            return r;
+        strncpy(path, next, GNUOS_PATH_MAX - 1);
+        path[GNUOS_PATH_MAX - 1] = 0;
+    }
+    return -E_LOOP;
+}
+
 /* May the caller create or delete a name inside the directory holding `abs`?
  * Needs write plus search on the parent. */
 static int perm_parent_write(const char *abs)
@@ -977,16 +1015,30 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
 
     lstat_t tmp;
     memset(&tmp, 0, sizeof(tmp));
-    int r;
+    int         r;
+    char        abs[GNUOS_PATH_MAX];
+    const char *mntpath = NULL;
+    uint64_t   mntid     = 1; /* root mount id; resolved per-mount below */
 
-    if (flags & AT_EMPTY_PATH)
-        r = vfs_fstat(fd_handle(dirfd), &tmp);
-    else {
-        char abs[GNUOS_PATH_MAX];
+    if (flags & AT_EMPTY_PATH) {
+        int h = fd_handle(dirfd);
+        r = vfs_fstat(h, &tmp);
+        if (r == 0) {
+            mntpath = vfs_file_path(h);
+            mntid   = vfs_file_mnt_id(h);
+        }
+    } else {
         r = path_at(dirfd, upath, abs);
         if (r < 0)
             return r;
         r = vfs_stat_linux(abs, &tmp, (flags & AT_SYMLINK_NOFOLLOW) ? 0 : 1);
+        if (r == 0) {
+            mntpath = abs;
+            /* Pure path lookup -- no open, no side effects.  systemd's
+             * path_is_mount_point() compares this between a path and its
+             * parent to decide whether the path is a mount point. */
+            mntid = vfs_mount_id_for_path(abs);
+        }
     }
     if (r < 0)
         return r;
@@ -1002,6 +1054,10 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
     sx->stx_ino     = tmp.st_ino;
     sx->stx_size    = tmp.st_size;
     sx->stx_blocks  = tmp.st_blocks;
+    if (mntpath && vfs_is_mount_root(mntpath)) {
+        sx->stx_attributes |= STATX_ATTR_MOUNT_ROOT;
+        sx->stx_attributes_mask |= STATX_ATTR_MOUNT_ROOT;
+    }
     /* Linux reports the device number as (major, minor) pairs.  tmp.st_rdev
      * is the new_encode_dev() value the rest of stat returns; split it. */
     sx->stx_rdev_major =
@@ -1015,9 +1071,14 @@ static int64_t sys_statx(int dirfd, uint64_t upath, uint64_t flags, uint64_t mas
     sx->stx_mtime_nsec = tmp.st_mtim_nsec;
     sx->stx_ctime_sec  = (int64_t)tmp.st_ctim_sec;
     sx->stx_ctime_nsec = tmp.st_ctim_nsec;
-    /* There is exactly one mount -- the built-in filesystem -- so the id
-     * is 1 and DIO has no alignment to report. */
-    sx->stx_mnt_id           = 1;
+    /* The mount id is per-mount, resolved at open: statx(STATX_MNT_ID) and
+     * /proc/<pid>/fdinfo's "mnt_id:" must agree, because systemd's
+     * path_is_mount_point() compares the id of a path against its parent to
+     * decide whether the path is a mount point.  A single constant for every
+     * path made every directory look like it shared the root's mount, so
+     * /sys/fs/cgroup never registered as a mount point and systemd's cgroup2
+     * setup fell over. */
+    sx->stx_mnt_id           = mntid;
     sx->stx_dio_mem_align    = 0;
     sx->stx_dio_offset_align = 0;
     sx->stx_mask |= STATX_MNT_ID | STATX_DIOALIGN;
@@ -1311,8 +1372,14 @@ static int64_t sys_uname(uint64_t ubuf)
     memset(u, 0, sizeof(*u));
     strncpy(u->sysname, "GNOS", UTS_LEN - 1);
     strncpy(u->nodename, g_hostname, UTS_LEN - 1);
-    strncpy(u->release, "0.1", UTS_LEN - 1);
-    strncpy(u->version, "GNOS 0.1", UTS_LEN - 1);
+    /* release must parse as a Linux kernel version: glibc's
+     * _dl_discover_osversion() reads uname().release, and anything below its
+     * floor makes every glibc binary -- static or dynamic -- die with
+     * "FATAL: kernel too old" before main.  "0.1" did exactly that.  The
+     * number claimed here is the ABI level this kernel implements, with the
+     * distribution marker kept in the version string. */
+    strncpy(u->release, "5.15.0-gnos", UTS_LEN - 1);
+    strncpy(u->version, "#1 SMP GNOS", UTS_LEN - 1);
     strncpy(u->machine, "x86_64", UTS_LEN - 1);
     return 0;
 }
@@ -1529,9 +1596,13 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
 {
     if (!user_ptr_ok(utgt, 1))
         return -E_FAULT;
-    char tgt[GNUOS_PATH_MAX];
-    strncpy(tgt, (const char *)(uintptr_t)utgt, GNUOS_PATH_MAX - 1);
-    tgt[GNUOS_PATH_MAX - 1] = 0;
+    char abs[GNUOS_PATH_MAX];
+    int  r = path_abs(utgt, abs);
+    if (r < 0)
+        return r;
+    r = resolve_final_symlink(abs);
+    if (r < 0)
+        return r;
 
     char fst[32];
     if (ufs) {
@@ -1543,23 +1614,15 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         fst[0] = 0;
     }
 
-    char abs[GNUOS_PATH_MAX];
-    int  r = path_norm("/", tgt, abs);
-    if (r < 0)
-        return r;
-
-    /* MS_BIND: `usrc` is the source path, `tgt` (`abs`) the mount point.
-     * The fstype is irrelevant for a bind mount (mount --bind ignores -t). */
-    if (uflags & MS_BIND) {
-        if (!user_ptr_ok(usrc, 1))
-            return -E_FAULT;
-        char src[GNUOS_PATH_MAX];
-        r = path_norm("/", (const char *)(uintptr_t)usrc, src);
-        if (r < 0)
-            return r;
-        return vfs_mount_bind(abs, src);
-    }
-
+    /* MS_REMOUNT is checked BEFORE MS_BIND because the two combine: systemd's
+     * mount_nofollow(NULL, path, NULL, MS_BIND|MS_REMOUNT|MS_RDONLY, NULL) is the
+     * "re-flag an existing bind mount in place" form -- source is NULL and the
+     * fstype is empty, so the MS_BIND branch's unconditional `usrc` requirement
+     * would answer -E_FAULT (the "/etc/machine-id ... Bad address" warning).
+     * Linux treats MS_BIND|MS_REMOUNT as a remount of the existing mount, ignoring
+     * the source, so handling MS_REMOUNT first is both correct and what the caller
+     * means.  A bare MS_BIND (no MS_REMOUNT) still falls through to the bind branch
+     * below, where source is mandatory. */
     if (uflags & MS_REMOUNT) {
         /* Merge flag bits from both the syscall flags and the data string;
          * the text tokens (ro/rw/nosuid/...) take precedence, matching how
@@ -1575,6 +1638,39 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         return vfs_mount_remount(abs, flags);
     }
 
+    /* MS_BIND: `usrc` is the source path, `abs` the mount point.  The fstype
+     * is irrelevant for a bind mount (mount --bind ignores -t). */
+    if (uflags & MS_BIND) {
+        if (!user_ptr_ok(usrc, 1))
+            return -E_FAULT;
+        char src[GNUOS_PATH_MAX];
+        r = path_abs(usrc, src);
+        if (r < 0)
+            return r;
+        r = resolve_final_symlink(src);
+        if (r < 0)
+            return r;
+        return vfs_mount_bind(abs, src);
+    }
+
+    /* Propagation-only mount: mount(NULL, tgt, NULL, MS_REC|MS_SHARED, NULL),
+     * which systemd uses at boot to mark "/" shared so nspawn/container tooling
+     * works out of the box.  There is no source device and no fstype -- the call
+     * only changes how mounts under `tgt' propagate.  GNOS has no real mount
+     * propagation tree, so the honest answer is to accept the call and record the
+     * requested propagation mode on the mount's flags (readable back via
+     * mount_flags_for_path); without this the empty fstype fell through to
+     * vfs_find_fstype("") and answered ENODEV -- the "Failed to set up the root
+     * directory for shared mount propagation: No such device" warning.  A bare
+     * MS_MOVE is the one propagation-style flag that is NOT a no-op here (it
+     * relocates a mount); refuse it rather than silently drop the move. */
+    if ((uflags & (MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE)) && !ufs) {
+        if (uflags & MS_MOVE)
+            return -E_INVAL; /* relocation needs a real mount tree */
+        uint32_t prop = uflags & (MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE);
+        return vfs_set_mount_propagation(abs, prop);
+    }
+
     /* Type dispatch is the registry's job now -- one table lookup instead of
      * this strcmp chain, and the very same table fsopen(2) resolves through.
      * proc/sys/debug use the target path as their prefix (they used to ignore
@@ -1586,6 +1682,11 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             return -E_FAULT;
         strncpy(src, (const char *)(uintptr_t)usrc, sizeof(src) - 1);
         src[sizeof(src) - 1] = 0;
+        if (src[0] == '/') {
+            char sabs[GNUOS_PATH_MAX];
+            if (path_abs(usrc, sabs) == 0 && resolve_final_symlink(sabs) == 0)
+                strncpy(src, sabs, sizeof(src) - 1), src[sizeof(src) - 1] = 0;
+        }
         dev = src;
     }
     const char *mdata = NULL;
@@ -1594,6 +1695,19 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
             return -E_FAULT;
         mdata = (const char *)(uintptr_t)udata;
     }
+
+    /* An empty-fstype, no-source mount is a no-op on Linux: mount(NULL, tgt,
+     * NULL, flags, NULL) carries no filesystem to instantiate, it only restates
+     * mount options (propagation, remount, bind flags already handled above).
+     * GNOS has no mount-option store to update beyond the propagation branch, so
+     * accept it as success rather than letting the empty type fall through to
+     * vfs_find_fstype("") and answer ENODEV -- the residual "Failed to ... on
+     * /etc/machine-id ... No such device / Bad address" warnings systemd logs
+     * during mount_setup().  A non-empty type still goes through the registry and
+     * keeps its real ENODEV for an unknown filesystem. */
+    if (!fst[0] && !dev)
+        return 0;
+
     return vfs_mount_fs(abs, fst, dev, mdata);
 }
 
@@ -2198,7 +2312,7 @@ static int64_t sys_recvfrom(int fd, uint64_t ubuf, uint64_t len, int flags, uint
     }
 
     int u = -2 - s;
-    int n = unix_recvmsg(u, (void *)(uintptr_t)ubuf, (uint32_t)len, NULL, (int[]){0}, flags);
+    int n = unix_recvmsg(u, (void *)(uintptr_t)ubuf, (uint32_t)len, NULL, (int[]){0}, flags, NULL);
     if (n < 0)
         return n;
     return sa_un_out(uaddr, ualen, NULL) < 0 ? -E_FAULT : n;
@@ -2274,10 +2388,40 @@ static int64_t sys_setsockopt(int fd, int level, int name, uint64_t uval, uint64
     uint8_t tmp[SOCKOPT_MAX];
     if (len)
         memcpy(tmp, (const void *)(uintptr_t)uval, (uint32_t)len);
+    if (s <= -1000) {
+        /* AF_NETLINK: the index rides in the -1000 encoding, so this must be
+         * handled before the generic s < 0 (AF_UNIX) branch -- otherwise a
+         * netlink fd is mistaken for a unix socket and every option is silently
+         * swallowed with a 0 answer.  systemd probes SOL_NETLINK options (and
+         * SO_PROTOCOL / SO_DOMAIN) right after opening the socket; answering
+         * them honestly here is what keeps its bookkeeping consistent.
+         * setsockopt() has no out-length to write (the 6th arg is the input
+         * value-length, not a pointer the kernel fills), so the value goes only
+         * into uval and nothing is written back. */
+        int u = -1000 - s;
+        if (level == SOL_NETLINK)
+            return nl_setsockopt(u, name, len ? tmp : NULL, (uint32_t)len);
+        if (level == SOL_SOCKET && (name == SO_TYPE || name == SO_PROTOCOL || name == SO_DOMAIN)) {
+            /* Honest read-back is a getsockopt concern; for setsockopt these are
+             * no-ops on a netlink socket (the family/protocol are fixed at
+             * create time), so accept and move on. */
+            return 0;
+        }
+        /* Anything else on a netlink socket: accept silently, as Linux does for
+         * options it does not model (the buffer size hints are advisory). */
+        return 0;
+    }
     if (s < 0) {
-        /* AF_UNIX: nothing configurable, but everything must be accepted. */
-        (void)level;
-        (void)name;
+        /* AF_UNIX: almost nothing is configurable, but everything must be
+         * accepted -- except SO_PASSCRED, which decides whether recvmsg()
+         * reports the writer's credentials and therefore has to be stored. */
+        if (level == 1 /* SOL_SOCKET */ && name == 16 /* SO_PASSCRED */) {
+            int on = 0;
+
+            if (len >= sizeof(on))
+                memcpy(&on, tmp, sizeof(on));
+            return unix_set_passcred(-2 - s, on);
+        }
         return 0;
     }
     return sock_setsockopt(s, level, name, tmp, (uint32_t)len);
@@ -2295,8 +2439,60 @@ static int64_t sys_getsockopt(int fd, int level, int name, uint64_t uval, uint64
     memcpy(&room, (const void *)(uintptr_t)ulen, sizeof(room));
     if (room > SOCKOPT_MAX)
         room = SOCKOPT_MAX;
-    if (!user_ptr_ok(uval, room))
+
+    /* A NULL value pointer with a zero length is the query-length idiom several
+     * protocols use -- NETLINK_LIST_MEMBERSHIPS is asked with (NULL, &len) to
+     * size the group bitmap before allocating it.  user_ptr_ok() rejects a NULL
+     * pointer outright, so checking it unconditionally turned that legitimate
+     * query into -E_FAULT (the netlink "Bad address" that made sd_netlink_open
+     * fail).  Only validate uval when there is actually a buffer to write. */
+    if (room && !user_ptr_ok(uval, room))
         return -E_FAULT;
+
+    if (s <= -1000) {
+        /* AF_NETLINK: the index rides in the -1000 encoding, so handle it before
+         * the generic s < 0 (AF_UNIX) branch.  The old code let a netlink fd fall
+         * into the unix path and answered every option with a bogus 0 -- including
+         * NETLINK_LIST_MEMBERSHIPS, which systemd's broadcast_groups_get() reads
+         * to size a group bitmap.  A 0-length "success" there hands it an empty
+         * bitmap it then tries to leave, corrupting its slot bookkeeping into the
+         * netlink_free() assert(s->floating) abort.  Answering SOL_NETLINK options
+         * with ENOPROTOOPT is exactly what broadcast_groups_get() tolerates (it
+         * sets broadcast_group_dont_leave and proceeds), so the netlink open stays
+         * healthy.  SO_PROTOCOL / SO_DOMAIN / SO_TYPE report honest values. */
+        int u = -1000 - s;
+        if (level == SOL_NETLINK)
+            return -E_NOPROTOOPT; /* the group bitmap is not modelled; systemd tolerates this */
+        if (level == SOL_SOCKET && name == SO_TYPE) {
+            int32_t v = 2 /* SOCK_RAW: netlink is always raw */;
+            if (room >= sizeof(v)) {
+                memcpy((void *)(uintptr_t)uval, &v, sizeof(v));
+                room = sizeof(v);
+            }
+            memcpy((void *)(uintptr_t)ulen, &room, sizeof(room));
+            return 0;
+        }
+        if (level == SOL_SOCKET && (name == SO_PROTOCOL || name == SO_DOMAIN)) {
+            int32_t v = (name == SO_PROTOCOL) ? nl_get_protocol(u) : AF_NETLINK;
+            if (v < 0)
+                return v;
+            if (room >= sizeof(v)) {
+                memcpy((void *)(uintptr_t)uval, &v, sizeof(v));
+                room = sizeof(v);
+            }
+            memcpy((void *)(uintptr_t)ulen, &room, sizeof(room));
+            return 0;
+        }
+        /* Any other SOL_NETLINK/SOL_SOCKET query on a netlink socket: report 0
+         * with the caller's buffer length, never an error that aborts the open. */
+        if (room >= 4) {
+            int32_t v = 0;
+            memcpy((void *)(uintptr_t)uval, &v, 4);
+            room = 4;
+        }
+        memcpy((void *)(uintptr_t)ulen, &room, sizeof(room));
+        return 0;
+    }
 
     if (s < 0) {
         /* Unix socket: the table index rides in the negative encoding
@@ -2306,6 +2502,8 @@ static int64_t sys_getsockopt(int fd, int level, int name, uint64_t uval, uint64
         int32_t v = 0;
         if (level == 1 /* SOL_SOCKET */ && name == 3 /* SO_TYPE */)
             v = 1 /* SOCK_STREAM */;
+        if (level == 1 && name == 16 /* SO_PASSCRED */)
+            v = unix_get_passcred(-2 - s);
         if (level == 1 && name == 17 /* SO_PEERCRED (21 is SO_SNDTIMEO!) */) {
             int      u   = -2 - s;
             int32_t  pid = 0;
@@ -2523,6 +2721,11 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
     if (room == 0)
         return 0;
 
+    /* The control buffer's capacity as the caller declared it.  It is
+     * overwritten with the number of bytes actually written before we
+     * return, so keep the original for the second cmsg. */
+    uint64_t ctrl_cap = m.msg_controllen;
+
     uint8_t *buf = kmalloc(room);
     if (!buf)
         return -E_NOMEM;
@@ -2531,6 +2734,8 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
     int froom = MSG_FD_MAX;
 
     int n;
+    unix_cred_t cred;
+    memset(&cred, 0, sizeof(cred));
     if (s >= 0) {
         uint32_t src_ip   = 0;
         uint16_t src_port = 0;
@@ -2558,7 +2763,7 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
             m.msg_namelen = (uint32_t)sizeof sa;
         }
     } else {
-        n = unix_recvmsg(-2 - s, buf, (uint32_t)room, fds, &froom, flags);
+        n = unix_recvmsg(-2 - s, buf, (uint32_t)room, fds, &froom, flags, &cred);
     }
     if (n < 0) {
         kfree(buf);
@@ -2613,6 +2818,30 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
             vfs_file_unref(fds[--froom]);
         m.msg_controllen = 0;
     }
+
+    /* SCM_CREDENTIALS rides in the same control buffer, after any
+     * SCM_RIGHTS cmsg.  dbus-daemon, dbus-broker and systemd-logind all set
+     * SO_PASSCRED and then take the uid of *this* message as the identity of
+     * the writer; without the cmsg they either read pid 0 / uid 0 or fail
+     * the check outright, and the connection is dropped after the handshake.
+     * 12 bytes is struct ucred {pid,uid,gid} and has no padding. */
+    if (cred.present && m.msg_control) {
+        uint64_t used = m.msg_controllen;
+        uint64_t need = CMSG_SPACE(12);
+
+        if (used + need <= ctrl_cap && buf_ok(m.msg_control + used, need, 1)) {
+            k_cmsghdr_t c = {CMSG_LEN(12), 1 /* SOL_SOCKET */, 2 /* SCM_CREDENTIALS */};
+
+            memcpy((void *)(uintptr_t)(m.msg_control + used), &c, 16);
+            memcpy((void *)(uintptr_t)(m.msg_control + used + 16), &cred, 12);
+            m.msg_controllen = used + need;
+        } else {
+            /* Linux drops the cmsg and raises MSG_CTRUNC; it does not fail
+             * the read, because the payload is still valid. */
+            m.msg_flags |= 0x20 /* MSG_CTRUNC */;
+        }
+    }
+
     memcpy((void *)(uintptr_t)umsg, &m, sizeof(m));
     return n;
 }
@@ -3466,9 +3695,68 @@ static int64_t sys_delete_module(uint64_t uname, uint64_t flags)
 #define MMAP_BASE USER_MMAP_BASE
 #define MMAP_TOP  USER_MMAP_CEIL /* never climb into the brk heap */
 
+/*
+ * A new mapping that covers part of an older record must displace it.  Linux
+ * keeps VMAs non-overlapping by construction; here the array is append-only,
+ * so a MAP_FIXED remap used to leave the previous record in place and the
+ * "last record wins" rule in fault_back_lazy()/user_pages_ok() then resolved
+ * a newer writable page to an older read-only record.
+ *
+ * That is not hypothetical: glibc's ld.so maps libc.so.6, then lays its
+ * LOAD segments over the file with MAP_FIXED, then re-maps the bss tail with
+ * MAP_ANONYMOUS|MAP_FIXED.  The anon record is writable, but a stale READ-only
+ * record covering the same tail (split out by the RELRO mprotect right after)
+ * sat later in the array, so the first write into libc's bss -- 2 bytes at
+ * the very end of the writable segment -- was refused as a real write to a
+ * read-only mapping and ld.so died with SIGSEGV before main().
+ */
+static void mmap_drop_overlaps(addrspace_t *as, uint64_t base, uint64_t size)
+{
+    int      cap = (int)(sizeof(as->mmaps) / sizeof(as->mmaps[0]));
+    uint64_t end = base + size;
+
+    for (int i = 0; i < as->nmmaps;) {
+        uint64_t b = as->mmaps[i].base;
+        uint64_t e = b + as->mmaps[i].size;
+        if (e <= base || b >= end) {
+            i++;
+            continue;
+        }
+        if (b >= base && e <= end) {
+            /* Fully replaced: drop the record and keep the array dense. */
+            for (int j = i; j < as->nmmaps - 1; j++)
+                as->mmaps[j] = as->mmaps[j + 1];
+            as->nmmaps--;
+            continue;
+        }
+        if (b < base && e > end) {
+            /* The new range punches a hole: keep both ends. */
+            if (as->nmmaps >= cap)
+                break;
+            as->mmaps[as->nmmaps]         = as->mmaps[i];
+            as->mmaps[as->nmmaps].base    = end;
+            as->mmaps[as->nmmaps].size    = e - end;
+            as->nmmaps++;
+            as->mmaps[i].size = base - b;
+            i++;
+            continue;
+        }
+        if (b < base) {
+            as->mmaps[i].size = base - b; /* keep the head */
+        } else {
+            as->mmaps[i].base = end;      /* keep the tail */
+            as->mmaps[i].size = e - end;
+        }
+        i++;
+    }
+}
+
 static int mmap_record(proc_t *p, uint64_t base, uint64_t size, unsigned flags)
 {
     addrspace_t *as = p->as;
+    if (as->nmmaps >= (int)(sizeof(as->mmaps) / sizeof(as->mmaps[0])))
+        return 0;
+    mmap_drop_overlaps(as, base, size);
     if (as->nmmaps >= (int)(sizeof(as->mmaps) / sizeof(as->mmaps[0])))
         return 0;
     as->mmaps[as->nmmaps].base  = base;

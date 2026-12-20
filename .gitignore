@@ -49,6 +49,7 @@ neorunst/
 !追平Uinxed计划.md
 !docs/GNOS-FACTS.md
 !docs/SCHED-LOCK-SPLIT.md
+!docs/Systemd_state.md
 nohup.out
 output/
 HBOS/

@@ -103,14 +103,18 @@ static int ts_to_ticks(const k_timespec_t *ts, uint64_t *out)
 {
     if (ts->tv_sec < 0 || ts->tv_nsec < 0 || ts->tv_nsec >= 1000000000L)
         return -1;
-    uint64_t sec = (uint64_t)ts->tv_sec;
-    if (sec > UINT64_MAX / (uint64_t)SCHED_HZ)
-        return -1;
-    uint64_t ticks = sec * (uint64_t)SCHED_HZ;
+    uint64_t sec   = (uint64_t)ts->tv_sec;
     uint64_t extra = ((uint64_t)ts->tv_nsec + NS_PER_TICK - 1) / NS_PER_TICK;
-    if (ticks > UINT64_MAX - extra)
-        return -1;
-    *out = ticks + extra;
+
+    /* Linux accepts huge tv_sec as an effectively infinite deadline --
+     * systemd arms its time-change timer with LONG_MAX.  Saturate instead
+     * of rejecting the overflow, leaving room for the relative base the
+     * caller adds below. */
+    if (sec > (UINT64_MAX / 2 - extra) / (uint64_t)SCHED_HZ) {
+        *out = UINT64_MAX / 2;
+        return 0;
+    }
+    *out = sec * (uint64_t)SCHED_HZ + extra;
     return 0;
 }
 

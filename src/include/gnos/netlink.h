@@ -152,6 +152,7 @@ int  nl_create(int type, int protocol);
 void nl_close(int u);
 int  nl_bind(int u, uint32_t pid, uint32_t groups);
 int  nl_getname(int u, uint32_t *pid, uint32_t *groups);
+int  nl_get_protocol(int u);
 
 /* sendto(2): dest_pid 0 + groups != 0 multicasts; dest_pid != 0 unicasts;
  * uevent-protocol writes carry the raw action@/devpath ABI. */

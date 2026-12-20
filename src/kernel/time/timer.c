@@ -15,6 +15,7 @@
 #include <gnos/lapic.h>
 #include <gnos/usb_hid.h>
 #include <gnos/serial8250.h> /* serial8250_poll: polled RX for console=ttyS0 */
+#include <gnos/printk.h>     /* printk_tick: [klogd] wake backstop */
 
 #define PIT_CH0  0x40
 #define PIT_CH2  0x42
@@ -26,6 +27,56 @@
 #define PORT_61 0x61
 
 static volatile uint64_t g_ticks;
+
+/* ---- /proc/stat CPU time accounting -------------------------------------
+ * One tick counter per core, charged from the timer interrupt: the ring the
+ * tick landed in is all the accounting there is -- ring 3 is user time,
+ * ring 0 is system time.  No idle split and no scheduler reads: the previous
+ * version looked at cpu_self()->current->state, which the ring-0 scheduler
+ * is free to mutate between this core's own writes, and the boot wedged
+ * right after PID 1 was exec'd (klogd's tick backstop stopped, systemd never
+ * printed).  A bare counter array in the tick path cannot wedge anything, and
+ * systemd's procfs_cpu_get_usage only insists on the first five fields --
+ * idle reads as part of system time, which over-states "busy" by the idle
+ * share and is the honest cost of not tracking it.
+ *
+ * The tick interrupt already runs with interrupts disabled, so plain
+ * loads/stores are enough; x86-64 64-bit stores are atomic, so the reader
+ * (/proc/stat) never sees a torn value. */
+#define CPUCT_USER   0
+#define CPUCT_SYSTEM 1
+
+static uint64_t g_cpu_ticks[MAX_CPUS][2]; /* [core][user|system] */
+
+/* Charge one tick to this core, into the bucket the interrupted ring says.
+ * Called from both timer_irq (BSP) and ap_timer_irq (AP). */
+static void cpu_tick_account(regs_t *r)
+{
+    int core = cpu_self()->id;
+    if (core < 0 || core >= MAX_CPUS)
+        return;
+    g_cpu_ticks[core][(r->cs & 3) == 3 ? CPUCT_USER : CPUCT_SYSTEM]++;
+}
+
+/* Total ticks charged to a core, for /proc/stat's per-CPU rows. */
+uint64_t cpu_tick_total(int core)
+{
+    if (core < 0 || core >= MAX_CPUS)
+        return 0;
+    return g_cpu_ticks[core][0] + g_cpu_ticks[core][1];
+}
+
+/* The two buckets of a core, for /proc/stat's "cpu N" rows.  Linux's column
+ * layout has ten fields; GNOS charges user and system only, so the caller
+ * renders idle/iowait/irq/softirq/steal/guest/guest_nice as zeros or folds
+ * them into system -- see gen_stat(). */
+void cpu_tick_buckets(int core, uint64_t *user, uint64_t *system)
+{
+    if (core < 0 || core >= MAX_CPUS || !user || !system)
+        return;
+    *user   = g_cpu_ticks[core][CPUCT_USER];
+    *system = g_cpu_ticks[core][CPUCT_SYSTEM];
+}
 
 /* Defined below, next to the rest of the real-time-clock code. */
 static void rtc_read_boot_epoch(void);
@@ -61,6 +112,12 @@ static void timer_irq(regs_t *r)
     }
 #endif
     g_ticks++;
+    cpu_tick_account(r);
+
+    /* [klogd] backstop: a wake_up_klogd() whose CAS lost the race with the
+     * park (or a printk that landed after the last drain) is retried here, so
+     * consoles never sit on records longer than one tick. */
+    printk_tick();
 
     /* Serial console RX: the 16550 has interrupts disabled, so drain its
      * FIFO here and feed the bytes into the current terminal.  Poll on both
@@ -118,6 +175,7 @@ static void timer_irq(regs_t *r)
  */
 static void ap_timer_irq(regs_t *r)
 {
+    cpu_tick_account(r);
     sched_expire_timeouts();
     timerfd_tick();
 

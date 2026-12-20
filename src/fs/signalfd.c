@@ -145,8 +145,11 @@ int64_t sys_signalfd4(uint64_t fd, uint64_t umask, uint64_t sigsetsize, uint64_t
     uint64_t mask;
     memcpy(&mask, (const void *)(uintptr_t)umask, 8);
 
-    /* fd != -1: replace the mask of an existing signalfd. */
-    if (fd != (uint64_t)-1) {
+    /* fd == -1 creates a new signalfd; any other value modifies one.
+     * Compare as int: glibc zero-extends the int -1 argument into a
+     * 64-bit syscall register (0x00000000FFFFFFFF), so a (uint64_t)-1
+     * test would misread it as a real descriptor and return EBADF. */
+    if ((int)fd != -1) {
         int h = fd_handle((int)fd);
         if (h < 0)
             return -E_BADF;

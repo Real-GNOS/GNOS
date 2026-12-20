@@ -242,11 +242,11 @@ static uint16_t phy_read(uint8_t reg)
 /*
  * Reading ICR is what acknowledges the interrupt at the card; if the handler
  * forgets, the line stays asserted and the machine livelocks in the IRQ
- * stub.  Frames arriving after the RX timer fires are drained here, inside
- * the interrupt: a process blocked in recvfrom would otherwise sleep for
- * ever, because nothing else in a single-client system ever comes round to
- * calling net_poll() again.  net_poll()'s re-entrancy guard makes this safe
- * if a system call happens to be halfway through its own poll.
+ * stub.  The frames themselves are *not* parsed here: net_schedule() records
+ * that work is pending and wakes [netd], which drains in thread context under
+ * the BKL.  Parsing in the handler meant one segment's TCP processing ran
+ * with IF clear and stalled the whole machine; the frames wait in the card's
+ * ring, which is what makes the handoff lossless.
  */
 static void e1000_irq(regs_t *r)
 {
@@ -262,8 +262,7 @@ static void e1000_irq(regs_t *r)
         dbg_puts((reg_read(E1000_STATUS) & STATUS_LU) ? "up\r\n" : "down\r\n");
     }
     if (icr & (ICR_RXT0 | ICR_RXO | ICR_RXDMT0)) {
-        net_poll();
-        sched_wake_reason(WAIT_NET);
+        net_schedule();
     }
     if (icr & ICR_RXO)
         dbg_puts("E1000: receiver overrun (ring not drained)\r\n");

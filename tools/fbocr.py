@@ -17,7 +17,7 @@ SRC = sys.argv[0].rsplit('/', 1)[0] + '/..' if '/' in sys.argv[0] else '..'
 
 def load_font8x16():
     """Parse font8x16.h's C array into glyphs[256][16]."""
-    txt = open(f'{SRC}/src/kernel/driver/font8x16.h').read()
+    txt = open(f'{SRC}/src/include/gnos/font8x16.h').read()
     txt = txt[txt.index('{'):]
     vals = []
     for tok in txt.replace('{', ' ').replace('}', ' ').replace(',', ' ').split():

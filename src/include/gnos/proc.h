@@ -15,6 +15,7 @@
 
 #include <gnos/vmm.h>
 #include <gnos/panic.h>
+#include <gnos/smp.h> /* rq_t 的 spinlock_t、g_proc_lock 声明 */
 
 /*
  * 256 rather than 16/64.  A single OpenRC runlevel forks openrc, openrc-run,
@@ -72,6 +73,8 @@ typedef enum {
     WAIT_VFORK,  /* CLONE_VFORK: parent parked until the
                   * child execs or exits */
     WAIT_MUTEX,  /* kernel mutex: parked on a mutex_t's owner queue */
+    WAIT_KLOGD,  /* [klogd]: parked until the next printk wake / tick backstop */
+    WAIT_NETD,   /* [netd]: parked until a NIC interrupt queued receive work */
 } wait_reason_t;
 
 /* Signal numbers, wait() flags and the rest of the user-visible constants
@@ -426,6 +429,18 @@ typedef struct proc {
      */
     char     cmdline[192];
     uint32_t cmdline_len;
+
+    /*
+     * The initial environment block, as a user address range rather than a
+     * copy: whatever exec placed on the fresh stack, [env_start, env_end).
+     * /proc/<pid>/environ reads those bytes straight out of the process's own
+     * pages, so what it reports is the environment the image was exec'd with
+     * -- not what setenv() has done since.  That is Linux's behaviour for the
+     * same reason: the kernel keeps no second copy to keep in sync.
+     *
+     * Zero length means "no environment" (envc == 0), which reads as EOF.
+     */
+    uint64_t env_start, env_end;
 } proc_t;
 
 /* fd_cloexec is a uint64_t bitmap indexed by descriptor number. */
@@ -532,6 +547,41 @@ void sched_wake_poll_channels_locked(void);
 void sched_wake_queue(void *q);
 /* Wake anyone whose deadline has passed.  Called from the timer interrupt. */
 void sched_expire_timeouts(void);
+
+/* ---- 调度器内部共享声明 -------------------------------------------------
+ * 从 proc.c 拆出的代码分别落在 sched_rr.c（通用核心）和 sched_eevdf.c
+ * （EEVDF 策略），下面这些类型是两者与 proc.c 共享的接缝。 */
+#define NR_RQ 4
+
+/* 虚拟时间用 1/1024 tick 定点表示：cgroup 权重缩放后小步进才不会舍入为 0。 */
+#define VIRT_SHIFT       10
+#define VIRT_UNIT        (1ULL << VIRT_SHIFT)
+#define EEVDF_SLICE_TICKS 5 /* SCHED_HZ=100，默认 5 tick = 50 ms */
+
+/* 每 CPU 运行队列：EEVDF treap + 私有虚拟时钟 + 放置下界。队列自己的锁
+ * 目前仍在 g_proc_lock 之内获取，锁序恒为 g_proc_lock -> rq.lock。 */
+typedef struct {
+    spinlock_t lock;     /* 保护本队列的 treap 和时钟 */
+    proc_t  *root;       /* 可运行任务的 treap            */
+    uint64_t vtime;      /* 队列虚拟时钟，VIRT 单位        */
+    uint64_t min_vtime;  /* 放置下界，单调                 */
+    unsigned count;
+} rq_t;
+
+extern spinlock_t g_proc_lock;
+extern rq_t g_rqs[NR_RQ];
+
+/* EEVDF 策略（sched_eevdf.c）。 */
+uint64_t virt_delta(uint64_t used, uint32_t w);
+void rq_enqueue(rq_t *q, proc_t *p);
+void rq_dequeue(rq_t *q, proc_t *p);
+proc_t *rq_pick_dispatch(rq_t *q);
+
+/* 通用核心（sched_rr.c）与 proc.c 之间的内部接口；调用者持 g_proc_lock。 */
+void enqueue_fresh(proc_t *p);
+void rq_remove(proc_t *p);
+void proc_make_runnable(proc_t *p);
+int  schedule(void);
 
 /* ---- kernel threads ----------------------------------------------------
  * A kthread is a task whose entry point is a kernel function rather than a

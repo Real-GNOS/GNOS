@@ -28,6 +28,7 @@
 #include <gnos/timer.h>
 #include <gnos/vfs.h>
 #include <gnos/proc.h>
+#include <gnos/capabilities.h>
 #include <gnos/cgroup.h>
 #include <gnos/subsys.h>
 #include <gnos/module.h>
@@ -196,6 +197,63 @@ static void gen_uptime(sbuf_t *s)
     sb_str(s, " 0.00\n");
 }
 
+/* /proc/stat: the aggregate "cpu " line plus one "cpu N" line per core, in
+ * Linux's exact column layout: user nice system idle iowait irq softirq
+ * steal guest guest_nice, all in USER_HZ ticks.  systemd's procfs_cpu_get_usage
+ * parses the first line with sscanf("%lu %lu %lu %*u %*u %lu %lu %*u %lu %lu")
+ * and only insists on the first five fields.  GNOS charges the timer tick into
+ * user/system per core by the ring it landed in (see timer.c) and tracks no
+ * idle split -- the idle loop's ticks land in ring 0 and so count as system
+ * time, which over-states "busy" by the idle share.  That is the honest cost
+ * of not tracking idle; the alternative (reading scheduler state from the tick
+ * path) wedged the boot.  iowait/irq/softirq/steal/guest/guest_nice read zero
+ * rather than being omitted -- a missing column would shift every field after
+ * it and parse as garbage. */
+static void gen_stat(sbuf_t *s)
+{
+    extern int g_ncpus;
+    int n = (g_ncpus > 0) ? g_ncpus : 1;
+
+    /* Aggregate line: sum of every core's two buckets. */
+    uint64_t user = 0, system = 0;
+    for (int i = 0; i < n; i++) {
+        uint64_t u, sy;
+        cpu_tick_buckets(i, &u, &sy);
+        user   += u;
+        system += sy;
+    }
+    sb_str(s, "cpu ");
+    sb_dec(s, user, 0);   sb_char(s, ' ');
+    sb_dec(s, 0, 0);     sb_char(s, ' ');   /* nice: never tracked */
+    sb_dec(s, system, 0); sb_char(s, ' ');
+    sb_dec(s, 0, 0);     sb_char(s, ' ');   /* idle: folded into system */
+    /* iowait irq softirq: GNOS has no split for these; zero is honest. */
+    sb_str(s, "0 0 0 ");
+    /* steal guest guest_nice: zero. */
+    sb_str(s, "0 0 0\n");
+
+    /* Per-CPU lines. */
+    for (int i = 0; i < n; i++) {
+        uint64_t u, sy;
+        cpu_tick_buckets(i, &u, &sy);
+        sb_str(s, "cpu");
+        sb_dec(s, (uint64_t)i, 0);
+        sb_char(s, ' ');
+        sb_dec(s, u, 0);   sb_char(s, ' ');
+        sb_dec(s, 0, 0);   sb_char(s, ' ');   /* nice */
+        sb_dec(s, sy, 0);  sb_char(s, ' ');
+        sb_dec(s, 0, 0);   sb_char(s, ' ');   /* idle: folded into system */
+        sb_str(s, "0 0 0 0 0 0\n");
+    }
+
+    /* The page/intr ctxt lines every reader (and `vmstat`) expects.  GNOS
+     * does not count context switches or page faults per second, so they
+     * read zero -- present so a line-counting parser does not mis-align. */
+    sb_str(s, "procs_running 1\n");
+    sb_str(s, "procs_blocked 0\n");
+    sb_str(s, "softirq 0 0 0 0 0 0 0 0 0 0\n");
+}
+
 static void gen_meminfo(sbuf_t *s)
 {
     uint64_t total_kb = pmm_total_frames() * 4;
@@ -228,7 +286,10 @@ static void gen_cmdline(sbuf_t *s)
 
 static void gen_filesystems(sbuf_t *s)
 {
-    sb_str(s, "\text2\nnodev\tproc\nnodev\tdevtmpfs\n");
+    sb_str(s, "\text2\nnodev\tproc\nnodev\tdevtmpfs\n"
+             "nodev\tsysfs\nnodev\tcgroup2\nnodev\tdebugfs\n"
+             "nodev\tsecurityfs\nnodev\tsmackfs\nnodev\tpstore\n"
+             "nodev\tbpf\nnodev\tdevpts\n");
 }
 
 /* /proc/mounts and /proc/self/mounts are the same table.  An init system
@@ -236,14 +297,12 @@ static void gen_filesystems(sbuf_t *s)
 static void gen_mounts(sbuf_t *s)
 {
     sb_str(s, "/dev/root / ext2 rw,relatime 0 0\n");
-    if (kernfs_mounted("/proc"))
-        sb_str(s, "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n");
-    if (kernfs_mounted("/dev"))
-        sb_str(s, "dev /dev devtmpfs rw,relatime 0 0\n");
     /* The tmpfs instances mount(2) attached at run time.  These have to show
      * up here and not only in the kernel's own table: `mount -a` skips a
      * target that already appears in this file, so without them it would
-     * stack a second /run over the one holding OpenRC's pidfiles. */
+     * stack a second /run over the one holding OpenRC's pidfiles.  /dev and
+     * /sys/fs/cgroup also appear here (MT_DEV / MT_CGROUP), so the kernfs
+     * list below skips those two to avoid duplicates. */
     for (int i = 0; i < vfs_mount_count(); i++) {
         const char *m = vfs_mount_path(i);
         if (!m)
@@ -267,6 +326,201 @@ static void gen_mounts(sbuf_t *s)
         sb_str(s, fst);
         sb_str(s, " rw,nosuid,nodev,relatime 0 0\n");
     }
+    /* Kernfs pseudo filesystems have no g_mounts entry -- mount(2) just
+     * switches the built-in tree on -- so systemd would not see them in the
+     * list above and would try to mount them a second time.  Report every
+     * mounted pseudo root here. */
+    static const struct {
+        const char *path;
+        const char *fstype;
+    } pseudo[] = {
+        {"/proc", "proc"},
+        {"/sys", "sysfs"},
+        {"/debug", "debugfs"},
+        {"/sys/kernel/security", "securityfs"},
+        {"/sys/fs/smackfs", "smackfs"},
+        {"/sys/fs/pstore", "pstore"},
+        {"/sys/fs/bpf", "bpf"},
+        {"/dev/pts", "devpts"},
+    };
+    for (unsigned i = 0; i < sizeof(pseudo) / sizeof(pseudo[0]); i++) {
+        if (!kernfs_mounted(pseudo[i].path))
+            continue;
+        sb_str(s, pseudo[i].fstype);
+        sb_str(s, " ");
+        sb_str(s, pseudo[i].path);
+        sb_str(s, " ");
+        sb_str(s, pseudo[i].fstype);
+        sb_str(s, " rw,nosuid,nodev,noexec,relatime 0 0\n");
+    }
+}
+
+/* ---- /proc/self/mountinfo ---------------------------------------------- */
+/* systemd reads mountinfo, never mounts(5).  It needs the numeric mount ID
+ * and the parent ID to rebuild the mount tree, the device number to tell a
+ * bind mount from a fresh filesystem, and the per-mount option field; and it
+ * re-reads the whole file after every mount(2) it issues.  A missing
+ * mountinfo is not fatal to PID1, but it logs "Failed to read
+ * /proc/self/mountinfo" once and then every mount-aware unit works off an
+ * empty table: systemd-remount-fs and local-fs.target see no root, and the
+ * RequiresMountsFor= ordering of /run, /var and /tmp has nothing to order
+ * against -- which is how a unit ends up sitting in "activating" until its
+ * 90 s timeout and then failing for a reason that names the wrong service.
+ *
+ * Format, proc(5) and util-linux:
+ *   id parent major:minor root mountpoint opts optional - fstype source superopts
+ * `optional` may be empty, which is what puts "-" immediately after opts.
+ */
+
+/* proc(5) escapes space, tab, newline and backslash in the path fields as
+ * \ooo octal, and escapes nothing else, so this is the whole encoder. */
+static void sb_mountinfo_field(sbuf_t *s, const char *p)
+{
+    char oct[5];
+
+    if (!p || !*p) {
+        sb_str(s, "/");
+        return;
+    }
+    for (; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\\') {
+            oct[0] = '\\';
+            oct[1] = (char)('0' + ((c >> 6) & 7));
+            oct[2] = (char)('0' + ((c >> 3) & 7));
+            oct[3] = (char)('0' + (c & 7));
+            oct[4] = 0;
+            sb_str(s, oct);
+        } else {
+            sb_char(s, (char)c);
+        }
+    }
+}
+
+/* One mountinfo line.  `devno` is synthetic (0:N): GNOS hands every mount to
+ * the same VFS instead of to a block device, and systemd only relies on the
+ * number being equal for two entries that really are one mount and distinct
+ * otherwise.  Deriving it from the mount index gives both properties. */
+static void mountinfo_line(sbuf_t *s, int id, int parent, int devno,
+                           const char *target, const char *opts,
+                           const char *fstype, const char *source)
+{
+    sb_dec(s, (uint64_t)id, 1);
+    sb_char(s, ' ');
+    sb_dec(s, (uint64_t)parent, 1);
+    sb_str(s, " 0:");
+    sb_dec(s, (uint64_t)devno, 1);
+    sb_str(s, " / ");
+    sb_mountinfo_field(s, target);
+    sb_char(s, ' ');
+    sb_str(s, opts);
+    sb_str(s, " - ");
+    sb_str(s, fstype ? fstype : "none");
+    sb_char(s, ' ');
+    if (source && *source)
+        sb_mountinfo_field(s, source);
+    else
+        sb_str(s, "none");
+    sb_str(s, " rw\n");
+}
+
+/* Parent of a mount point: the deepest other mount point that is a proper
+ * prefix of it ("/ru" is not a parent of "/run").  Entry 1 is the root
+ * filesystem, so runtime mount i is reported as 2+i. */
+static int mountinfo_parent(const char *path, int self)
+{
+    int    n      = vfs_mount_count();
+    int    parent = 1;
+    size_t best   = 1; /* "/" */
+
+    for (int j = 0; j < n; j++) {
+        const char *q;
+        size_t      l;
+
+        if (j == self)
+            continue;
+        q = vfs_mount_path(j);
+        if (!q || q[0] != '/' || q[1] == 0)
+            continue; /* "/" is already entry 1, never a candidate child */
+        l = strlen(q);
+        if (l < best || strncmp(path, q, l) != 0 || path[l] != '/')
+            continue;
+        parent = 2 + j;
+        best   = l;
+    }
+    return parent;
+}
+
+static void gen_mountinfo(sbuf_t *s)
+{
+    int n = vfs_mount_count();
+
+    /* The root filesystem is its own parent, as in Linux. */
+    sb_str(s, "1 1 8:1 / / rw,relatime - ext2 /dev/root rw\n");
+
+    for (int i = 0; i < n; i++) {
+        const char *m = vfs_mount_path(i);
+        const char *src;
+        const char *fst;
+
+        if (!m)
+            continue;
+        src = vfs_mount_source(i); /* non-NULL for bind mounts */
+        fst = vfs_mount_fstype(i);
+        if (src)
+            fst = "none"; /* gen_mounts reports bind as fstype "none" too */
+        else if (!fst || !*fst)
+            fst = "tmpfs";
+        mountinfo_line(s, 2 + i, mountinfo_parent(m, i), 20 + i, m,
+                       "rw,relatime", fst, src);
+    }
+
+    /* Kernfs pseudo filesystems are mounted by switching the built-in tree
+     * on, so they have no g_mounts entry and would be absent here too.  A
+     * /proc or /sys that is missing from mountinfo is not merely cosmetic:
+     * systemd would mount a second instance over the live one. */
+    static const struct {
+        const char *path;
+        const char *fstype;
+    } pseudo[] = {
+        {"/proc", "proc"},
+        {"/sys", "sysfs"},
+        {"/debug", "debugfs"},
+        {"/sys/kernel/security", "securityfs"},
+        {"/sys/fs/smackfs", "smackfs"},
+        {"/sys/fs/pstore", "pstore"},
+        {"/sys/fs/bpf", "bpf"},
+        {"/dev/pts", "devpts"},
+    };
+    for (unsigned i = 0; i < sizeof(pseudo) / sizeof(pseudo[0]); i++) {
+        int seen = 0;
+
+        if (!kernfs_mounted(pseudo[i].path))
+            continue;
+        for (int j = 0; j < n; j++) {
+            const char *q = vfs_mount_path(j);
+
+            if (q && strcmp(q, pseudo[i].path) == 0) {
+                seen = 1; /* already reported from g_mounts */
+                break;
+            }
+        }
+        if (seen)
+            continue;
+        mountinfo_line(s, 2 + n + (int)i, mountinfo_parent(pseudo[i].path, -1),
+                       40 + (int)i, pseudo[i].path,
+                       "rw,nosuid,nodev,noexec,relatime", pseudo[i].fstype,
+                       pseudo[i].fstype);
+    }
+}
+
+/* GNOS has no swap, but systemd's swap_list_get() reports a missing
+ * /proc/swaps as an error at every boot.  Report the empty table instead of
+ * an absent file. */
+static void gen_swaps(sbuf_t *s)
+{
+    sb_str(s, "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n");
 }
 
 /* /proc/devices, in Linux's exact layout: a "Character devices:" heading,
@@ -383,6 +637,214 @@ static void self_cgroup_line(sbuf_t *s, proc_t *p)
 static void gen_self_cgroup(sbuf_t *s)
 {
     self_cgroup_line(s, proc_current());
+}
+
+/* /proc/<pid>/stat: Linux's 52-field, space-separated single line.  The
+ * comm field (2) is the only one that can contain a space, so it is wrapped
+ * in parentheses and every reader splits on the first ')' -- that is the whole
+ * reason the format is as baroque as it is.  Fields GNOS does not track read
+ * as their Linux "no information" value (0 for the counters, -1 for the
+ * nonexistent ones); systemd's process-table walk only reads pid, ppid, state
+ * and a handful of the others, and every tool that parses the line needs all
+ * 52 present or it mis-counts the columns. */
+static void gen_pid_stat(sbuf_t *s, proc_t *p)
+{
+    if (!p)
+        return;
+
+    /* Field 1-2: pid (comm).  comm is p->name, truncated to Linux's 15 chars
+     * plus the NUL; a '/' inside it would confuse some parsers, so it reads
+     * as the exec base name GNOS already stores. */
+    sb_dec(s, (uint64_t)p->pid, 0);
+    sb_str(s, " (");
+    {
+        char comm[16];
+        uint32_t i = 0;
+        while (i < sizeof(comm) - 1 && p->name[i] && p->name[i] != '/')
+            comm[i] = p->name[i], i++;
+        comm[i] = 0;
+        sb_str(s, comm);
+    }
+    sb_str(s, ") ");
+
+    /* Field 3: state.  GNOS's proc_state_t maps onto Linux's single letter:
+     * READY/RUNNING -> R, BLOCKED -> S (interruptible sleep; GNOS has no
+     * distinct D state), STOPPED -> T, ZOMBIE -> Z, UNUSED -> I (the idle
+     * task Linux reports as such). */
+    char st;
+    switch (p->state) {
+    case PROC_RUNNING:
+    case PROC_READY:   st = 'R'; break;
+    case PROC_BLOCKED: st = 'S'; break;
+    case PROC_STOPPED: st = 'T'; break;
+    case PROC_ZOMBIE:  st = 'Z'; break;
+    default:           st = 'I'; break;
+    }
+    sb_char(s, st);
+    sb_char(s, ' ');
+
+    /* Field 4-5: ppid, pgrp.  pgrp is GNOS's pgid; a process with no group
+     * yet reports its own pid, which is what a freshly forked child has. */
+    sb_dec(s, (uint64_t)p->ppid, 0);
+    sb_char(s, ' ');
+    sb_dec(s, (uint64_t)(p->pgid ? p->pgid : p->pid), 0);
+    sb_char(s, ' ');
+
+    /* Field 6: session.  GNOS tracks sid; 0 means "no session yet". */
+    sb_dec(s, (uint64_t)p->sid, 0);
+    sb_char(s, ' ');
+
+    /* Field 7-8: tty_nr, tpgid.  GNOS's ctty is a VT index, not a Linux
+     * encoded device; report the Linux tty4 number (4:0 -> 0x0400) for VT
+     * index n, -1 when there is no controlling terminal.  tpgid is the
+     * foreground process group of that tty, which GNOS does not track per-tty,
+     * so it reads as the process's own group (the common case for a session
+     * leader) or -1 with no tty. */
+    if (p->ctty >= 0) {
+        sb_dec(s, (uint64_t)(0x0400u + (uint32_t)p->ctty), 0); /* tty4:n = 4<<8 | n */
+        sb_char(s, ' ');
+        sb_dec(s, (uint64_t)(p->pgid ? p->pgid : p->pid), 0);
+    } else {
+        sb_str(s, "-1 -1");
+    }
+    sb_char(s, ' ');
+
+    /* Field 9: flags.  Linux's PF_* bits; GNOS does not keep them, so the
+     * honest answer is 0 (no special flags). */
+    sb_dec(s, 0, 0);
+    sb_char(s, ' ');
+
+    /* Field 10-19: min_flt cmin_flt maj_flt cmaj_flt utime stime cutime
+     * cstime priority nice.  GNOS has no per-process CPU or fault accounting;
+     * they all read 0 except nice, which GNOS tracks. */
+    for (int i = 0; i < 9; i++) {
+        sb_dec(s, 0, 0);
+        sb_char(s, ' ');
+    }
+    sb_dec(s, (uint64_t)((int64_t)p->nice < 0 ? 0 : (uint64_t)p->nice), 0);
+    sb_char(s, ' ');
+
+    /* Field 20-51: num_threads it_real_value it_real_prof start_code end_code
+     * start_stack kstk_esp kstk_eip signal blocked sigignore sigcatch wchan
+     * nswap cnswap exit_signal processor rt_priority policy delayacct_blkio_ticks
+     * guest_time cguest_time start_data end_data start_brk arg_start arg_end
+     * env_start env_end exit_code (51 unused).  GNOS models one task per
+     * proc_t and keeps none of these; the honest answer for every one is 0,
+     * which is also what a reader that never dereferences them expects.  That
+     * is 32 fields (20 through 51 inclusive). */
+    for (int i = 0; i < 32; i++) {
+        sb_dec(s, 0, 0);
+        sb_char(s, ' ');
+    }
+
+    /* Field 52: cgroup id.  GNOS does not number processes into cgroups in
+     * the stat line; 0 is the root cgroup, which is where everything lives. */
+    sb_str(s, "0\n");
+}
+
+/* /proc/<pid>/status: the multi-line human-readable census.  systemd reads
+ * Uid:/Gid: (get_process_id), CapEff: (get_process_capeff), Umask: and
+ * TracerPid: out of it, and `ps`/top render the whole thing, so every field
+ * Linux defines should be present even where GNOS has nothing interesting to
+ * say -- a reader that counts lines or greps for a missing key mis-reports
+ * the process otherwise.  Values GNOS does not track read as their Linux
+ * "empty" form (0 for the counters, the same value as the readable twin for
+ * the paired ids). */
+static void gen_pid_status(sbuf_t *s, proc_t *p)
+{
+    if (!p)
+        return;
+
+    /* Name, then the state letter -- the same mapping gen_pid_stat uses. */
+    sb_str(s, "Name:\t");
+    {
+        char comm[16];
+        uint32_t i = 0;
+        while (i < sizeof(comm) - 1 && p->name[i] && p->name[i] != '/')
+            comm[i] = p->name[i], i++;
+        comm[i] = 0;
+        sb_str(s, comm);
+    }
+    sb_char(s, '\n');
+
+    sb_str(s, "State:\t");
+    switch (p->state) {
+    case PROC_RUNNING:
+    case PROC_READY:   sb_str(s, "R (running)\n"); break;
+    case PROC_BLOCKED: sb_str(s, "S (sleeping)\n"); break;
+    case PROC_STOPPED: sb_str(s, "T (stopped)\n"); break;
+    case PROC_ZOMBIE:  sb_str(s, "Z (zombie)\n"); break;
+    default:           sb_str(s, "I (idle)\n"); break;
+    }
+
+    sb_str(s, "Tgid:\t");
+    sb_dec(s, (uint64_t)p->tgid, 0);
+    sb_char(s, '\n');
+
+    sb_str(s, "Ngroups:\t");
+    sb_dec(s, (uint64_t)p->ngroups, 0);
+    sb_char(s, '\n');
+
+    sb_str(s, "Pid:\t");
+    sb_dec(s, (uint64_t)p->pid, 0);
+    sb_char(s, '\n');
+
+    sb_str(s, "PPid:\t");
+    sb_dec(s, (uint64_t)p->ppid, 0);
+    sb_char(s, '\n');
+
+    sb_str(s, "TracerPid:\t0\n");
+
+    sb_str(s, "Uid:\t");
+    sb_dec(s, (uint64_t)p->uid, 0);
+    sb_char(s, '\t');
+    sb_dec(s, (uint64_t)p->euid, 0);
+    sb_char(s, '\t');
+    sb_dec(s, (uint64_t)p->suid, 0);
+    sb_char(s, '\t');
+    sb_dec(s, (uint64_t)p->fsuid, 0);
+    sb_char(s, '\n');
+
+    sb_str(s, "Gid:\t");
+    sb_dec(s, (uint64_t)p->gid, 0);
+    sb_char(s, '\t');
+    sb_dec(s, (uint64_t)p->egid, 0);
+    sb_char(s, '\t');
+    sb_dec(s, (uint64_t)p->sgid, 0);
+    sb_char(s, '\t');
+    sb_dec(s, (uint64_t)p->fsgid, 0);
+    sb_char(s, '\n');
+
+    /* Capability sets, Linux's hex layout.  systemd's get_process_capeff
+     * reads CapEff: and parse_hex() it back into a cap set. */
+    sb_str(s, "CapInherit:\t");
+    sb_hex(s, p->cap_inheritable, 16, 0);
+    sb_char(s, '\n');
+    sb_str(s, "CapPerm:\t");
+    sb_hex(s, p->cap_permitted, 16, 0);
+    sb_char(s, '\n');
+    sb_str(s, "CapEff:\t");
+    sb_hex(s, p->cap_effective, 16, 0);
+    sb_char(s, '\n');
+    sb_str(s, "CapBnd:\t");
+    sb_hex(s, ~0ULL, 16, 0); /* GNOS grants every capability to uid 0 */
+    sb_char(s, '\n');
+    sb_str(s, "CapAmb:\t0\n");
+
+    /* The rest are fields systemd or a human reader may grep for; GNOS has
+     * no value for them, so they carry the Linux "nothing to report" form. */
+    sb_str(s, "Threads:\t1\n");
+    sb_str(s, "SigPnd:\t0\n");
+    sb_str(s, "ShdPnd:\t0\n");
+    sb_str(s, "SigBlk:\t");
+    sb_hex(s, p->sig_mask, 16, 0);
+    sb_char(s, '\n');
+    sb_str(s, "SigIgn:\t");
+    sb_hex(s, p->sig_ignored, 16, 0);
+    sb_char(s, '\n');
+    sb_str(s, "SigCgt:\t0\n");
+    sb_str(s, "voluntary_ctxt_switches:\t0\n");
+    sb_str(s, "nonvoluntary_ctxt_switches:\t0\n");
 }
 
 /* ---- the file table ---------------------------------------------------- */
@@ -745,6 +1207,7 @@ static const procfile_t g_files[] = {
     {"/proc/net/unix", gen_net_unix},
     {"/proc/net/arp", gen_net_arp},
     {"/proc/uptime", gen_uptime},
+    {"/proc/stat", gen_stat},
     {"/proc/meminfo", gen_meminfo},
     {"/proc/cpuinfo", gen_cpuinfo},
     {"/proc/self/maps", gen_maps},
@@ -755,6 +1218,8 @@ static const procfile_t g_files[] = {
     {"/proc/filesystems", gen_filesystems},
     {"/proc/mounts", gen_mounts},
     {"/proc/self/mounts", gen_mounts},
+    {"/proc/self/mountinfo", gen_mountinfo},
+    {"/proc/swaps", gen_swaps},
     {"/proc/devices", gen_devices},
     {"/proc/subsystems", gen_subsystems},
     {"/proc/modules", gen_modules},
@@ -793,6 +1258,23 @@ static sysctl_t g_sysctls[] = {
     {"/proc/sys/fs/protected_hardlinks", "1"},
     {"/proc/sys/fs/protected_symlinks", "1"},
     {"/proc/sys/kernel/unprivileged_bpf_disabled", "1"},
+    /* systemd's boot probes for these and logs an "ignoring" line when they
+     * are absent; present-and-correct lets the probe succeed instead of warn.
+     * file-max/nr_open are the fd ceiling systemd tries to raise; cap_last_cap
+     * is the highest capability number this kernel knows (GNOS defines up to
+     * CAP_WAKE_ALARM=29, but the mask is 64-bit so 40 is the honest bound of
+     * what a 64-bit cap set can name); core_pattern is where a core dumper
+     * would be pointed (GNOS has none, so the default "core" is a no-op);
+     * osrelease is the kernel release uname(2) reports; printk_devkmsg is the
+     * /dev/kmsg log level (4 = stdout+kmsg, the Linux default); max_dgram_qlen
+     * is the AF_UNIX datagram queue depth. */
+    {"/proc/sys/fs/file-max", "65536"},
+    {"/proc/sys/fs/nr_open", "1048576"},
+    {"/proc/sys/kernel/cap_last_cap", "40"},
+    {"/proc/sys/kernel/core_pattern", "core"},
+    {"/proc/sys/kernel/osrelease", "0.1"},
+    {"/proc/sys/kernel/printk_devkmsg", "1"},
+    {"/proc/sys/net/unix/max_dgram_qlen", "512"},
 };
 #define NSYSCTLS ((int)(sizeof(g_sysctls) / sizeof(g_sysctls[0])))
 
@@ -825,14 +1307,21 @@ static int32_t sysctl_write(vfs_node_t *n, uint64_t off, const void *buf, uint32
     sysctl_t *k = (sysctl_t *)n->priv;
     if (!k)
         return -E_INVAL;
-    /* sysctl(8) writes the value followed by a newline; keep the bytes as
-     * given but drop a trailing newline so the stored value stays clean. */
+    /* sysctl(8) writes the value followed by a newline; the stored value is
+     * trimmed of trailing \n/\r so reads stay clean, but the *return* must be
+     * the original len -- the bytes the caller submitted and this handler
+     * accepted.  Returning the post-trim length made a 1-byte "\n" write look
+     * like a zero-progress write, and glibc's unbuffered stdio (systemd's
+     * WRITE_STRING_FILE_DISABLE_BUFFER path) retries a zero-progress write
+     * forever: that is the "Failed to fix up PID 1 environment" byte loop.
+     * Linux's proc sysctl handlers report bytes accepted, not bytes stored. */
     if (len >= sizeof(k->val))
         return -E_INVAL;
     memcpy(k->val, buf, len);
     k->val[len] = '\0';
-    while (len > 0 && (k->val[len - 1] == '\n' || k->val[len - 1] == '\r'))
-        k->val[--len] = '\0';
+    uint32_t slen = len; /* stored length, trimmed of trailing newline */
+    while (slen > 0 && (k->val[slen - 1] == '\n' || k->val[slen - 1] == '\r'))
+        k->val[--slen] = '\0';
     return (int32_t)len;
 }
 
@@ -949,17 +1438,86 @@ static int fd_node(int fd, vfs_node_t *out)
     return 0;
 }
 
+/* Per-process symlink kinds.  Linux exposes /proc/<pid>/{exe,root,cwd} as
+ * symlinks into the process's own view of the world; systemd reads root (and
+ * exe) via get_process_link_contents(), and `ps`/lsof read cwd. */
+#define PLINK_EXE  0
+#define PLINK_ROOT 1
+#define PLINK_CWD  2
+
+/* 匹配 "/proc/self/<link>" 或 "/proc/<pid>/<link>"：命中时 *out 指向对应任务、
+ * *which 给出链接种类（进程已退出或不是该路径时为 NULL），返回 1；不匹配返回 0。
+ * link 是 "/exe"、"/root" 或 "/cwd" 之一。 */
+static int proc_link_match(const char *path, proc_t **out, int *which)
+{
+    const char *q;
+    int         pid = -1;
+
+    if (strncmp(path, "/proc/self/", 11) == 0) {
+        q   = path + 11;
+        *out = proc_current();
+    } else if (strncmp(path, "/proc/", 6) == 0) {
+        q = path + 6;
+        if (*q < '0' || *q > '9')
+            return 0;
+        while (*q >= '0' && *q <= '9') {
+            pid = pid * 10 + (*q - '0');
+            if (pid > (1 << 22))
+                return 0;
+            q++;
+        }
+        *out = proc_by_pid(pid);
+    } else {
+        return 0;
+    }
+
+    if (strcmp(q, "/exe") == 0)       *which = PLINK_EXE;
+    else if (strcmp(q, "/root") == 0) *which = PLINK_ROOT;
+    else if (strcmp(q, "/cwd") == 0)  *which = PLINK_CWD;
+    else return 0;
+    return 1;
+}
+
+/* The symlink target string for a per-process link kind.  root falls back to
+ * "/" when the process has no chroot (the common case: the process sees the
+ * whole tree); cwd is always an absolute path; exe is the last exec'd image. */
+static const char *proc_link_target(proc_t *p, int which)
+{
+    if (!p)
+        return NULL;
+    switch (which) {
+    case PLINK_ROOT: return p->chroot[0] ? p->chroot : "/";
+    case PLINK_CWD:  return p->cwd;
+    default:         return p->exe_path[0] ? p->exe_path : NULL;
+    }
+}
+
+/* Back-compat wrapper: the exe-only matcher the fd/existing call sites use. */
+static int proc_exe_match(const char *path, proc_t **out)
+{
+    int which;
+    if (!proc_link_match(path, out, &which))
+        return 0;
+    return which == PLINK_EXE;
+}
+
 int procfs_readlink(const char *path, char *buf, uint32_t cap)
 {
-    /* /proc/self/exe: the image the caller last exec'd. */
-    if (strcmp(path, "/proc/self/exe") == 0) {
-        proc_t *p = proc_current();
-        if (!p || !p->exe_path[0])
+    /* /proc/self/{exe,root,cwd} 与 /proc/<pid>/{exe,root,cwd}：符号链接目标。
+     * exe 是最后一次 exec 装入的镜像；root 是 chroot 前缀（无 chroot 时为
+     * "/"）；cwd 是当前工作目录。 */
+    proc_t *link_owner;
+    int     which;
+    if (proc_link_match(path, &link_owner, &which)) {
+        const char *tgt = proc_link_target(link_owner, which);
+        if (!tgt || !tgt[0])
             return -E_NOENT;
-        uint32_t n = (uint32_t)strlen(p->exe_path);
+        if (cap == 0)
+            return -E_INVAL;
+        uint32_t n = (uint32_t)strlen(tgt);
         if (n > cap - 1)
             n = cap - 1;
-        memcpy(buf, p->exe_path, n);
+        memcpy(buf, tgt, n);
         buf[n] = '\0';
         return (int)n;
     }
@@ -982,16 +1540,26 @@ int procfs_readlink(const char *path, char *buf, uint32_t cap)
 
 static int procfs_fd_resolve(const char *path, vfs_node_t *out)
 {
-    /* /proc/self/exe: a symlink-shaped node; readlink carries the target
-     * and execve special-cases the name, so the node itself is inert. */
-    if (strcmp(path, "/proc/self/exe") == 0) {
-        proc_t *p = proc_current();
+    /* /proc/self/{exe,root,cwd} 与 /proc/<pid>/{exe,root,cwd}：只作为符号链接
+     * 节点存在，目标由 readlink 提供。inode 号按链接种类分开编（exe 0x9000、
+     * root 0xA000、cwd 0xB000 + pid），stat() 两端的 ino 才能对上。 */
+    proc_t *link_owner;
+    int     which;
+    if (proc_link_match(path, &link_owner, &which)) {
+        if (!link_owner)
+            return -E_NOENT;
+        const char *tgt = proc_link_target(link_owner, which);
+        if (!tgt || !tgt[0])
+            return -E_NOENT;
         memset(out, 0, sizeof(*out));
-        strncpy(out->name, "exe", VFS_NAME_MAX - 1);
+        strncpy(out->name, which == PLINK_EXE ? "exe" :
+                             which == PLINK_ROOT ? "root" : "cwd",
+                VFS_NAME_MAX - 1);
         out->kind   = VFS_SYMLINK;
         out->ops    = &g_fdlink_ops;
-        out->e2.ino = 0x9000;
-        (void)p;
+        out->e2.ino = (which == PLINK_EXE ? 0x9000u :
+                      which == PLINK_ROOT ? 0xA000u : 0xB000u) +
+                     (uint32_t)link_owner->pid;
         return 0;
     }
 
@@ -1014,20 +1582,47 @@ static int procfs_fd_resolve(const char *path, vfs_node_t *out)
 
 /* ---- read -------------------------------------------------------------- */
 /* Per-process files carry the pid in priv with the low bit set (marker) and
- * the next bit selecting which file: 0 = cgroup, 1 = cmdline.  Every real
- * table entry points at static data, whose kernel addresses never have the
- * low bit set, so this cannot collide with them. */
+ * the next three bits selecting which file: 0 = cgroup, 1 = cmdline,
+ * 2 = environ, 3 = stat.  Every real table entry points at static data, whose
+ * kernel addresses never have the low bit set, so this cannot collide with
+ * them.  Three selector bits (pid << 4) leave room for two more per-pid files
+ * before the pid field would run into the sign bit on a 32-bit build. */
 #define PIDPRIV_CGROUP  0
 #define PIDPRIV_CMDLINE 1
+#define PIDPRIV_ENVIRON 2
+#define PIDPRIV_STAT    3
+#define PIDPRIV_STATUS  4
 #define PIDPRIV(pid, sel) \
-    ((void *)(uintptr_t)((((uint64_t)(pid) << 2) | 1) | ((uint64_t)(sel) << 1)))
+    ((void *)(uintptr_t)((((uint64_t)(pid) << 4) | 1) | ((uint64_t)(sel) << 1)))
 static int priv_pid(const void *priv)
 {
-    return (int)((uintptr_t)priv >> 2);
+    return (int)((uintptr_t)priv >> 4);
 }
 static int priv_sel(const void *priv)
 {
-    return (int)(((uintptr_t)priv >> 1) & 1);
+    return (int)(((uintptr_t)priv >> 1) & 7);
+}
+
+/* Copy from another address space at va, through the HHDM.  A hole ends the
+ * read early instead of faulting: the target may have unmapped the page or
+ * never faulted it in, and a short read is what Linux reports too. */
+static int32_t procfs_copy_proc_user(addrspace_t *as, void *dst, uint64_t va, uint64_t n)
+{
+    extern uint64_t g_hhdm;
+    uint8_t       *d    = (uint8_t *)dst;
+    uint64_t       done = 0;
+
+    while (done < n) {
+        uint64_t cur  = va + done;
+        uint64_t phys = vmm_resolve(as, cur & ~0xFFFULL);
+        if (!phys)
+            break;
+        uint64_t in_page = 0x1000 - (cur & 0xFFF);
+        uint64_t chunk   = (n - done < in_page) ? (n - done) : in_page;
+        memcpy(d + done, (const void *)(uintptr_t)(phys + g_hhdm + (cur & 0xFFF)), chunk);
+        done += chunk;
+    }
+    return (int32_t)done;
 }
 
 static int32_t procfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
@@ -1045,6 +1640,38 @@ static int32_t procfs_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
             if (p && p->cmdline_len)
                 for (uint32_t i = 0; i < p->cmdline_len && s.pos < PROC_BUF; i++)
                     sb_char(&s, p->cmdline[i]);
+        } else if (priv_sel(n->priv) == PIDPRIV_ENVIRON) {
+            /* /proc/<pid>/environ: the initial environment block, read out of
+             * the target's own pages.  Linux gates this on ptrace-read access
+             * -- the block routinely carries tokens, credentials embedded in
+             * URLs and PATH overrides -- so: same euid, or CAP_SYS_PTRACE held
+             * by the *reader*.  Reading your own environment always works. */
+            if (!p || !p->as || p->env_end <= p->env_start)
+                return 0;
+            proc_t *me = proc_current();
+            if (me && me != p) {
+                cap_set_t caps = {me->cap_effective, me->cap_permitted, me->cap_inheritable};
+                if (me->euid != p->euid && !cap_have(&caps, CAP_SYS_PTRACE))
+                    return -E_ACCES;
+            }
+            uint64_t total = p->env_end - p->env_start;
+            if (off >= total)
+                return 0; /* end of file */
+            uint64_t want = total - off;
+            if (want > len)
+                want = len;
+            return procfs_copy_proc_user(p->as, buf, p->env_start + off, want);
+        } else if (priv_sel(n->priv) == PIDPRIV_STAT) {
+            /* /proc/<pid>/stat: the 52-field single line.  Rendered fresh on
+             * every read like every other generated file, so a reader that
+             * polls it sees the process's current state. */
+            if (p)
+                gen_pid_stat(&s, p);
+        } else if (priv_sel(n->priv) == PIDPRIV_STATUS) {
+            /* /proc/<pid>/status: the multi-line census systemd reads Uid:/
+             * Gid:/CapEff: out of. */
+            if (p)
+                gen_pid_status(&s, p);
         } else if (p) {
             self_cgroup_line(&s, p);
         }
@@ -1173,6 +1800,30 @@ int procfs_resolve(const char *path, vfs_node_t *out)
                 out->kind = VFS_FILE;
                 out->ops  = &g_proc_ops;
                 out->priv = PIDPRIV(pid, PIDPRIV_CMDLINE);
+                out->size = 0;
+                return 0;
+            }
+            if (strcmp(rest, "/environ") == 0) {
+                strncpy(out->name, "environ", VFS_NAME_MAX - 1);
+                out->kind = VFS_FILE;
+                out->ops  = &g_proc_ops;
+                out->priv = PIDPRIV(pid, PIDPRIV_ENVIRON);
+                out->size = 0;
+                return 0;
+            }
+            if (strcmp(rest, "/stat") == 0) {
+                strncpy(out->name, "stat", VFS_NAME_MAX - 1);
+                out->kind = VFS_FILE;
+                out->ops  = &g_proc_ops;
+                out->priv = PIDPRIV(pid, PIDPRIV_STAT);
+                out->size = 0;
+                return 0;
+            }
+            if (strcmp(rest, "/status") == 0) {
+                strncpy(out->name, "status", VFS_NAME_MAX - 1);
+                out->kind = VFS_FILE;
+                out->ops  = &g_proc_ops;
+                out->priv = PIDPRIV(pid, PIDPRIV_STATUS);
                 out->size = 0;
                 return 0;
             }
@@ -1315,6 +1966,15 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
         }
     }
 
+    /* /proc/self 下的 exe 链接（指向调用者当前的可执行文件）。 */
+    if (strcmp(dirpath, "/proc/self") == 0) {
+        if (index == n++) {
+            strncpy(name, "exe", VFS_NAME_MAX - 1);
+            *type = DT_LNK;
+            return 0;
+        }
+    }
+
     /* /proc/self/fd: one entry per open descriptor of the *calling* process.
      * The links are also in g_dirs so the directory itself exists; contents
      * are this loop. */
@@ -1354,6 +2014,36 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
             }
             if (index == n++) {
                 strncpy(name, "cgroup", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "environ", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "exe", VFS_NAME_MAX - 1);
+                *type = DT_LNK;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "root", VFS_NAME_MAX - 1);
+                *type = DT_LNK;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "cwd", VFS_NAME_MAX - 1);
+                *type = DT_LNK;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "stat", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "status", VFS_NAME_MAX - 1);
                 *type = DT_REG;
                 return 0;
             }

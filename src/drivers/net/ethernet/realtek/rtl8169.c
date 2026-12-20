@@ -432,8 +432,7 @@ static void rtl8169_irq(regs_t *r)
     if (st & (RTL8169_ISR_RER | RTL8169_ISR_RDU | RTL8169_ISR_FOVW))
         g_rx_errors++;
     if (st & RTL8169_RX_INTS) {
-        net_poll();
-        sched_wake_reason(WAIT_NET);
+        net_schedule();
     }
 }
 

@@ -47,6 +47,12 @@
 #define IPPROTO_UDP  17
 
 #define SOL_SOCKET 1
+/* SOL_NETLINK (Linux asm/socket.h): the netlink-protocol option level.  systemd
+ * probes NETLINK_LIST_MEMBERSHIPS / NETLINK_EXT_ACK / NETLINK_GET_STRICT_CHK here
+ * right after opening a netlink socket; GNOS must answer these on the netlink
+ * path, not the generic one, or the probe returns a bogus 0 and corrupts the
+ * caller's bookkeeping. */
+#define SOL_NETLINK 270
 
 /* Socket options.  Only SO_BROADCAST and SO_ERROR change observable
  * behaviour here; the rest are accepted and remembered (or silently
@@ -57,6 +63,9 @@
 #define SO_SNDBUF    7
 #define SO_REUSEADDR 2
 #define SO_TYPE      3
+#define SO_PROTOCOL       38 /* SOL_SOCKET: the socket's protocol number */
+#define SO_DOMAIN         39 /* SOL_SOCKET: the socket's address family */
+#define SO_NONBLOCK 1026 /* SOL_SOCKET: O_NONBLOCK state (Linux 4.x+) */
 #define IP_TTL       2 /* level IPPROTO_IP == 0 */
 
 #define SHUT_RD   0

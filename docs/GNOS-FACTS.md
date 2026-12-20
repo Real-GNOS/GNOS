@@ -11,7 +11,7 @@
 grep -rh '^#define SYS_' src/include/gnos/sysnum.h | wc -l
 
 # 调度器（EEVDF / 每核运行队列 / treap）
-grep -n 'EEVDF\|treap\|rq_t' src/kernel/proc.c | head -30
+grep -n 'EEVDF\|treap\|rq_t\|vlag' src/kernel/scheduler/sched_eevdf.c src/include/gnos/proc.h | head -30
 
 # SMP
 grep -n 'MAX_CPUS\|smp_init\|lapic_timer_start' src/include/gnos/smp.h src/kernel/smp.c
@@ -49,7 +49,7 @@ tokei src -t C,H -e vendor
 
 | 子系统 | 源码事实 |
 |---|---|
-| 调度 | **EEVDF**：每核独立 `rq_t`，底层是 `(virtual deadline, pid)` 为键的 **treap**；`vlag`/eligibility 判定在 `src/kernel/proc.c:2494` 之后。注意 `src/kernel/proc.c:133` 那段注释仍写 "binary min-heap"，是遗留描述，与实际数据结构不符。 |
+| 调度 | **EEVDF**：每核独立 `rq_t`，底层是 `(virtual deadline, pid)` 为键的 **treap**；`vlag`/eligibility 判定在 `src/kernel/scheduler/sched_eevdf.c`。代码已从 `src/kernel/proc.c` 拆出：通用核心（运行队列、锁、上下文切换、阻塞/唤醒）在 `src/kernel/scheduler/sched_rr.c`，EEVDF 策略在 `sched_eevdf.c`，共享声明在 `src/include/gnos/proc.h`。 |
 | SMP | **真 SMP**：`MAX_CPUS 16`（`src/include/gnos/smp.h:24`）；`smp_init()` 读取 Limine `cpu_count`，调用 `lapic_init()` + `lapic_timer_start()`，每核独立 GS/GDT/TSS/内核栈。旧对比文档说 GNOS 单核是**错的**（那个说法实际针对 HBOS 的 `smp.c`）。 |
 | 地址空间 | 每进程独立页表、COW、KASLR；`src/mm/vmm.c`（1,411 行） |
 | 内核模块 | `insmod`/`rmmod`，ELF 模块 + 符号导出表：`src/kernel/module/`、`exports.c` |

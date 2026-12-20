@@ -52,7 +52,6 @@
 #include <gnos/device.h>
 #include <gnos/namespace.h>
 #include <gnos/pty.h>
-#include <gnos/audiodev.h>
 #include <gnos/klog.h>
 #include <gnos/syscall_impl.h> /* sys_compat_selftest() */
 #include <gnos/printk.h>
@@ -535,12 +534,6 @@ void kernel_main(void)
         subsys_set_state(slot_nic, SUBSYS_STATE_FAILED);
     }
 
-    /* Sound: one call.  audiodev_init() registers and probes every built-in
-     * card (ac97, hda) into the subsys registry with self-tests, and picks
-     * the default playback device.  Adding the next codec touches
-     * src/sound/audiodev.c's table, not this file. */
-    audiodev_init();
-
     /* The IP stack sits on top of whatever the NIC probe found, so it is
      * configured here and not in e1000_init(): with no card it still comes up
      * with a working loopback, which is all `ping 127.0.0.1` needs. */
@@ -608,14 +601,19 @@ void kernel_main(void)
             panic("initrd is not a mountable ext2 volume");
     }
 
+    /* 启动 PID 1 之前先把内核提供的伪文件系统挂上：/dev 是实时设备注册表
+     * （Linux 同样会自动挂载 devtmpfs），否则 init 连 /dev/tty 都打不开；
+     * /proc 让早期 init 无需先 mount(2) 就能读 cmdline/mounts。 */
+    vfs_mount_devtmpfs("/dev");
+    vfs_mount_fs("/proc", "proc", NULL, NULL);
+
     /* Swap backs onto /swapfile in the root image; needs the mount. */
     swap_init();
     swap_selftest();
 
-    /* The tty, sound and pty drivers join the character-device registry.
+    /* The tty and pty drivers join the character-device registry.
      * Their /dev nodes appear when chrdev_populate() runs below. */
     pty_init();
-    audiodev_vfs_register(); /* /dev/dsp + /dev/snd pair, one call */
     tty_init();
 
     /* The static character registry (drivers/char): mem + kmsg announce
@@ -761,6 +759,20 @@ void kernel_main(void)
     int kd = proc_spawn_kthreadd();
     if (kd < 0)
         panic("cannot start kthreadd");
+
+    /* [klogd]: the deferred-console drain thread.  Without it every printk()
+     * draws into the framebuffer synchronously while holding console_lock,
+     * which a syscall-heavy boot buries under its own log volume (the screen
+     * lags seconds behind and scrolling stalls).  Must follow kthreadd, which
+     * is what actually executes the kthread_create() work item. */
+    if (printk_spawn_klogd() < 0)
+        panic("cannot start klogd");
+
+    /* [netd]: receive parsing out of the NIC interrupt.  Follows kthreadd for
+     * the same reason [klogd] does; failure only costs the inline fallback in
+     * net_schedule(), so it is not worth a panic on a machine with no NIC. */
+    if (net_spawn_netd() < 0)
+        dbg_puts("NET: no [netd], receive stays in interrupt context\r\n");
 
     /* TEMPORARY heartbeat to debugcon: lets the boot harness tell a live
      * kernel from a frozen one during the Xfce window-mapping investigation.

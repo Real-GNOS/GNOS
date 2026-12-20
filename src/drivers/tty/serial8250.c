@@ -62,6 +62,25 @@ void serial8250_putc(char c)
     outb(COM1 + 0, (uint8_t)c);
 }
 
+/* How many LSR polls a best-effort putc may spend (~0.1 ms worst case).  At
+ * 115200 baud a byte takes 87 us, so the FIFO absorbs every burst that fits and
+ * only a sustained flood past the FIFO is thinned. */
+#define TX_POLL_MAX 128
+
+int serial8250_try_putc(char c)
+{
+    if (!g_present)
+        return 0;
+    if (c == '\n' && !serial8250_try_putc('\r'))
+        return 0;
+    for (int i = 0; i < TX_POLL_MAX; i++)
+        if (inb(COM1 + 5) & 0x20) { /* LSR: THR empty */
+            outb(COM1 + 0, (uint8_t)c);
+            return 1;
+        }
+    return 0;
+}
+
 void serial8250_puts(const char *s)
 {
     if (!g_present)

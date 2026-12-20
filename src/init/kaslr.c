@@ -247,9 +247,16 @@ uint64_t kaslr_maybe_relocate(uint64_t old_base, uint64_t phys_base, uint64_t hh
     /* Prove the alias before trusting it with the machine: read back
      * through the new window and compare against the old view. */
     {
+        /* Only offsets the alias actually covers: the image span, not a fixed
+         * 16 MB.  A probe past n * 2 MB reads through a page-table entry that
+         * maps nothing, and with no IDT installed yet that fault is a triple
+         * fault -- the kernel used to die here whenever the image was smaller
+         * than 16 MB, which is every build since the heap moved out of .bss. */
         static const uint64_t probes[] = {0, 0x1000, 0x400000, 0x1000000};
         for (unsigned i = 0; i < sizeof probes / sizeof probes[0]; i++) {
             uint64_t o = probes[i];
+            if (o >= span)
+                continue;
             if (*(volatile uint64_t *)(new_base + o) != *(volatile uint64_t *)(old_base + o)) {
                 dbg_puts("GNOS: kaslr   = alias readback mismatch at +0x");
                 dbg_puts_hex(o);
