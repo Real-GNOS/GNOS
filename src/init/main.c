@@ -52,7 +52,6 @@
 #include <gnos/device.h>
 #include <gnos/namespace.h>
 #include <gnos/pty.h>
-#include <gnos/audiodev.h>
 #include <gnos/klog.h>
 #include <gnos/syscall_impl.h> /* sys_compat_selftest() */
 #include <gnos/printk.h>
@@ -535,12 +534,6 @@ void kernel_main(void)
         subsys_set_state(slot_nic, SUBSYS_STATE_FAILED);
     }
 
-    /* Sound: one call.  audiodev_init() registers and probes every built-in
-     * card (ac97, hda) into the subsys registry with self-tests, and picks
-     * the default playback device.  Adding the next codec touches
-     * src/sound/audiodev.c's table, not this file. */
-    audiodev_init();
-
     /* The IP stack sits on top of whatever the NIC probe found, so it is
      * configured here and not in e1000_init(): with no card it still comes up
      * with a working loopback, which is all `ping 127.0.0.1` needs. */
@@ -618,10 +611,9 @@ void kernel_main(void)
     swap_init();
     swap_selftest();
 
-    /* The tty, sound and pty drivers join the character-device registry.
+    /* The tty and pty drivers join the character-device registry.
      * Their /dev nodes appear when chrdev_populate() runs below. */
     pty_init();
-    audiodev_vfs_register(); /* /dev/dsp + /dev/snd pair, one call */
     tty_init();
 
     /* The static character registry (drivers/char): mem + kmsg announce

@@ -184,8 +184,8 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/smp.o $(BUILD)/ap_trampoline.o \
         $(BUILD)/lapic.o \
         $(BUILD)/net.o $(BUILD)/tcp.o $(BUILD)/sock.o \
-         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/audio.o $(BUILD)/audiodev.o $(BUILD)/virtio_pci.o $(BUILD)/virtqueue.o \
-        $(BUILD)/hda.o $(BUILD)/ide.o $(BUILD)/atapi.o $(BUILD)/ahci.o $(BUILD)/satapi.o $(BUILD)/ata_block.o $(BUILD)/nvme.o $(BUILD)/cjkfont.o \
+         $(BUILD)/pci.o $(BUILD)/e1000.o $(BUILD)/nic.o $(BUILD)/rtl8139.o $(BUILD)/rtl8169.o $(BUILD)/virtio_net.o $(BUILD)/virtio_pci.o $(BUILD)/virtqueue.o \
+        $(BUILD)/ide.o $(BUILD)/atapi.o $(BUILD)/ahci.o $(BUILD)/satapi.o $(BUILD)/ata_block.o $(BUILD)/nvme.o $(BUILD)/cjkfont.o \
         $(BUILD)/cjkfont_data.o \
         $(BUILD)/input_core.o $(BUILD)/evdev.o $(BUILD)/evdev_queue.o \
         $(BUILD)/ps2.o $(BUILD)/keyboard.o $(BUILD)/mouse.o \
@@ -193,7 +193,7 @@ KOBJS := $(BUILD)/main.o $(BUILD)/loader.o $(BUILD)/fbcon.o $(BUILD)/gfx.o \
         $(BUILD)/bpf.o $(BUILD)/keys.o \
         $(BUILD)/anonfd.o $(BUILD)/epoll.o $(BUILD)/inotify.o $(BUILD)/timerfd.o $(BUILD)/signalfd.o \
         $(BUILD)/mutex.o \
-        $(BUILD)/pty.o $(BUILD)/serial8250.o $(BUILD)/calsa.o $(BUILD)/klog.o $(BUILD)/cpuid.o $(BUILD)/pagecache.o \
+        $(BUILD)/pty.o $(BUILD)/serial8250.o $(BUILD)/klog.o $(BUILD)/cpuid.o $(BUILD)/pagecache.o \
         $(BUILD)/pidfd.o $(BUILD)/process_vm_access.o $(BUILD)/quota.o $(BUILD)/ff.o $(BUILD)/diskio.o $(BUILD)/ffsystem.o $(BUILD)/fatfs_vfs.o \
         $(BUILD)/secretmem.o $(BUILD)/landlock.o \
         $(BUILD)/unix.o \
@@ -616,21 +616,10 @@ GLIBCFLAGS := $(filter-out $(MUSL_DROP) -nostdinc \
               -I$(USER_DIR) -fno-pie -fno-pic
 
 # Hardware handed to the guest beyond the PC platform minimum.  The e1000 is
-# the NIC src/kernel/e1000.c drives; the AC97 is the codec src/kernel/audio.c
-# drives.  `audiodev none` gives the codec a backend that consumes samples in
-# real time without needing a sound card on the host -- which is exactly what
-# the headless self-test wants: the DMA engine really runs, nobody hears it.
-# `-nic none` is not redundant: without it QEMU also creates its *default*
-# NIC, the guest sees two e1000s, and the driver binds to whichever it met
-# first -- which is not the one attached to our netdev.
-#
-# Both sound cards are plugged in at once on purpose: they are two completely
-# different programming models (see hda.h) and the kernel drives both, so
-# leaving one out would mean half the audio code never runs in `make test`.
+# the NIC src/kernel/e1000.c drives.  `-nic none` is not redundant: without it
+# QEMU also creates its *default* NIC, the guest sees two e1000s, and the driver
+# binds to whichever it met first -- which is not the one attached to our netdev.
 QEMU_NET   := -nic none -netdev user,id=net0 -device e1000,netdev=net0
-QEMU_AUDIO := -audiodev none,id=snd0 \
-              -device AC97,audiodev=snd0 \
-              -device intel-hda -device hda-duplex,audiodev=snd0
 
 # A hard disk for the guest to install onto.  `-cdrom` already occupies the
 # secondary master (that is where the boot ISO is, and why ata.c has to detect
@@ -682,7 +671,7 @@ QEMU_SVGA ?= -device vmware-svga
 # explicitly on their own device lines (see the two targets near the bottom).
 QEMU_GPU ?=
 
-QEMU_DEVICES := $(QEMU_NET) $(QEMU_AUDIO) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_SVGA) $(QEMU_GPU)
+QEMU_DEVICES := $(QEMU_NET) $(QEMU_DISK) $(QEMU_SMP) $(QEMU_SVGA) $(QEMU_GPU)
 
 # Hardware acceleration.  KVM hands the guest the host's real CPU and runs it
 # at near-native speed; without it (or on a host where /dev/kvm is missing,
@@ -693,14 +682,10 @@ KVM ?= 1
 QEMU_KVM := $(if $(filter 1,$(KVM)),-enable-kvm,)
 QEMU_CPU := $(if $(filter 1,$(KVM)),-cpu host,-cpu qemu64)
 
-# The same hardware, but with a backend you can actually hear.  Override on
-# the command line if PulseAudio is not what your desktop runs, e.g.
-#   make guistart AUDIO_BACKEND=pipewire
-#   make guistart AUDIO_BACKEND=alsa
-AUDIO_BACKEND ?= pa
-GUI_AUDIO := -audiodev $(AUDIO_BACKEND),id=snd0 \
-             -device AC97,audiodev=snd0 \
-             -device intel-hda -device hda-duplex,audiodev=snd0
+# The same hardware, but with a backend you can actually hear.  (Audio was
+# removed from the guest; this target now just runs the GUI with the default
+# hardware set.)
+GUI_AUDIO :=
 
 .PHONY: all run run-uefi guistart headless clean distclean autoinstall alpine alpine-base config menuconfig nconfig oldconfig olddefconfig syncconfig allnoconfig allyesconfig alldefconfig randconfig listnewconfig helpnewconfig savedefconfig
 all: $(ISO)
@@ -2222,7 +2207,7 @@ run-uefi: $(ISO) $(DISK)
 #     instead of an endless reboot loop.
 # The ISO is a prerequisite, so this rebuilds anything stale first.
 guistart: $(ISO) $(DISK)
-	@echo "GNOS: booting in a window (audio backend: $(AUDIO_BACKEND));"
+	@echo "GNOS: booting in a window;"
 	@echo "      boot log is also being written to $(BUILD)/dbg.log"
 	qemu-system-x86_64 -cdrom $(ISO) $(QEMU_MEM_ARG) \
 	  $(QEMU_KVM) $(QEMU_CPU) \

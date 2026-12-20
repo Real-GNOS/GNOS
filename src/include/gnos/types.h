@@ -32,11 +32,6 @@ struct timespec {
     long tv_nsec;
 };
 
-/* asound.h's zero-length padding typedefs (x86_64 little endian). */
-#define __LITTLE_ENDIAN 1234
-typedef char __pad_before_uframe[0];
-typedef char __pad_after_uframe[0];
-
 /* uapi ioctl encoding (asm-generic/ioctl.h) */
 #define _IOC_NRBITS    8
 #define _IOC_TYPEBITS  8
