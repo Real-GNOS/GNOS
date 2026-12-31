@@ -800,6 +800,11 @@ void pty_init(void)
     /* ptmx joins the chrdev registry; the node is created by
      * chrdev_populate() after init. */
     cdev_add_vfs("", "ptmx", TTY_CONSOLE_MAJOR, 2, 1, 0666, 0, 5, &pty_ptmx_ops, NULL);
+    /* Linux gives every devpts instance its own clone point at pts/ptmx,
+     * carrying the same devt as /dev/ptmx (5:2) -- a program that opens
+     * /dev/pts/ptmx expects a fresh master, not ENOENT.  Published next to the
+     * slaves by the same registry, so it appears and disappears with them. */
+    cdev_add_vfs("pts", "ptmx", TTY_CONSOLE_MAJOR, 2, 1, 0666, 0, 5, &pty_ptmx_ops, NULL);
     dbg_puts("PTY: /dev/ptmx ready (");
     dbg_puts_dec((uint32_t)PTY_MAX);
     dbg_puts(" pairs)\r\n");

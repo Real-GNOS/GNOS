@@ -370,6 +370,10 @@ int vfs_mount_tmpfs(const char *path);
 /* tmpfs mount with mount(2) data= options (size=N, mode/uid/gid, ...). */
 int vfs_mount_tmpfs_data(const char *path, const char *data);
 int vfs_mount_devtmpfs(const char *path);
+/* devpts: the pty slaves are devtmpfs nodes published by the chrdev registry,
+ * so mounting this type points the target at /dev/pts rather than building a
+ * tree of its own. */
+int vfs_mount_devpts(const char *path);
 
 /* Mount the (single, shared) cgroup v2 hierarchy at `path`, as mount(2)
  * does for fstype "cgroup"/"cgroup2".  Returns 0 or a negative errno.

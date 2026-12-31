@@ -98,6 +98,7 @@ static ext2_fs_t  g_boot_fs;
 #define MT_ISO     5 /* a read-only ISO9660 volume (CD-ROM) */
 #define MT_DEV     6 /* devtmpfs: /dev backed by the live device registry */
 #define MT_BIND    7 /* bind mount: mnt is the target, src is the source path */
+#define MT_DEVPTS  8 /* devpts: the /dev/pts subtree served at mnt */
 
 /* A mount that exists but is attached nowhere: fsmount(2) hands one out and
  * move_mount(2) later gives it a path.  Its name starts with a byte no path
@@ -1417,6 +1418,57 @@ int vfs_mount_bind(const char *tgt, const char *src)
     return 0;
 }
 
+/* ---- devpts -----------------------------------------------------------
+ *
+ * The pseudo-terminals are not a filesystem of their own here: cloning a
+ * master makes pty_reattach_master() publish the slave into the chrdev
+ * registry as pts/N, and devtmpfs already serves /dev/pts as an implicit
+ * directory (dev_is_implicit_dir).  Mounting devpts therefore does not
+ * instantiate a tree -- it declares "this path is a pts directory".  At
+ * /dev/pts that is already true and only the mount entry is missing; anywhere
+ * else the target has to reach the same subtree, which is a bind.
+ *
+ * This replaces the previous mapping of devpts onto ft_procfs: that pointed
+ * the mount at a proc tree which knows nothing about the registry, so
+ * mount(2) came back ENOENT and ptsname(3) had nothing to resolve.
+ */
+int vfs_mount_devpts(const char *path)
+{
+    if (!path || path[0] != '/')
+        return -E_INVAL;
+    for (int i = 0; i < g_mount_count; i++) {
+        if (strcmp(g_mounts[i].mnt, path) != 0)
+            continue;
+        /* Already mounted: idempotent, the way /dev is for devtmpfs. */
+        if (g_mounts[i].type == MT_DEVPTS)
+            return 0;
+        return -E_EXIST;
+    }
+    if (g_mount_count >= MAX_MOUNTS)
+        return -E_NFILE;
+
+    if (strcmp(path, "/dev/pts") != 0) {
+        int r = vfs_mount_bind(path, "/dev/pts");
+        if (r < 0)
+            return r;
+        /* Retype so /proc/mounts reports devpts; bind_redirect() follows
+         * MT_DEVPTS entries that carry a source path. */
+        g_mounts[g_mount_count - 1].type = MT_DEVPTS;
+        return 0;
+    }
+
+    strncpy(g_mounts[g_mount_count].mnt, path, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    /* No source: this entry is the pts directory itself, not a redirect. */
+    g_mounts[g_mount_count].src[0] = 0;
+    g_mounts[g_mount_count].type   = MT_DEVPTS;
+    g_mounts[g_mount_count].fs     = NULL;
+    mount_init_meta(g_mount_count, 0);
+    g_mount_count++;
+    dcache_flush();
+    return 0;
+}
+
 /*
  * Mount an ext2/ext4 volume from a block device at `path`.
  * `devname` is the /dev node (e.g. "nvme0n1p1"); its registered ops do
@@ -1821,6 +1873,7 @@ const char *vfs_mount_fstype(int i)
     case MT_FAT:   return "vfat";
     case MT_ISO:   return "iso9660";
     case MT_BIND:  return "none";
+    case MT_DEVPTS:return "devpts";
     default:       return 0;
     }
 }
@@ -2195,7 +2248,11 @@ static int bind_redirect(const char *abs, char *out, char *scratch)
     for (int pass = 0; pass < MAX_MOUNTS; pass++) {
         int   best = -1, bestlen = -1;
         for (int i = 0; i < g_mount_count; i++) {
-            if (g_mounts[i].type != MT_BIND)
+            if (g_mounts[i].type != MT_BIND && g_mounts[i].type != MT_DEVPTS)
+                continue;
+            /* A devpts mount recorded in place at /dev/pts carries no source:
+             * it is not a redirect, the subtree is already there. */
+            if (!g_mounts[i].src[0])
                 continue;
             const char *m  = g_mounts[i].mnt;
             int         ml = (int)strlen(m);
@@ -4549,6 +4606,16 @@ static int ft_blockdev(const char *tgt, const char *dev, const char *data)
     return vfs_mount_bdev(tgt, d);
 }
 
+/* devpts is not a tree this kernel builds on demand -- the slaves already live
+ * in the devtmpfs node table by the time anyone mounts it (see
+ * vfs_mount_devpts). */
+static int ft_devpts(const char *tgt, const char *dev, const char *data)
+{
+    (void)dev;
+    (void)data;
+    return vfs_mount_devpts(tgt);
+}
+
 static const vfs_fstype_t g_fs_types[] = {
     { {"tmpfs", NULL}, ft_tmpfs, 0 },
     { {"devtmpfs", NULL}, ft_devtmpfs, 1 },
@@ -4563,7 +4630,7 @@ static const vfs_fstype_t g_fs_types[] = {
     { {"smackfs", NULL}, ft_procfs, 1 },
     { {"pstore", NULL}, ft_procfs, 1 },
     { {"bpf", NULL}, ft_procfs, 1 },
-    { {"devpts", NULL}, ft_procfs, 1 },
+    { {"devpts", NULL}, ft_devpts, 1 },
 };
 
 #define FS_TYPE_COUNT   ((int)(sizeof(g_fs_types) / sizeof(g_fs_types[0])))
@@ -4978,7 +5045,8 @@ int vfs_mount_api_selftest(void)
     CHK(vfs_find_fstype("tmpfs") && vfs_find_fstype("ext4") &&
             vfs_find_fstype("ext2") && vfs_find_fstype("vfat") &&
             vfs_find_fstype("msdos") && vfs_find_fstype("iso9660") &&
-            vfs_find_fstype("proc") && vfs_find_fstype("cgroup2"),
+            vfs_find_fstype("proc") && vfs_find_fstype("cgroup2") &&
+            vfs_find_fstype("devpts"),
         "alias missing from registry");
     CHK(!vfs_find_fstype("reiserfs"), "unknown type found in registry");
 
@@ -4993,6 +5061,25 @@ int vfs_mount_api_selftest(void)
         "proc claimed to be detachable");
     if (ph >= 0)
         vfs_file_unref(ph);
+
+    /* 10. devpts: mounting it declares "this path is the pts directory"; it
+     * does not build a tree.  The nodes devtmpfs publishes through the chrdev
+     * registry must still resolve afterwards -- pointing this type at procfs
+     * used to hide them behind an empty tree -- and mounting twice is
+     * harmless, the way /dev is for devtmpfs. */
+    CHK(vfs_mount_devpts("/dev/pts") == 0, "mount devpts");
+    CHK(vfs_mount_devpts("/dev/pts") == 0, "mount devpts twice");
+    {
+        vfs_node_t pts;
+        CHK(resolve("/dev/pts", &pts, 1) == 0 && pts.kind == VFS_DIR,
+            "devpts mount hid the pts directory");
+        /* pts/ptmx is the registry's own clone point, published with the
+         * slaves; the mount entry must not hide it either. */
+        CHK(resolve("/dev/pts/ptmx", &pts, 1) == 0, "pts/ptmx vanished");
+        CHK(vfs_umount("/dev/pts") == 0, "umount devpts");
+        CHK(resolve("/dev/pts", &pts, 1) == 0,
+            "umount took the devtmpfs subtree with it");
+    }
 
 #undef CHK
     return ok;
