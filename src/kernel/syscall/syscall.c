@@ -3036,6 +3036,11 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
         int wait_net  = 0;
         int wait_pipe = 0;
         ready         = 0;
+        /* Read the wake generation BEFORE looking at any descriptor: a
+         * producer that runs while this scan is in progress bumps it, and
+         * sched_block_any() then refuses to park, so the event cannot be lost
+         * between the scan and the sleep. */
+        uint64_t seq0 = sched_wake_seq();
         net_poll(); /* fold any received packet into socket buffers */
         for (uint64_t i = 0; i < nfds; i++) {
             int32_t  fd = *(int32_t *)(p + i * 8 + 0);
@@ -3177,7 +3182,9 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
             mask |= 1u << WAIT_PIPE;
         if (!mask)
             mask = 1u << WAIT_PIPE; /* nothing to listen on: the catch-all */
-        sched_block_any(mask, sleep_for);
+        /* Returns 0 (no sleep) if anything woke between the scan you just did
+         * and this call -- then the top of the loop re-scans at once. */
+        sched_block_any(mask, sleep_for, seq0);
 
         if (proc_pending_signals(cur))
             return -E_INTR;

@@ -420,8 +420,8 @@ static const vfs_ops_t g_dir_ops = {.read = dir_node_read, .write = dir_node_wri
  *      the reader then slept forever.  That is the "does not *reliably*
  *      terminate" in tools/build-gdbus-fix.sh: sometimes the race is won.
  *      Both sides therefore run under g_proc_lock, the lock the waker takes,
- *      and the switch happens only after the parked state is published
- *      (sched_block_published). */
+ *      and the condition test, the PROC_BLOCKED store and the stack switch
+ *      form one unbroken critical section (sched_park_locked). */
 static int32_t pipe_node_read_f(vfs_node_t *n, uint64_t off, void *buf, uint32_t len, int flags)
 {
     (void)off;
@@ -457,13 +457,14 @@ static int32_t pipe_node_read_f(vfs_node_t *n, uint64_t off, void *buf, uint32_t
             return -E_INTR;
         }
 
-        /* Publish "asleep on this pipe" while still holding the lock, then
-         * drop it: a writer that takes the lock from here on is guaranteed to
-         * find PROC_BLOCKED and its wake cannot be lost. */
+        /* Publish "asleep on this pipe" and switch away without ever dropping
+         * g_proc_lock in between: a writer that takes the lock from here on
+         * finds PROC_BLOCKED, and no second core can pick the task up from a
+         * stale saved_rsp while this one is still in its stack.  Returns with
+         * the lock released. */
         me->wait_reason = WAIT_PIPE;
         me->state       = PROC_BLOCKED;
-        spin_unlock_irq(&g_proc_lock);
-        sched_block_published();
+        sched_park_locked();
         /* Woken by a writer or by a close: re-test everything. */
     }
 
@@ -533,8 +534,7 @@ static int32_t pipe_node_write_f(vfs_node_t *n, uint64_t off, const void *buf, u
 
         me->wait_reason = WAIT_PIPE;
         me->state       = PROC_BLOCKED;
-        spin_unlock_irq(&g_proc_lock);
-        sched_block_published();
+        sched_park_locked();
     }
 }
 

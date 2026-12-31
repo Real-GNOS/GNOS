@@ -5,16 +5,17 @@
             return -E_AGAIN; /* POSIX: empty and O_NONBLOCK */
         }
 +++ new
-### 发布 PROC_BLOCKED 必须在 g_proc_lock 内完成，否则跨核唤醒会丢
+### 判条件、置 BLOCKED、切栈必须在同一个 g_proc_lock 临界区里，否则唤醒会丢或双核同栈
 --- old
+        me->wait_reason = WAIT_PIPE;
+        me->state       = PROC_BLOCKED;
+        sched_park_locked();
+        /* Woken by a writer or by a close: re-test everything. */
++++ new
         me->wait_reason = WAIT_PIPE;
         me->state       = PROC_BLOCKED;
         spin_unlock_irq(&g_proc_lock);
         sched_block_published();
-        /* Woken by a writer or by a close: re-test everything. */
-+++ new
-        spin_unlock_irq(&g_proc_lock);
-        sched_block_irqoff(WAIT_PIPE);
         /* Woken by a writer or by a close: re-test everything. */
 ### 关闭写端必须唤醒阻塞读者，否则读端永远等不到 EOF
 --- old

@@ -300,8 +300,11 @@ static void t_lost_wakeup(void)
 
 /* 6. poll(2) on a pipe with no deadline must be woken by the write, not by a
  * timer.  do_ppoll used to cap every infinite wait at 1 s and re-scan, which
- * is why this asserts the return happens well under that. */
-static void t_poll_wake(void)
+ * is why this asserts the return happens well under that.  Repeated, because
+ * the bug this guards against is a race: the wakeup used to be able to fire
+ * between the readiness scan and the park, and with the 1 s ceiling gone that
+ * turned into a wait that never returns.  One round would pass by luck. */
+static void t_poll_wake_once(void)
 {
     struct pollfd   fd;
     struct timespec a, b;
@@ -347,6 +350,12 @@ static void t_poll_wake(void)
 
     close(p[0]);
     waitpid(pid, NULL, 0);
+}
+
+static void t_poll_wake(void)
+{
+    for (int round = 0; round < 20; round++)
+        t_poll_wake_once();
 }
 
 int main(void)

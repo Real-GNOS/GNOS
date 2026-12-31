@@ -38,6 +38,22 @@ static void fpu_load(uint8_t *area)
  * context switch (see schedule()). */
 spinlock_t g_proc_lock;
 
+/* Wake generation.  Bumped on every wakeup attempt (whether or not it found a
+ * task to wake), so a sleeper that had to scan a condition OUTSIDE this lock
+ * can tell whether anything happened in the window between its scan and its
+ * park.  poll(2) is the caller: do_ppoll walks up to 4096 descriptors, each
+ * with its own probe (a tty buffer, a socket receive queue, a pipe count), and
+ * cannot hold g_proc_lock across that -- a produce on another core firing in
+ * between used to be a wakeup nobody was listening for yet, and the sleeper
+ * then parked forever.  With the generation it re-scans instead.  Written only
+ * under g_proc_lock; read lock-free (a single aligned 8-byte load). */
+static volatile uint64_t g_wake_seq;
+
+uint64_t sched_wake_seq(void)
+{
+    return g_wake_seq;
+}
+
 /* ---- per-CPU run queues ------------------------------------------------
  * One EEVDF run queue per core: a treap of runnable tasks keyed on
  * (virtual deadline, pid), a private virtual clock, and a placement floor.
@@ -479,32 +495,56 @@ void sched_block_irqoff(wait_reason_t why)
 
 /* See proc.h: the caller published PROC_BLOCKED under g_proc_lock and has
  * already released it.  Only the context switch is left. */
-void sched_block_published(void)
+/* Park the current task with g_proc_lock ALREADY HELD and its state ALREADY
+ * set to PROC_BLOCKED -- the condition test, the state store and the stack
+ * switch then form one critical section, exactly like sched_block_irqoff().
+ * Returning with the lock released (schedule_locked() drops it on the resume
+ * path).
+ *
+ * The split shape -- store BLOCKED, unlock, then call schedule() -- is wrong
+ * and was tried: between the unlock and schedule() a waker on another core
+ * finds the task BLOCKED, enqueue_fresh()es it and another core picks it up
+ * from its stale saved_rsp while this core is still executing in its stack.
+ * Two cores, one kernel stack.  Callers that must test their condition under
+ * the lock (the pipe hooks) therefore need this entry point, not that one. */
+void sched_park_locked(void)
 {
     proc_t *cur = cpu_self()->current;
-    if (!cur)
-        return;
-    bkl_leave_for_switch(cur);
-    schedule(); /* takes g_proc_lock itself; the state is already BLOCKED */
+    if (cur)
+        bkl_leave_for_switch(cur);
+    schedule_locked();
     bkl_return_from_switch();
 }
 
-/* See proc.h.  Park on any of several channels, with an optional deadline. */
-void sched_block_any(uint32_t mask, uint64_t ticks)
+/* See proc.h.  Park on any of several channels, with an optional deadline, and
+ * only if nothing woke in the meantime: `seq` is the value sched_wake_seq()
+ * returned before the caller scanned its condition.  Returns 1 when parked (so
+ * the caller must re-scan on return), 0 when a wakeup landed in between and
+ * the caller should just scan again right away. */
+int sched_block_any(uint32_t mask, uint64_t ticks, uint64_t seq)
 {
     proc_t *cur = cpu_self()->current;
     if (!cur)
-        return;
+        return 0;
+
+    bkl_leave_for_switch(cur);
+    spin_lock_irq(&g_proc_lock);
+    if (g_wake_seq != seq) {
+        /* Somebody produced between our scan and now.  They could not wake us:
+         * we were not BLOCKED yet.  Swallow the sleep, let the caller look. */
+        spin_unlock_irq(&g_proc_lock);
+        bkl_return_from_switch();
+        return 0;
+    }
     cur->wait_mask   = mask;
     cur->wait_reason = WAIT_NONE; /* the mask carries the identity */
     cur->wake_tick   = ticks ? timer_ticks() + ticks : 0;
-    bkl_leave_for_switch(cur);
-    spin_lock_irq(&g_proc_lock); /* publish under the waker's lock */
-    cur->state = PROC_BLOCKED;
+    cur->state       = PROC_BLOCKED;
     schedule_locked();
     bkl_return_from_switch();
     cur->wake_tick = 0;
     cur->wait_mask = 0;
+    return 1;
 }
 
 void sched_block_timeout(wait_reason_t why, uint64_t ticks)
@@ -527,6 +567,7 @@ static void sched_wake_locked(proc_t *p)
 {
     if (!p)
         return;
+    g_wake_seq++; /* any wake, even one that wakes nobody: see g_wake_seq */
     if (p->state == PROC_BLOCKED) {
         p->wait_reason = WAIT_NONE;
         p->wait_mask   = 0;
@@ -621,6 +662,10 @@ void sched_wake_poll_channels(void)
 
 void sched_wake_reason_locked(wait_reason_t why)
 {
+    /* Bump before looking: a producer that fires while nobody is parked yet
+     * must still move the generation, or a poll() that scanned just before
+     * this call would park believing nothing had happened. */
+    g_wake_seq++;
     for (int i = 0; i < MAX_PROCS; i++) {
         proc_t *q = proc_at(i);
         if (q->state != PROC_BLOCKED)
@@ -644,6 +689,7 @@ void sched_wake_reason(wait_reason_t why)
 void sched_wake_queue(void *q)
 {
     spin_lock_irq(&g_proc_lock);
+    g_wake_seq++;
     for (int i = 0; i < MAX_PROCS; i++) {
         proc_t *p = proc_at(i);
         if (p->state == PROC_BLOCKED && p->wait_q == q)

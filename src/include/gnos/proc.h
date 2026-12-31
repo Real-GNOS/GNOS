@@ -538,21 +538,29 @@ void sched_enqueue(proc_t *p);
  * that way -- the only race-free way for a driver to test "is there data?"
  * and go to sleep if there is not. */
 void sched_block_irqoff(wait_reason_t why);
-/* Park the current task after the caller has already published PROC_BLOCKED
- * for it, under g_proc_lock, and dropped that lock.  This is the missing
- * half of wait_event(): the condition test and the "I am going to sleep"
- * store must happen under the same lock the waker takes, or a wakeup sent
- * from another core before this one parks lands on a task that is still
- * running and is lost -- the task then sleeps forever.  `cli` is not enough:
- * it masks interrupts on this core only.  On return the lock is not held. */
-void sched_block_published(void);
+/* Park the current task with g_proc_lock ALREADY HELD and its state ALREADY
+ * set to PROC_BLOCKED.  The condition test, the state store and the stack
+ * switch then form one critical section with the waker (which takes the same
+ * lock), so a wakeup can never land on a task that has not finished parking.
+ * Returns with g_proc_lock released.  Use this -- not a store-then-schedule()
+ * pair -- whenever the caller tests its own condition under the lock. */
+void sched_park_locked(void);
 /* Park the current task until ANY of the wait channels in `mask` is woken, or
  * until `ticks` run out (0 = no deadline).  mask is a bitmap over
  * wait_reason_t: bit n means "1 << n".  This is what poll(2) needs when the
  * descriptor set spans a terminal, a socket and a pipe -- a single
  * wait_reason could only ever listen to one of them, so the others woke
- * nothing and the call had to be given an artificial deadline. */
-void sched_block_any(uint32_t mask, uint64_t ticks);
+ * nothing and the call had to be given an artificial deadline.
+ *
+ * `seq` closes the hole that made that artificial deadline necessary in the
+ * first place: the readiness scan runs outside g_proc_lock (each descriptor
+ * has its own probe), so a producer could fire between the scan and the park,
+ * waking a task that was not BLOCKED yet.  Pass the sched_wake_seq() value read
+ * BEFORE scanning; if the generation moved by the time the lock is taken, the
+ * call declines to park and returns 0 so the caller re-scans.  Returns 1 when
+ * it actually parked. */
+int      sched_block_any(uint32_t mask, uint64_t ticks, uint64_t seq);
+uint64_t sched_wake_seq(void);
 /* Block with a deadline, interrupts already off.  The sleeper is woken either
  * by whoever it is waiting for or by the timer after `ticks` ticks, whichever
  * comes first -- what a VTIME read needs so it can doze instead of spinning

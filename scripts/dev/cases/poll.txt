@@ -1,0 +1,12 @@
+### poll 入睡前必须读走唤醒世代，否则扫描与入睡之间的那一下唤醒会丢
+--- old
+        uint64_t seq0 = sched_wake_seq();
+        net_poll(); /* fold any received packet into socket buffers */
++++ new
+        uint64_t seq0 = 0;
+        net_poll(); /* fold any received packet into socket buffers */
+### 扫描完要真的睡（带世代），不能让 poll 空转或永久等待
+--- old
+        sched_block_any(mask, sleep_for, seq0);
++++ new
+        sched_block_any(mask, sleep_for, sched_wake_seq());
