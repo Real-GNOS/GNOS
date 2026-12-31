@@ -3019,15 +3019,14 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
     if (nfds == 0)
         return 0;
 
-    /* An infinite poll whose only wakeup source is a GMainContext GWakeup
-     * pipe loses that wakeup when the worker's signal write races with the
-     * pipe being drained/closed.  GLib's async paths (g_bus_own_name ->
-     * g_bus_get -> bus_acquired callback) run on such a context and can park
-     * forever.  Bound infinite waits to 1 s: the loop re-scans on each
-     * expiry, so a source that became ready is picked up next pass.  Finite
-     * timeouts (e.g. GLib's 50 ms heartbeat) are left untouched. */
-    if (ticks < 0)
-        ticks = 100; /* 100 Hz -> 1 second */
+    /* No artificial ceiling on an infinite wait -- there used to be a 1 s one.
+     * It existed because a sleeper could name only ONE wait channel, so a poll
+     * over a tty plus a socket plus a GMainContext GWakeup pipe went deaf on
+     * everything but the first source and had to re-scan on a timer to make
+     * progress.  The sleeper now carries a mask of every channel its
+     * descriptor set touches (sched_block_any) and each producer wakes its own
+     * channel, so an infinite poll really does wait for the event instead of
+     * asking for it once a second. */
 
     int64_t  ready         = 0;
     uint64_t deadline      = 0;
@@ -3086,7 +3085,13 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
                         }
                     } else if (kind == VFS_PIPE) {
                         if (vfs_pipe_readable(h))
-                            r = POLLIN;
+                            r |= POLLIN;
+                        if (vfs_pipe_writable(h))
+                            r |= POLLOUT;
+                        /* Without this the pipe branch asked for no wakeup at
+                         * all: a write into a polled pipe woke nothing, and
+                         * only the (removed) 1 s re-scan made poll return. */
+                        wait_pipe = 1;
                     } else if (kind == VFS_SOCKET) {
                         int s = vfs_file_sock(h);
                         if (s >= 0) {
@@ -3160,13 +3165,19 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
             sleep_for = deadline - timer_ticks();
         }
 
+        /* Listen on EVERY channel this descriptor set touches.  Picking the
+         * first (which is what this did) is what made the 1 s ceiling above
+         * necessary. */
+        uint32_t mask = 0;
         if (wait_tty)
-            sched_block_timeout(WAIT_TTY, sleep_for);
-        else if (wait_net)
-            sched_block_timeout(WAIT_NET, sleep_for);
-        else
-            sched_block_timeout(WAIT_PIPE, sleep_for);
-        (void)wait_pipe;
+            mask |= 1u << WAIT_TTY;
+        if (wait_net)
+            mask |= 1u << WAIT_NET;
+        if (wait_pipe)
+            mask |= 1u << WAIT_PIPE;
+        if (!mask)
+            mask = 1u << WAIT_PIPE; /* nothing to listen on: the catch-all */
+        sched_block_any(mask, sleep_for);
 
         if (proc_pending_signals(cur))
             return -E_INTR;

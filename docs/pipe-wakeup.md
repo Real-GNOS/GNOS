@@ -120,6 +120,41 @@ void sched_block_published(void)
 **4. 关端也要在同锁内计数 + 唤醒**：`vfs_file_unref()` 的 pipe 分支把
 `writers-- / readers--` 与 `sched_wake_reason_locked(WAIT_PIPE)` 收进 `g_proc_lock`。
 
+**5. poll 起来的不止 pipe：单一通道 → 多通道 mask**
+
+修好 pipe 的唤醒还不够。`do_ppoll()` 是 poll/ppoll/select/epoll_wait 的共用核心，它原来
+只能"睡在一个通道上"——`wait_tty` 为真睡 `WAIT_TTY`，否则 `wait_net`，否则 `WAIT_PIPE`。
+一个 poll 集合里同时有终端、socket 和 GLib 的唤醒管道时，后两者的唤醒全部落空。
+
+于是 `do_ppoll` 顶上挂了一个绕过：
+
+```c
+    /* Bound infinite waits to 1 s: the loop re-scans on each expiry ... */
+    if (ticks < 0)
+        ticks = 100; /* 100 Hz -> 1 second */
+```
+
+任何无限 poll 都被改成 1 秒轮询一次。GLib 的 50 ms 心跳补丁之所以"看起来有效"，正是
+和这个 1 秒重扫叠在一起：两个超时兜底互相遮丑。
+
+改法：
+
+- `proc_t` 加 `uint32_t wait_mask`（`1 << wait_reason` 的位图，0 表示单通道等待）；
+- 新增 `sched_block_any(mask, ticks)`，同时听多个通道，可带截止时间；
+- `sched_wake_reason_locked()` 遇到带 mask 的睡眠者按位判断，单通道睡眠者仍按
+  `wait_reason` 精确比较；
+- `sched_wake_locked()` 与被唤醒后的路径都清掉 mask，避免残留；
+- `do_ppoll` 收集本次扫描碰到的所有通道成 mask，交给 `sched_block_any`；
+- **删掉 1 秒上限**，无限 poll 重新是真正的无限等待。
+
+顺手补上 `vfs_pipe_writable()` 让 pipe 分支老实报 `POLLOUT`，并置 `wait_pipe = 1`——
+之前这一支既不报写就绪也不申请唤醒，写一个别人正在 poll 的 pipe 是唤不醒任何人的。
+
+唤醒通道核对过：tty（`tty_core.c`/`vt.c`）、pty、evdev、socket（`WAIT_NET`）、pipe
+（本次修）、eventfd/signalfd（`anonfd.c`/`signalfd.c`）、timerfd（`timerfd.c`，4 处）
+都在数据到达时 `sched_wake_reason(WAIT_PIPE)` 或对应通道，所以撤掉 1 秒上限不会让谁
+失去唯一的唤醒源。
+
 ## 已经撤掉的绕过
 
 | 绕过 | 现状 |
@@ -129,6 +164,7 @@ void sched_block_published(void)
 | `/etc/desktop.conf` 默认 `openbox` | 恢复 `xfce`（真 Xfce on Xorg） |
 | prune 掉 `/usr/share/themes`、`/usr/share/icons/hicolor` | 不再 prune：Xfce 的控件主题与图标主题就在这里 |
 | `tools/build-gdbus-fix.sh` | 顶部改为 OBSOLETE 记录 + `exit 1`，拒绝误用 |
+| `do_ppoll()` 把无限 poll 砍成 1 秒重扫（`if (ticks < 0) ticks = 100`） | **删除**，改为 `sched_block_any()` 多通道等待 |
 
 `src/usr/gdbusrepro.c`（M1–M8 步进日志）**保留**，它是 GLib 层的回归探针。
 
@@ -167,9 +203,18 @@ SABOTAGE_VERIFY='bash scripts/dev/verify-gnos.sh' \
 
 ## 遗留
 
-- `loaders.cache` 与 `gschemas.compiled` 由 `tools/build-alpine-rootfs.sh` 用
-  `bwrap`/`chroot` 生成。非 root 且无 bwrap 的机器上会跳过，Xfce 会因图标 loader
-  缺失在启动期 abort —— 这是**构建环境**问题，不是本次的内核问题。
-- 唤醒仍是按 `wait_reason` 广播（`WAIT_PIPE` 一个值唤醒所有 pipe 睡眠者），
-  不是 per-pipe wait queue。正确但会惊群；要不要拆成 `sched_wake_queue()` 的
-  per-pipe 队列，等有实测数据再说。
+- `loaders.cache` / `gschemas.compiled` / `mime/globs` 由
+  `tools/build-alpine-rootfs.sh` 在 rootfs 里跑三个 trigger 生成。原来只有 bwrap 或
+  root 两条路，普通用户 + 免密 sudo 的构建（CI 容器、开发 VM 的常态）三条都走不通，
+  三件套静默跳过，只剩一句 "xfce will abort on icons" —— 而那不是警告，是必然 abort：
+  没有 loaders.cache，gdk-pixbuf 解不了任何一种图标，xfce4-session 在启动期就退出。
+  已补第三条路径（`$SUDO chroot`），实测三件套全部生成。
+- 唤醒仍按 `wait_reason` 广播（`WAIT_PIPE` 一值唤醒所有 pipe 睡眠者），pipe 之间没有
+  自己的等待队列。正确，但一次写会惊动所有 pipe 睡眠者；`sched_wake_queue()` 的
+  per-queue 队列已经有现成机制（mqueue/DRM 在用），要不要把 pipe 也搬过去，等有
+  CPU 占用的实测数据再定。
+- `do_ppoll` 一个循环只扫描一次就换 mask 再睡，扫描与入睡之间仍有一个窗口：扫描时
+  不可读、入睡前数据到达、而那次 wake 发生在 mask 发布之前。`sched_block_any` 发布
+  state 与 mask 在同一把锁内，但"扫描"本身不在锁内（逐个 fd 调各自的 probe，不能
+  持全局锁扫），所以这个窗口在理论上还在。缓解办法是把 mask 的发布提前到扫描之前
+  （先声明"我要听这些通道"再扫），代价是可能多醒一次。目前未改。

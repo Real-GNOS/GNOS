@@ -4347,6 +4347,20 @@ int vfs_pipe_readable(int h)
     return 0;
 }
 
+/* True when a write on a pipe handle would not block: either there is room in
+ * the buffer, or the read end is gone (EPIPE arrives immediately, it is not a
+ * wait).  poll(2) needs this to report POLLOUT honestly; before it existed the
+ * pipe branch reported POLLIN only and never asked to be woken, so a write
+ * into a pipe somebody was polling produced no wakeup at all. */
+int vfs_pipe_writable(int h)
+{
+    vfs_file_t *f = get(h);
+    if (!f || f->node.kind != VFS_PIPE)
+        return 0;
+    pipe_t *p = (pipe_t *)f->node.priv;
+    return p->count < VFS_PIPE_CAP || p->readers == 0;
+}
+
 int vfs_read_all(const char *path, void *buf, uint32_t cap, uint32_t *out_size)
 {
     int h = vfs_file_open(path, O_RDONLY);

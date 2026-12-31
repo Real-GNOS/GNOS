@@ -446,6 +446,7 @@ void sched_block(wait_reason_t why)
     proc_t *cur = cpu_self()->current;
     if (cur) {
         cur->wait_reason = why;
+        cur->wait_mask   = 0; /* single channel: the mask must not linger */
         bkl_leave_for_switch(cur);
         /* BLOCKED goes on the record inside the same critical section that
          * parks the stack: a waker needs g_proc_lock to observe it, and by
@@ -468,6 +469,7 @@ void sched_block_irqoff(wait_reason_t why)
     if (!cur)
         return;
     cur->wait_reason = why;
+    cur->wait_mask   = 0; /* single channel: the mask must not linger */
     bkl_leave_for_switch(cur);
     spin_lock_irq(&g_proc_lock); /* state store inside the park lock: see sched_block */
     cur->state = PROC_BLOCKED;
@@ -485,6 +487,24 @@ void sched_block_published(void)
     bkl_leave_for_switch(cur);
     schedule(); /* takes g_proc_lock itself; the state is already BLOCKED */
     bkl_return_from_switch();
+}
+
+/* See proc.h.  Park on any of several channels, with an optional deadline. */
+void sched_block_any(uint32_t mask, uint64_t ticks)
+{
+    proc_t *cur = cpu_self()->current;
+    if (!cur)
+        return;
+    cur->wait_mask   = mask;
+    cur->wait_reason = WAIT_NONE; /* the mask carries the identity */
+    cur->wake_tick   = ticks ? timer_ticks() + ticks : 0;
+    bkl_leave_for_switch(cur);
+    spin_lock_irq(&g_proc_lock); /* publish under the waker's lock */
+    cur->state = PROC_BLOCKED;
+    schedule_locked();
+    bkl_return_from_switch();
+    cur->wake_tick = 0;
+    cur->wait_mask = 0;
 }
 
 void sched_block_timeout(wait_reason_t why, uint64_t ticks)
@@ -509,6 +529,7 @@ static void sched_wake_locked(proc_t *p)
         return;
     if (p->state == PROC_BLOCKED) {
         p->wait_reason = WAIT_NONE;
+        p->wait_mask   = 0;
         p->wake_tick   = 0;
         enqueue_fresh(p);
     }
@@ -602,7 +623,13 @@ void sched_wake_reason_locked(wait_reason_t why)
 {
     for (int i = 0; i < MAX_PROCS; i++) {
         proc_t *q = proc_at(i);
-        if (q->state == PROC_BLOCKED && q->wait_reason == why)
+        if (q->state != PROC_BLOCKED)
+            continue;
+        /* A multi-source sleeper (poll over a tty + a socket + a pipe) owns a
+         * mask; waking it needs only that `why` is one of its channels.  The
+         * single-source sleepers keep the exact comparison. */
+        if (q->wait_mask ? (q->wait_mask & (1u << (unsigned)why))
+                         : (q->wait_reason == why))
             sched_wake_locked(q);
     }
 }

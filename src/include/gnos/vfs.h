@@ -595,6 +595,7 @@ void    vfs_file_ref(int h);
 void    vfs_file_unref(int h);
 uint8_t vfs_file_kind(int h);
 int     vfs_pipe_readable(int h);
+int     vfs_pipe_writable(int h);
 
 /*
  * Create a pipe: two handles onto one kernel buffer.  The buffer stays alive

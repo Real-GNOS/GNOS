@@ -38,6 +38,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -297,6 +298,57 @@ static void t_lost_wakeup(void)
     close(p[0]);
 }
 
+/* 6. poll(2) on a pipe with no deadline must be woken by the write, not by a
+ * timer.  do_ppoll used to cap every infinite wait at 1 s and re-scan, which
+ * is why this asserts the return happens well under that. */
+static void t_poll_wake(void)
+{
+    struct pollfd   fd;
+    struct timespec a, b;
+    int             p[2];
+    int             n;
+    long            ms;
+    pid_t           pid;
+    char            detail[64];
+
+    if (pipe(p) != 0) {
+        verdict("6/poll-wake", 0, "pipe() failed");
+        return;
+    }
+
+    pid = fork();
+    if (pid == 0) {
+        close(p[0]);
+        nap_ms(50); /* let the parent reach poll() first */
+        _exit(write(p[1], "p", 1) == 1 ? 0 : 1);
+    }
+    if (pid < 0) {
+        verdict("6/poll-wake", 0, "fork() failed");
+        close(p[0]);
+        close(p[1]);
+        return;
+    }
+
+    close(p[1]);
+
+    fd.fd      = p[0];
+    fd.events  = POLLIN;
+    fd.revents = 0;
+
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    n = poll(&fd, 1, -1); /* no deadline at all */
+    clock_gettime(CLOCK_MONOTONIC, &b);
+
+    ms = (long)(b.tv_sec - a.tv_sec) * 1000 + (long)(b.tv_nsec - a.tv_nsec) / 1000000L;
+
+    snprintf(detail, sizeof detail, "poll returned in %ld ms with revents 0x%x", ms,
+             (unsigned)(unsigned short)fd.revents);
+    verdict("6/poll-pipe-woken", n == 1 && (fd.revents & POLLIN) && ms < 500, detail);
+
+    close(p[0]);
+    waitpid(pid, NULL, 0);
+}
+
 int main(void)
 {
     printf("PIPETEST: start\n");
@@ -307,6 +359,7 @@ int main(void)
     t_eof_wake();
     t_nonblock_full();
     t_lost_wakeup();
+    t_poll_wake();
 
     printf("PIPETEST: done, %d failure(s)\n", g_fail);
     fflush(stdout);

@@ -234,5 +234,16 @@ if [ -d "$SCHEMA_DIR" ] && [ ! -f "$SCHEMA_DIR/gschemas.compiled" ]; then
     fi
 fi
 
+# Anything the sudo path produced is owned by root, and this tree is rebuilt and
+# pruned by the invoking user -- `make alpine-base` starts with an rm of what it
+# is about to replace, so root-owned leftovers make the *next* build fail with
+# "Permission denied" on files nobody meant to keep.  Hand the three triggers'
+# output back before anyone else touches the tree.
+if [ -n "$SUDO" ]; then
+    for d in "$MIME_DIR" "$LOADER_DIR" "$SCHEMA_DIR"; do
+        [ -d "$d" ] && $SUDO chown -R "$(id -u):$(id -g)" "$d" 2>/dev/null || true
+    done
+fi
+
 echo "=== Alpine rootfs ready at $ROOTFS ==="
 du -sh "$ROOTFS"

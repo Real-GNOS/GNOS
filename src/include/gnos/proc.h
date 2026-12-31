@@ -211,6 +211,14 @@ typedef struct proc {
 
     proc_state_t  state;
     wait_reason_t wait_reason;
+    /* Set instead of relying on wait_reason alone when the task is waiting on
+     * SEVERAL event sources at once: poll(2)/select(2)/epoll_wait(2) over a
+     * mixed set of descriptors cannot pick one channel, and picking the first
+     * (what do_ppoll used to do) left every other source unable to wake it --
+     * which is why an infinite poll had to be capped at one second and
+     * re-scanned.  Bit `n` is 1 << (wait_reason_t)n.  0 means "not a
+     * multi-source wait"; wakeups then compare wait_reason exactly. */
+    uint32_t      wait_mask;
     int           wait_pid;  /* which child waitpid() is after, -1 = any */
     uint64_t      wake_tick; /* timer tick to wake at, 0 = no deadline */
     void         *wait_q;    /* DRM wait_queue this proc sleeps on */
@@ -538,6 +546,13 @@ void sched_block_irqoff(wait_reason_t why);
  * running and is lost -- the task then sleeps forever.  `cli` is not enough:
  * it masks interrupts on this core only.  On return the lock is not held. */
 void sched_block_published(void);
+/* Park the current task until ANY of the wait channels in `mask` is woken, or
+ * until `ticks` run out (0 = no deadline).  mask is a bitmap over
+ * wait_reason_t: bit n means "1 << n".  This is what poll(2) needs when the
+ * descriptor set spans a terminal, a socket and a pipe -- a single
+ * wait_reason could only ever listen to one of them, so the others woke
+ * nothing and the call had to be given an artificial deadline. */
+void sched_block_any(uint32_t mask, uint64_t ticks);
 /* Block with a deadline, interrupts already off.  The sleeper is woken either
  * by whoever it is waiting for or by the timer after `ticks` ticks, whichever
  * comes first -- what a VTIME read needs so it can doze instead of spinning
