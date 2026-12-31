@@ -412,7 +412,7 @@ GLIBC_CRT   := /usr/lib/x86_64-linux-gnu
 GLIBC_INC   := /usr/include
 
 # Programs built against musl rather than ulib.
-MUSLPROGS := hello mount coldplug chvt getty login bgidm installer ttytest thrtest drmtest ptracetest insmod rmmod evtest eventest socktest ipctest wiggle nep1 cowtest bufoktest memtest nettest asmtest spawntest pipetest
+MUSLPROGS := hello mount coldplug chvt getty login bgidm installer ttytest thrtest drmtest ptracetest insmod rmmod evtest eventest socktest ipctest wiggle nep1 cowtest bufoktest memtest nettest asmtest spawntest pipetest sigtest
 MUSL_OBJS := $(addprefix $(BUILD)/user/,$(addsuffix .o,$(MUSLPROGS)))
 MUSL_ELFS := $(addprefix $(BUILD)/,$(addsuffix .elf,$(MUSLPROGS)))
 

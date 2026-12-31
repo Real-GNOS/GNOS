@@ -35,7 +35,7 @@
 #include <gnos/signal.h>
 #include <gnos/idt.h> /* SYSCALL_VECTOR */
 #include <gnos/gdt.h> /* SEL_UCODE / SEL_UDATA */
-#include <gnos/vmm.h> /* USER_STACK_TOP / USER_STACK_SIZE / USER_LIMIT */
+#include <gnos/vmm.h> /* USER_LIMIT / user_buf_ok */
 #include <gnos/vfs.h> /* E_INTR */
 #include <gnos/kstring.h>
 #include <gnos/debugcon.h>
@@ -108,12 +108,24 @@ _Static_assert(sizeof(rt_sigframe_t) == 440, "rt_sigframe must match Linux");
 #define RFLAGS_USER  0x00240CD5ull         /* CF PF AF ZF SF DF OF AC ID */
 #define RFLAGS_FIXED 0x0000000000000202ull /* bit 1 (always 1) + IF */
 
-static int on_user_stack(uint64_t addr, uint64_t len)
+/*
+ * Can the kernel write `len' bytes of signal frame at `addr'?
+ *
+ * Asked of the page tables, not of a fixed [USER_STACK_TOP - USER_STACK_SIZE,
+ * USER_STACK_TOP) window: exec slides the stack top downwards by up to
+ * STACK_ASLR_SPAN (8 MiB, proc.c), so the old constant window described a
+ * stack the process does not have.  Every caught signal in a process whose
+ * slide passed 256 KiB then failed the check and killed it with SIGSEGV
+ * ("no stack for a signal frame") -- which is exactly how openrc died on
+ * its first SIGCHLD, freezing the boot at "Caching service dependencies".
+ * The window also rejected thread stacks (mmap'd by libc), and it is the
+ * same test the SA_ONSTACK path already runs for an alternate stack.
+ * user_buf_ok() is that test: every page either present+writable, COW, or
+ * covered by an mmap record fault_back_lazy() will back on the spot.
+ */
+static int signal_frame_ok(proc_t *p, uint64_t addr, uint64_t len)
 {
-    uint64_t lo = USER_STACK_TOP - USER_STACK_SIZE;
-    if (addr < lo || addr >= USER_STACK_TOP)
-        return 0;
-    return addr + len <= USER_STACK_TOP;
+    return user_buf_ok(p->as, addr, len, 1);
 }
 
 /*
@@ -190,13 +202,11 @@ int signal_deliver(proc_t *p, int sig, regs_t *r)
 
     /*
      * SA_ONSTACK: carve from the process's alternate stack instead.  The
-     * candidate frame is validated with user_buf_ok() rather than
-     * on_user_stack() because the alt stack is an ordinary mapping
-     * somewhere else in the address space -- that is the entire point of
-     * having one, and what a JVM's SEGV handler needs when the thread's own
-     * stack has already blown its guard page.  A failed carve falls back to
-     * the main-stack frame below, which fails its own check and rejects the
-     * delivery exactly as before.
+     * alt stack is an ordinary mapping somewhere else in the address space
+     * -- that is the entire point of having one, and what a JVM's SEGV
+     * handler needs when the thread's own stack has already blown its guard
+     * page.  A failed carve falls back to the main-stack frame below, which
+     * fails its own check and rejects the delivery as before.
      */
     int on_alt = 0;
     if ((act->flags & SA_ONSTACK) && p->alt_ss_sp && p->alt_ss_size &&
@@ -204,8 +214,8 @@ int signal_deliver(proc_t *p, int sig, regs_t *r)
         uint64_t atop  = p->alt_ss_sp + p->alt_ss_size;
         uint64_t afp   = ((atop - 128) - FPSTATE_SIZE) & ~63ull;
         uint64_t abase = ((afp - sizeof(rt_sigframe_t)) & ~15ull) - 8;
-        if (user_buf_ok(p->as, abase, sizeof(rt_sigframe_t), 1) &&
-            user_buf_ok(p->as, afp, FPSTATE_SIZE, 1)) {
+        if (signal_frame_ok(p, abase, sizeof(rt_sigframe_t)) &&
+            signal_frame_ok(p, afp, FPSTATE_SIZE)) {
             fp     = afp;
             base   = abase;
             on_alt = 1;
@@ -213,7 +223,8 @@ int signal_deliver(proc_t *p, int sig, regs_t *r)
     }
 
     if (!on_alt &&
-        (!on_user_stack(base, sizeof(rt_sigframe_t)) || !on_user_stack(fp, FPSTATE_SIZE)))
+        (!signal_frame_ok(p, base, sizeof(rt_sigframe_t)) ||
+         !signal_frame_ok(p, fp, FPSTATE_SIZE)))
         return -1;
 
     rt_sigframe_t *f = (rt_sigframe_t *)(uintptr_t)base;
@@ -310,7 +321,7 @@ void signal_return(regs_t *r)
     /* The restorer stub is reached by `ret`, which has already popped
      * pretcode, so the frame starts one word below the current RSP. */
     uint64_t base = r->rsp - 8;
-    if (!on_user_stack(base, sizeof(rt_sigframe_t))) {
+    if (!user_buf_ok(p->as, base, sizeof(rt_sigframe_t), 0)) {
         dbg_puts("SIG: bad sigreturn frame, killing pid ");
         dbg_puts_dec((uint32_t)p->pid);
         dbg_puts("\r\n");
@@ -362,7 +373,7 @@ void signal_return(regs_t *r)
     p->sig_mask = f->uc.uc_sigmask & ~(SIGMASK(SIGKILL) | SIGMASK(SIGSTOP));
 
     uint64_t fp = sc->fpstate;
-    if (fp && (fp & 15) == 0 && on_user_stack(fp, FPSTATE_SIZE)) {
+    if (fp && (fp & 15) == 0 && user_buf_ok(p->as, fp, FPSTATE_SIZE, 0)) {
         uint8_t *area = (uint8_t *)(uintptr_t)fp;
         uint32_t mxcsr;
         memcpy(&mxcsr, area + MXCSR_OFFSET, sizeof(mxcsr));

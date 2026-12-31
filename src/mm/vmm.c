@@ -393,6 +393,11 @@ addrspace_t *vmm_create(void)
     g_spaces[slot].pages     = 0;
     g_spaces[slot].cg        = -1;
     g_spaces[slot].nmmaps    = 0;
+    /* A slot is reused by the next address space; every field the previous
+     * owner could have set has to start clean, not carry over. */
+    g_spaces[slot].nshared   = 0;
+    g_spaces[slot].mlock_all = 0;
+    g_spaces[slot].stack_top = 0;
     return &g_spaces[slot];
 }
 
@@ -722,10 +727,13 @@ out:
  */
 int vmm_grow_stack(addrspace_t *as, uint64_t addr)
 {
-    if (!as)
+    if (!as || !as->stack_top)
         return 0;
 
-    if (addr >= USER_STACK_TOP || addr < USER_STACK_TOP - USER_STACK_MAX)
+    /* Anchored at the stack the image was exec'd with: exec slides the top
+     * below USER_STACK_TOP, so a fixed window would either refuse growth
+     * that is still inside the reserved area or grow pages above the stack. */
+    if (addr >= as->stack_top || addr < as->stack_top - USER_STACK_MAX)
         return 0;
 
     uint64_t page = addr & ~0xFFFULL;
@@ -1206,6 +1214,7 @@ addrspace_t *vmm_clone(addrspace_t *src)
     for (int i = 0; i < src->nmmaps; i++)
         dst->mmaps[i] = src->mmaps[i];
     dst->cg = src->cg; /* inherit the cgroup membership */
+    dst->stack_top = src->stack_top; /* same stack until the child execs */
     return dst;
 }
 

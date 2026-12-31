@@ -1082,8 +1082,24 @@ static void gen_maps(sbuf_t *s)
         sb_char(s, (as->mmaps[i].flags & VM_WRITE) ? 'w' : '-');
         sb_char(s, (as->mmaps[i].flags & VM_EXEC) ? 'x' : '-');
         sb_str(s, "p 00:00 0");
-        if (hi == USER_STACK_TOP)
-            sb_str(s, " [stack]");
+        sb_char(s, '\n');
+    }
+
+    /*
+     * The stack is mapped straight into the page tables at exec (it is not
+     * one of the mmap records), and exec slides its top below USER_STACK_TOP,
+     * so the only place that knows where it sits is as->stack_top.  List the
+     * committed 256 KiB there with Linux's [stack] tag: crash reporters and
+     * a few allocators look for that line to find the stack.
+     */
+    if (as->stack_top) {
+        uint64_t lo = as->stack_top - USER_STACK_SIZE;
+        uint64_t hi = as->stack_top;
+        sb_hex(s, lo, 12, 0);
+        sb_char(s, '-');
+        sb_hex(s, hi, 12, 0);
+        sb_str(s, " rw-p 00:00 0");
+        sb_str(s, " [stack]");
         sb_char(s, '\n');
     }
 }

@@ -5147,7 +5147,10 @@ static void rlimit_for(int res, rlimit_t *out)
         out->rlim_cur = PROC_MAX_FD;
         break;
     case RLIMIT_STACK:
-        out->rlim_cur = USER_STACK_SIZE;
+        /* What the kernel will actually let the stack grow to (see
+         * vmm_grow_stack); reporting the eagerly-committed 256 KiB would
+         * tell every libc its stack is eight times smaller than it is. */
+        out->rlim_cur = USER_STACK_MAX;
         break;
     case RLIMIT_NPROC:
         out->rlim_cur = MAX_PROCS;

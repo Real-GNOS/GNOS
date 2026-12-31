@@ -147,6 +147,15 @@ echo "RUN_EXIT=$?" >>/tmp/clang.out
 /bin/pipetest > /tmp/pipetest.out 2>&1
 /bin/dbgcat.elf /tmp/pipetest.out
 
+# --- signal frames on the slid stack ------------------------------------------
+# exec slides the user stack top down by up to 8 MiB; signal_deliver() used to
+# insist the frame fit in the fixed 256 KiB window anchored at USER_STACK_TOP,
+# so every caught signal in a slipped process killed it ("no stack for a
+# signal frame").  This is the boot-time proof that frames land below the real
+# RSP, on an alt stack, out of poll(-1), and under a grown stack.
+/bin/sigtest > /tmp/sigtest.out 2>&1
+/bin/dbgcat.elf /tmp/sigtest.out
+
 /sbin/wiggle
 
 # --- Xfce desktop session (Xorg :0) ------------------------------------------

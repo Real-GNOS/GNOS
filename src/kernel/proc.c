@@ -759,6 +759,7 @@ static int build_image(const char *path, char *const argv[], int argc, char *con
     uint64_t srnd = 0;
     krandom_bytes(&srnd, sizeof srnd);
     uint64_t stack_top = USER_STACK_TOP - (srnd % (STACK_ASLR_SPAN / 4096ULL)) * 4096ULL;
+    as->stack_top      = stack_top;
 
     if (!vmm_alloc_range(as, stack_top - USER_STACK_SIZE, USER_STACK_SIZE,
                          VM_USER | VM_WRITE)) {
@@ -2470,12 +2471,18 @@ void proc_check_signals(regs_t *r)
         if (h != SIG_DFL && h != SIG_IGN && sig != SIGKILL && sig != SIGSTOP) {
             if (signal_deliver(p, sig, r) == 0)
                 return;
-            /* No room on the user stack for the frame.  There is no way to
-             * tell the process about the signal, so it dies of the attempt --
-             * which is what Linux does too. */
+            /* Nowhere writable in the user address space to put the frame.
+             * There is no way to tell the process about the signal, so it
+             * dies of the attempt -- which is what Linux does too.  Name the
+             * signal and the RSP it was taken at: those two numbers are what
+             * says whether the stack was misplaced or the frame too big. */
             dbg_puts("PROC: pid ");
             dbg_puts_dec((uint32_t)p->pid);
-            dbg_puts(" has no stack for a signal frame\r\n");
+            dbg_puts(" has no stack for a signal frame (sig=");
+            dbg_puts_dec((uint32_t)sig);
+            dbg_puts(" rsp=");
+            dbg_puts_hex(r->rsp);
+            dbg_puts(")\r\n");
             p->term_sig = SIGSEGV;
             proc_exit_group(0);
         }

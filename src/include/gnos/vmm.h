@@ -149,6 +149,15 @@ typedef struct addrspace {
         uint64_t           size;
     } shared[16];
     uint32_t nshared;
+
+    /*
+     * Top of the user stack the current image was exec'd with.  exec slides
+     * the stack top below USER_STACK_TOP (proc.c STACK_ASLR_SPAN), so the
+     * reserved growth window and the guard below it are anchored here, not
+     * at the constant.  Zero before the first exec (and for the kernel's
+     * own address space).
+     */
+    uint64_t stack_top;
 } addrspace_t;
 
 /* True if every page of [p, p+len) can take the kernel copy the caller is
