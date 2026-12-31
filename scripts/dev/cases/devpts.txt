@@ -1,0 +1,55 @@
+# devpts：程序看到的 /dev/pts（src/fs/core/vfs.c，MT_DEVPTS）。
+#
+# 跑：
+#   SABOTAGE_VERIFY='bash scripts/dev/verify-gnos.sh' \
+#     python3 scripts/dev/sabotage.py src/fs/core/vfs.c scripts/dev/cases/devpts.txt
+#
+# 没装 QEMU 的机器上只检查锚点：
+#   python3 scripts/dev/sabotage.py src/fs/core/vfs.c scripts/dev/cases/devpts.txt --anchors
+#
+# 每个用例对应 vfs_selftest() 第 10 项（以及类型表断言）里的一条断言。
+
+### 重复挂载 /dev/pts 幂等返回 0，别的路径已在表里才是 EEXIST
+--- old
+        if (g_mounts[i].type == MT_DEVPTS)
+            return 0;
+        return -E_EXIST;
++++ new
+        return 0;
+
+### 挂载表满了要拒绝，不能越界写
+--- old
+    if (g_mount_count >= MAX_MOUNTS)
+        return -E_NFILE;
++++ new
+    if (0)
+        return -E_NFILE;
+
+### 原地登记的表项不带源路径，否则会被当成重定向源
+--- old
+    /* No source: this entry is the pts directory itself, not a redirect. */
+    g_mounts[g_mount_count].src[0] = 0;
++++ new
+    /* No source: this entry is the pts directory itself, not a redirect. */
+
+### 挂在别的路径上要先 bind 到 /dev/pts，参数不能反
+--- old
+        int r = vfs_mount_bind(path, "/dev/pts");
++++ new
+        int r = vfs_mount_bind("/dev/pts", path);
+
+### bind_redirect 必须跳过没有源的 devpts 表项
+--- old
+            /* A devpts mount recorded in place at /dev/pts carries no source:
+             * it is not a redirect, the subtree is already there. */
+            if (!g_mounts[i].src[0])
+                continue;
++++ new
+            /* A devpts mount recorded in place at /dev/pts carries no source:
+             * it is not a redirect, the subtree is already there. */
+
+### /proc/mounts 里 devpts 报自己的类型名
+--- old
+    case MT_DEVPTS:return "devpts";
++++ new
+    case MT_DEVPTS:return "procfs";

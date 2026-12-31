@@ -1,0 +1,35 @@
+# xattr：属性表按 (卷, inode) 索引（src/kernel/syscall/sys_compat.c）。
+#
+# 跑：
+#   SABOTAGE_VERIFY='bash scripts/dev/verify-gnos.sh' \
+#     python3 scripts/dev/sabotage.py src/kernel/syscall/sys_compat.c scripts/dev/cases/xattr.txt
+#
+# 这几条守的是同一件事：rename 之后 getxattr 还能按 inode 找回来，而不是
+# 按旧路径找不到、或把另一个卷上同号 inode 的属性读出来。
+
+### 两个卷上同号 inode 不是同一个文件
+--- old
+    if (e->vol || k->vol)
+        return e->vol == k->vol && e->ino == k->ino;
++++ new
+    if (e->vol || k->vol)
+        return e->ino == k->ino;
+
+### 空槽不能算匹配
+--- old
+    if (!e->used)
+        return 0;
++++ new
+    if (0)
+        return 0;
+
+### 有 inode 时路径字段要清掉，不能留着旧路径当第二把钥匙
+--- old
+    if (k->vol) {
+        e->path[0] = 0;
+        return;
+    }
++++ new
+    if (k->vol) {
+        return;
+    }
