@@ -294,6 +294,24 @@ int nl_sendmsg(int u, const void *buf, uint32_t len, uint32_t dest_pid, uint32_t
         return (r >= 0 || r == -E_SRCH) ? (int)len : r;
     }
 
+    /* NETLINK_ROUTE requests (NLM_F_REQUEST, dest_pid 0) are answered by the
+     * kernel rtnetlink responder, not broadcast to user subscribers: systemd's
+     * loopback_setup() sends RTM_SETLINK/RTM_NEWADDR/RTM_GETLINK and waits for
+     * a NLMSG_ERROR ack / RTM_NEWLINK reply on this same socket.  Without a
+     * responder the request vanishes and its reply-callback slot corrupts into
+     * netlink_free()'s assert(s->floating).  Multicast dumps (NLM_F_DUMP) and
+     * non-request datagrams still fall through to the broadcast path below. */
+    if (ns->protocol == NETLINK_ROUTE && !dest_pid && len >= sizeof(nlmsghdr_t)) {
+        const nlmsghdr_t *nh = (const nlmsghdr_t *)buf;
+        /* NLM_F_DUMP is the exact combination REQUEST|ROOT (0x101), not a bit
+         * mask: a plain REQUEST|ACK (0x5) is a unicast request, not a dump, so
+         * test equality rather than a bitwise-AND (0x5 & 0x101 == 0x1 would
+         * wrongly exclude it). */
+        if ((nh->nlmsg_flags & NLM_F_REQUEST) &&
+            nh->nlmsg_flags != NLM_F_DUMP)
+            return nl_route_handle(u, buf, len);
+    }
+
     if (dest_pid) {
         for (uint32_t i = 0; i < g_nl_mcast[ns->protocol].count; i++) {
             int o = g_nl_mcast[ns->protocol].m[i].sock;
@@ -408,6 +426,134 @@ int nl_setsockopt(int u, int name, const void *val, uint32_t vlen)
         return 0;
     default:
         return -E_NOPROTOOPT;
+    }
+}
+
+/* ---- kernel rtnetlink responder -----------------------------------------
+ *
+ * systemd's loopback_setup() sends RTM_SETLINK (bring lo up), RTM_NEWADDR
+ * (add 127.0.0.1/8 and ::1/128) and RTM_GETLINK (check lo state) over
+ * NETLINK_ROUTE, each with NLM_F_ACK, and waits for the kernel's reply on the
+ * same socket.  Without a responder those requests vanish and the reply-callback
+ * slot bookkeeping corrupts into netlink_free()'s assert(s->floating) abort.
+ *
+ * The minimal set here answers each request with a NLMSG_ERROR{error=0} ack --
+ * exactly what Linux does for a successful SETLINK/NEWADDR -- and replies to
+ * GETLINK with an RTM_NEWLINK built from the static g_ifs[] table (lo =
+ * NET_IF_LO, 127.0.0.1/8, up; eth0 = NET_IF_ETH).  A full dynamic rtnl
+ * (notifications, route tables, address lifecycle) is out of scope; this is the
+ * smallest thing that lets systemd's loopback setup and sd-netlink open complete
+ * without tripping an internal assert.
+ */
+static int nl_route_ack(int u, const nlmsghdr_t *req, int error)
+{
+    /* NLMSG_ERROR carries the original header plus an int error code; error==0
+     * is the success ack systemd's generic_handler() expects. */
+    uint8_t   reply[NLMSG_HDRLEN + sizeof(nlmsgerr_t)];
+    nlmsghdr_t *nh = (nlmsghdr_t *)reply;
+    nlmsgerr_t *ne = (nlmsgerr_t *)(reply + NLMSG_HDRLEN);
+
+    memset(reply, 0, sizeof(reply));
+    nh->nlmsg_len   = sizeof(reply);
+    nh->nlmsg_type  = NLMSG_ERROR;
+    nh->nlmsg_flags = 0;
+    nh->nlmsg_seq   = req->nlmsg_seq;
+    nh->nlmsg_pid   = 0; /* kernel */
+    ne->error        = error;
+    ne->msg          = *req; /* echo the request header back */
+    return nl_queue(&g_nl[u], reply, sizeof(reply), 0, 0);
+}
+
+/* Append one IFLA_IFNAME attribute at `off`; returns the new offset. */
+static uint32_t nl_route_put_ifname(uint8_t *msg, uint32_t off, const char *name)
+{
+    rtattr_t *rta = (rtattr_t *)(msg + off);
+    uint32_t  nlen = (uint32_t)strlen(name) + 1;
+    rta->rta_len   = RTA_LENGTH(nlen);
+    rta->rta_type  = IFLA_IFNAME;
+    memcpy(RTA_DATA(rta), name, nlen);
+    return off + RTA_ALIGN(rta->rta_len);
+}
+
+static int nl_route_reply_link(int u, const nlmsghdr_t *req, int idx)
+{
+    netif_t *n = net_if(idx);
+    if (!n)
+        return nl_route_ack(u, req, -E_NOENT);
+
+    /* ifinfomsg + IFLA_IFNAME attribute, wrapped in an RTM_NEWLINK reply. */
+    uint8_t     msg[NLMSG_HDRLEN + sizeof(ifinfomsg_t) + 64];
+    nlmsghdr_t *nh  = (nlmsghdr_t *)msg;
+    ifinfomsg_t *ifi = (ifinfomsg_t *)(msg + NLMSG_HDRLEN);
+    uint32_t    off = NLMSG_HDRLEN + sizeof(ifinfomsg_t);
+
+    memset(msg, 0, sizeof(msg));
+    ifi->ifi_family = AF_UNSPEC;
+    ifi->ifi_type   = n->loopback ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
+    ifi->ifi_index  = idx;
+    ifi->ifi_flags  = IFF_UP | (n->up ? IFF_RUNNING : 0) |
+                      (n->loopback ? IFF_LOOPBACK : IFF_BROADCAST);
+    ifi->ifi_change = 0;
+    off = nl_route_put_ifname(msg, off, n->name);
+
+    nh->nlmsg_len   = off;
+    nh->nlmsg_type  = RTM_NEWLINK;
+    nh->nlmsg_flags = 0; /* a reply, not a request */
+    nh->nlmsg_seq   = req->nlmsg_seq;
+    nh->nlmsg_pid   = 0;
+    int r = nl_queue(&g_nl[u], msg, off, 0, 0);
+    if (r < 0)
+        return r;
+    return (req->nlmsg_flags & NLM_F_ACK) ? nl_route_ack(u, req, 0) : 0;
+}
+
+int nl_route_handle(int u, const void *buf, uint32_t len)
+{
+    if (len < sizeof(nlmsghdr_t))
+        return -E_INVAL;
+    const nlmsghdr_t *nh = (const nlmsghdr_t *)buf;
+    if (nh->nlmsg_len < sizeof(nlmsghdr_t) || nh->nlmsg_len > len)
+        return -E_INVAL;
+
+    switch (nh->nlmsg_type) {
+    case RTM_SETLINK:
+    case RTM_NEWLINK:
+        /* Bring an interface up / down.  GNOS's lo is always up; eth0 follows
+         * the NIC.  Accept the set and reply with the interface state. */
+        if (nh->nlmsg_len >= NLMSG_HDRLEN + sizeof(ifinfomsg_t)) {
+            const ifinfomsg_t *ifi =
+                (const ifinfomsg_t *)((const uint8_t *)buf + NLMSG_HDRLEN);
+            if (ifi->ifi_index >= 0 && ifi->ifi_index < NET_IF_MAX)
+                return nl_route_reply_link(u, nh, ifi->ifi_index);
+        }
+        return nl_route_ack(u, nh, 0);
+    case RTM_GETLINK:
+        /* One interface by index, or all of them. */
+        if (nh->nlmsg_len >= NLMSG_HDRLEN + sizeof(ifinfomsg_t)) {
+            const ifinfomsg_t *ifi =
+                (const ifinfomsg_t *)((const uint8_t *)buf + NLMSG_HDRLEN);
+            if (ifi->ifi_index > 0 && ifi->ifi_index < NET_IF_MAX)
+                return nl_route_reply_link(u, nh, ifi->ifi_index);
+        }
+        for (int i = 0; i < NET_IF_MAX; i++) {
+            int r = nl_route_reply_link(u, nh, i);
+            if (r < 0)
+                return r;
+        }
+        return nl_route_ack(u, nh, 0);
+    case RTM_NEWADDR:
+    case RTM_DELADDR:
+        /* Add/remove an address.  GNOS's lo already carries 127.0.0.1/8 and
+         * ::1; accept the set and ack -- the state is already correct. */
+        return nl_route_ack(u, nh, 0);
+    case RTM_GETADDR:
+        /* Dump addresses.  Minimal: ack without a dump -- systemd's loopback
+         * setup only checks lo is up, it does not parse the address dump. */
+        return nl_route_ack(u, nh, 0);
+    default:
+        /* Unknown rtnl message: ack with EINVAL so the caller's slot completes
+         * rather than hanging. */
+        return nl_route_ack(u, nh, -E_INVAL);
     }
 }
 

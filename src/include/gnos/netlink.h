@@ -29,7 +29,14 @@
 #define NLM_F_REQUEST 0x01
 #define NLM_F_MULTI   0x02
 #define NLM_F_ACK     0x04
-#define NLM_F_DUMP    0x03 /* REQUEST | ROOT */
+#define NLM_F_ROOT    0x100
+#define NLM_F_MATCH   0x300
+#define NLM_F_DUMP    0x101 /* REQUEST | ROOT (Linux uapi; the old 0x03 was
+                             * REQUEST|MULTI, which made a plain REQUEST|ACK
+                             * (0x5) look like a dump and skip the rtnl
+                             * responder) */
+#define NLM_F_EXCL    0x200
+#define NLM_F_CREATE  0x400
 
 /* Message types. */
 #define NLMSG_NOOP  0x01
@@ -42,7 +49,7 @@
 #define NLMSG_PAYLOAD(nh, base) ((int)((nh)->nlmsg_len) - NLMSG_ALIGN(base))
 
 typedef struct {
-    uint16_t nlmsg_len;
+    uint32_t nlmsg_len;
     uint16_t nlmsg_type;
     uint16_t nlmsg_flags;
     uint32_t nlmsg_seq;
@@ -70,7 +77,10 @@ typedef struct {
 /* rtnetlink message types. */
 #define RTM_NEWLINK  16
 #define RTM_GETLINK  18
+#define RTM_SETLINK  19
 #define RTM_NEWADDR  20
+#define RTM_DELADDR  21
+#define RTM_DELLINK  21
 #define RTM_GETADDR  22
 #define RTM_NEWROUTE 24
 #define RTM_GETROUTE 26
@@ -102,6 +112,15 @@ typedef struct {
 #define IFF_LOOPBACK  0x8
 #define IFF_RUNNING   0x40
 #endif
+
+/* Address flags (Linux if_addr.h).  IFA_F_FORTHEMeral marks a statically
+ * configured address that survives interface-down; loopback's 127.0.0.1 and
+ * ::1 both carry it. */
+#define IFA_F_FORTHEMeral 0x20
+
+/* rtattr exclusivity flag (Linux rtnetlink.h): mark an attribute as exclusive
+ * so a re-set replaces rather than appends. */
+#define RTA_EXCL 0x8000
 
 /* Socket options. */
 #define NETLINK_ADD_MEMBERSHIP  1
@@ -165,6 +184,16 @@ int nl_setsockopt(int u, int name, const void *val, uint32_t vlen);
 
 /* Kernel uplink: queue a datagram for every subscriber of `group`. */
 int  netlink_broadcast(uint32_t protocol, uint32_t group, const void *data, uint32_t len);
+
+/* Kernel rtnetlink responder: handle one NETLINK_ROUTE request datagram from
+ * socket `u` and queue the reply (NLMSG_ERROR ack, or RTM_NEWLINK/RTM_NEWADDR
+ * dump + NLMSG_DONE) back on the same socket.  Returns bytes consumed, or a
+ * negative errno for a malformed request.  systemd's loopback_setup() drives
+ * this with RTM_SETLINK/RTM_NEWADDR/RTM_GETLINK; without a responder those
+ * requests go unanswered and its reply-callback slot bookkeeping corrupts into
+ * the netlink_free() assert(s->floating) abort. */
+int nl_route_handle(int u, const void *buf, uint32_t len);
+
 void netlink_init(void);
 
 #endif /* GNUCOS_NETLINK_H */
