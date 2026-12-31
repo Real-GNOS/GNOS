@@ -185,14 +185,27 @@ else
     HAVE_BWRAP=0
 fi
 
+# A third path for the same three jobs: passwordless sudo can chroot where an
+# unprivileged build cannot.  CI containers and dev VMs commonly run the build
+# as a normal user with sudo, and that was precisely the case that used to skip
+# all three triggers -- which is fatal to the desktop, not cosmetic: without
+# loaders.cache gdk-pixbuf cannot decode a single icon and xfce4-session aborts
+# before any client maps a window.  Empty when neither bwrap nor sudo is usable,
+# in which case the fallbacks are skipped exactly as before.
+SUDO=""
+if [ "$HAVE_BWRAP" = 0 ] && [ "$(id -u)" != 0 ] &&
+    command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
+    SUDO=sudo
+fi
+
 MIME_DIR="$ROOTFS/usr/share/mime"
 if [ -d "$MIME_DIR/packages" ] && [ ! -f "$MIME_DIR/globs" ]; then
     if [ "$HAVE_BWRAP" = 1 ]; then
         bwrap --ro-bind "$ROOTFS" / --dev /dev \
               --bind "$MIME_DIR" /usr/share/mime \
               /usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || true
-    elif [ "$(id -u)" = 0 ]; then
-        chroot "$ROOTFS" /usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || true
+    elif [ "$(id -u)" = 0 ] || [ -n "$SUDO" ]; then
+        $SUDO chroot "$ROOTFS" /usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || true
     fi
 fi
 
@@ -203,8 +216,8 @@ if [ -x "$ROOTFS/usr/bin/gdk-pixbuf-query-loaders" ] && [ ! -f "$LOADER_DIR/load
         bwrap --ro-bind "$ROOTFS" / --dev /dev --bind /tmp /tmp \
               /usr/bin/gdk-pixbuf-query-loaders > "$WORK/loaders.cache" 2>/dev/null &&
             cp "$WORK/loaders.cache" "$LOADER_DIR/loaders.cache" || true
-    elif [ "$(id -u)" = 0 ]; then
-        chroot "$ROOTFS" /usr/bin/gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
+    elif [ "$(id -u)" = 0 ] || [ -n "$SUDO" ]; then
+        $SUDO chroot "$ROOTFS" /usr/bin/gdk-pixbuf-query-loaders --update-cache 2>/dev/null || true
     fi
     [ -f "$LOADER_DIR/loaders.cache" ] ||
         echo "=== warning: loaders.cache not generated; xfce will abort on icons" >&2
@@ -216,8 +229,8 @@ if [ -d "$SCHEMA_DIR" ] && [ ! -f "$SCHEMA_DIR/gschemas.compiled" ]; then
         bwrap --ro-bind "$ROOTFS" / --dev /dev \
               --bind "$SCHEMA_DIR" /usr/share/glib-2.0/schemas \
               /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
-    elif [ "$(id -u)" = 0 ]; then
-        chroot "$ROOTFS" /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas/ >/dev/null 2>&1 || true
+    elif [ "$(id -u)" = 0 ] || [ -n "$SUDO" ]; then
+        $SUDO chroot "$ROOTFS" /usr/bin/glib-compile-schemas /usr/share/glib-2.0/schemas/ >/dev/null 2>&1 || true
     fi
 fi
 
