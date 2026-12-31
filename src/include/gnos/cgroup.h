@@ -8,11 +8,21 @@
  * directory carry the controller state:
  *
  *     cgroup.procs            rw   move a thread group here by PID
+ *     cgroup.threads          rw   move a single thread here by TID
  *     cgroup.controllers      ro   controllers usable on this cgroup
  *     cgroup.subtree_control  rw   +cpu / -pids ... for this cgroup's children
  *     cgroup.events           ro   populated/frozen; poll for changes
  *     cgroup.freeze           rw   1 freezes the subtree, 0 thaws it
+ *     cgroup.kill             -w   SIGKILL every task in the subtree
+ *     cgroup.type             rw   domain / threaded
+ *     cgroup.max.depth        rw   deepest descendant level allowed below us
+ *     cgroup.max.descendants  rw   cap on live descendants in our subtree
+ *     cgroup.pressure         ro   PSI "some" pressure of the subtree
  *     cgroup.stat             ro   nr_descendants / nr_dying_descendants
+ *     cpuset.cpus             rw   CPUs tasks in the subtree may run on
+ *     cpuset.mems             rw   memory nodes the subtree may allocate from
+ *     cpuset.cpus.effective   ro   cpuset.cpus intersected down the chain
+ *     cpuset.mems.effective   ro   cpuset.mems intersected down the chain
  *     cpu.weight              rw   hierarchical share weight (1..10000)
  *     cpu.latency             rw   latency priority (0..19, default 0;
  *                                 higher = lower scheduling latency)
@@ -54,11 +64,13 @@
 #define CG_CTRL_CPU    0
 #define CG_CTRL_PIDS   1
 #define CG_CTRL_MEM    2
-#define CG_NCTRLS      3
+#define CG_CTRL_CPUSET 3
+#define CG_NCTRLS      4
 #define CG_CTRL_BIT(n) (1u << (n))
 
-#define CG_ALL_CTRLS \
-    (CG_CTRL_BIT(CG_CTRL_CPU) | CG_CTRL_BIT(CG_CTRL_PIDS) | CG_CTRL_BIT(CG_CTRL_MEM))
+#define CG_ALL_CTRLS                                                           \
+    (CG_CTRL_BIT(CG_CTRL_CPU) | CG_CTRL_BIT(CG_CTRL_PIDS) |                     \
+     CG_CTRL_BIT(CG_CTRL_MEM) | CG_CTRL_BIT(CG_CTRL_CPUSET))
 
 /* ---- tree limits -------------------------------------------------------- */
 #define MAX_CGS     512 /* static pool; slots are never reused */
@@ -95,6 +107,27 @@
  * defaults to 100000 usec == 10 ticks, the Linux default. */
 #define CG_PERIOD_DEFAULT_TICKS 10
 
+/* ---- cpuset controller --------------------------------------------------- */
+/* cpuset.cpus / cpuset.mems are machine-wide masks that bind tighter as you
+ * descend: a level's effective set is the intersection of its own set with
+ * its parent's effective set.  An empty set at any level means "inherit the
+ * parent"; an empty chain means "every CPU the machine has".  The mask is a
+ * u32, matching proc_cpu_mask_all()/proc_set_cpu_mask() so a cpuset write
+ * can be pushed straight into the scheduler's affinity. */
+#define CG_CPUSET_MAX_CPUS 32
+
+/* The machine is UMA, so exactly one memory node exists (node 0) and
+ * cpuset.mems can only ever name it. */
+#define CG_CPUSET_MEM_NODES 1
+
+/* ---- cgroup.max.depth / cgroup.max.descendants --------------------------- */
+/* -1 means "max": no limit.  max.depth counts levels below the cgroup that
+ * owns it (a cgroup with max.depth=0 may not create children), and
+ * max.descendants caps the live descendant count of the whole subtree.  A
+ * mkdir that would violate either limit on any ancestor fails with -E_NOSPC,
+ * the same errno Linux uses. */
+#define CG_LIMIT_MAX (-1)
+
 /* ---- exported tree shape (read-only) ------------------------------------ */
 int cgroup_init(void);
 int cg_count(void); /* live cgroups, for /proc/cgroups */
@@ -120,6 +153,35 @@ uint32_t cg_subtree(int cg);
 uint32_t cg_weight(int cg);
 uint32_t cg_eff_weight(int cg);
 
+/* ---- cpuset ------------------------------------------------------------- */
+/* The raw mask written to cpuset.cpus (0 = "inherit from the parent"), and
+ * the effective mask after intersecting down the chain (never 0: an empty
+ * chain falls back to every online CPU).  Caller holds the sched lock. */
+uint32_t cg_cpus_locked(int cg);
+uint32_t cg_eff_cpus_locked(int cg);
+/* Effective memory-node mask; always node 0 on this UMA machine. */
+uint32_t cg_eff_mems_locked(int cg);
+/* Re-derive the effective mask for cg's subtree and push it into the
+ * scheduler affinity of every member task.  Caller holds the sched lock. */
+void cg_cpuset_apply_locked(int cg);
+
+/* ---- tree geometry and limits ------------------------------------------- */
+/* Levels below the root (root = 0). */
+int cg_depth_locked(int cg);
+/* Live descendants of cg (not counting cg itself). */
+int cg_descendants_locked(int cg);
+/* Deepest level below cg (0 when cg has no children). */
+int cg_subtree_max_depth_locked(int cg);
+/* Whether adding one more child level under cg would violate max.depth or
+ * max.descendants on cg or any ancestor.  Returns 0 when it is allowed. */
+int cg_limit_check_locked(int cg);
+
+/* ---- cgroup.kill -------------------------------------------------------- */
+/* SIGKILL every live task in cg's subtree, children included.  Returns the
+ * number of tasks signalled, or a negative errno.  Caller holds the sched
+ * lock. */
+int cg_kill_subtree_locked(int cg);
+
 /* Effective (hierarchical) cpu.latency of a task in this cgroup: the
  * maximum (most latency-sensitive) value along the ancestor chain.  The
  * _locked form is for the scheduler, which already holds g_proc_lock. */
@@ -140,6 +202,11 @@ void cg_detach(proc_t *p);
 /* Move the thread group containing pid `pid` into cgroup `cg`.  Returns 0
  * or a negative errno.  pids.max of the destination is enforced. */
 int cg_move_tgid(int pid, int cg);
+
+/* Move exactly one task into `cg` (the cgroup.threads write path); the
+ * caller has already verified that the task's thread group lives there.
+ * Caller holds the sched lock. */
+int cg_move_proc_locked(proc_t *q, int cg);
 
 /* Recompute every task's cached effective weight after a weight write,
  * mkdir/rmdir or subtree_control change.  Caller holds the sched lock. */

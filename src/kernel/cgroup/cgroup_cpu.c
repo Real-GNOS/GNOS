@@ -67,6 +67,8 @@ static void release_parked(int cg)
  * a task runs, but parked tasks must be released even then). */
 void cg_tick_refresh(void)
 {
+    static uint32_t psi_div;
+
     uint64_t now = timer_ticks();
     for (int i = 0; i < MAX_CGS; i++) {
         cgroup_t *g = &g_cgs[i];
@@ -76,6 +78,14 @@ void cg_tick_refresh(void)
             period_rollover(g, now);
             release_parked(i);
         }
+    }
+
+    /* cgroup.pressure samples once per PSI_WINDOW_TICKS rather than every
+     * tick: the sampling pass walks the whole process table, and a 100 ms
+     * window is what Linux's PSI averages are defined against anyway. */
+    if (++psi_div >= PSI_WINDOW_TICKS) {
+        psi_div = 0;
+        cg_psi_tick_locked();
     }
 }
 

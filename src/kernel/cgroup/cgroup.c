@@ -517,6 +517,40 @@ int cg_move_tgid(int pid, int cg)
     return r;
 }
 
+/* Move exactly one task into cg without touching its thread-group siblings.
+ * This is the cgroup.threads write path; the caller has already checked
+ * Linux's precondition that the task's thread group lives in cg.  Caller
+ * holds the sched lock. */
+int cg_move_proc_locked(proc_t *q, int cg)
+{
+    if (!cg_live(cg))
+        return -E_NOENT;
+    if (!q || q->state == PROC_UNUSED)
+        return -E_SRCH;
+    if (q->cg == cg)
+        return 0;
+    /* pids.max of every cgroup that would gain this task. */
+    for (int c = cg; c != -1; c = g_cgs[c].parent) {
+        if (g_cgs[c].pids_max >= 0 &&
+            cg_subtree_tasks_locked(c) + 1 > g_cgs[c].pids_max)
+            return -E_AGAIN;
+        if (c == CG_ROOT)
+            break;
+    }
+    if (q->cg >= 0) {
+        int old = q->cg;
+        g_cgs[old].nprocs--;
+        cg_update_populated(old);
+    }
+    q->cg = cg;
+    g_cgs[cg].nprocs++;
+    cg_update_populated(cg);
+    q->sched_weight = eff_weight(cg);
+    if (q->as)
+        q->as->cg = cg;
+    return 0;
+}
+
 int cg_member_pid(int cg, int i)
 {
     sched_lock();
@@ -591,6 +625,229 @@ int cg_proc_cgroup_line(proc_t *p, char *buf, int cap)
     return len;
 }
 
+/* ------------------------------------------------------------------ */
+/* Tree geometry, limits and the cpuset controller                    */
+/* ------------------------------------------------------------------ */
+
+int cg_depth_locked(int cg)
+{
+    int d = 0;
+    for (int c = g_cgs[cg].parent; c != -1; c = g_cgs[c].parent) {
+        d++;
+        if (c == CG_ROOT)
+            break;
+    }
+    return d;
+}
+
+int cg_descendants_locked(int cg)
+{
+    int n = 0;
+    for (int c = g_cgs[cg].first_child; c != -1; c = g_cgs[c].next_sibling)
+        if (g_cgs[c].live)
+            n += 1 + cg_descendants_locked(c);
+    return n;
+}
+
+/* Deepest level below cg (0 when cg has no children).  A max.depth write
+ * smaller than this would leave the tree violating its own limit, so it is
+ * refused -- the same reason Linux returns -EBUSY there. */
+int cg_subtree_max_depth_locked(int cg)
+{
+    int m = 0;
+    for (int c = g_cgs[cg].first_child; c != -1; c = g_cgs[c].next_sibling) {
+        if (!g_cgs[c].live)
+            continue;
+        int d = 1 + cg_subtree_max_depth_locked(c);
+        if (d > m)
+            m = d;
+    }
+    return m;
+}
+
+/* Would creating one more child under `cg` break max.depth or
+ * max.descendants on cg or any ancestor?  cgroup v2 makes the limit apply
+ * to the whole subtree that owns it, so every level between the new node
+ * and the root has to agree.  Caller holds the sched lock. */
+int cg_limit_check_locked(int cg)
+{
+    if (!cg_live(cg))
+        return -E_NOENT;
+    int new_depth = cg_depth_locked(cg) + 1;
+    for (int a = cg; a != -1; a = g_cgs[a].parent) {
+        if (!cg_live(a))
+            break;
+        if (g_cgs[a].max_depth != CG_LIMIT_MAX &&
+            new_depth - cg_depth_locked(a) > g_cgs[a].max_depth)
+            return -E_NOSPC;
+        if (g_cgs[a].max_desc != CG_LIMIT_MAX &&
+            cg_descendants_locked(a) + 1 > g_cgs[a].max_desc)
+            return -E_NOSPC;
+        if (a == CG_ROOT)
+            break;
+    }
+    return 0;
+}
+
+uint32_t cg_cpus_locked(int cg)
+{
+    return cg_live(cg) ? g_cgs[cg].cpus_allowed : 0;
+}
+
+/* cpuset.cpus effective value: intersect every non-empty level from cg up to
+ * the root.  An empty level inherits its parent, and an empty chain means the
+ * machine's full set, which is exactly Linux's rule.  Never returns 0. */
+uint32_t cg_eff_cpus_locked(int cg)
+{
+    uint32_t acc = 0;
+    for (int c = cg; c != -1; c = g_cgs[c].parent) {
+        if (!cg_live(c))
+            break;
+        if (g_cgs[c].cpus_allowed)
+            acc = acc ? (acc & g_cgs[c].cpus_allowed) : g_cgs[c].cpus_allowed;
+        if (c == CG_ROOT)
+            break;
+    }
+    uint32_t all = proc_cpu_mask_all();
+    return acc ? (acc & all) : all;
+}
+
+uint32_t cg_eff_mems_locked(int cg)
+{
+    uint32_t acc = 0;
+    for (int c = cg; c != -1; c = g_cgs[c].parent) {
+        if (!cg_live(c))
+            break;
+        if (g_cgs[c].mems_allowed)
+            acc = acc ? (acc & g_cgs[c].mems_allowed) : g_cgs[c].mems_allowed;
+        if (c == CG_ROOT)
+            break;
+    }
+    return acc ? acc : 1u; /* UMA: node 0 is the only node there is */
+}
+
+/* Push the effective cpuset.cpus of `cg` into the scheduler affinity of every
+ * task in its subtree.  The scheduler then honours the cpuset without any
+ * further hook: proc_cpu_mask_of() is what rq_enqueue() consults.
+ *
+ * Note this narrows the per-task mask in place.  Linux keeps two independent
+ * masks (the task's sched_setaffinity mask and the cpuset's), so widening a
+ * cpuset restores a task's original affinity there; here a task that was
+ * narrowed by a cpuset write stays narrow.  That asymmetry is deliberate: it
+ * keeps one mask instead of two, at the cost of not being able to hand back
+ * CPUs a cpuset had taken away. */
+void cg_cpuset_apply_locked(int cg)
+{
+    if (!cg_live(cg))
+        return;
+    uint32_t eff = cg_eff_cpus_locked(cg);
+    for (int i = 0; i < proc_capacity(); i++) {
+        proc_t *q = proc_at(i);
+        if (q->state == PROC_UNUSED || q->cg < 0)
+            continue;
+        int in_subtree = 0;
+        for (int c = q->cg; c != -1; c = g_cgs[c].parent) {
+            if (c == cg) {
+                in_subtree = 1;
+                break;
+            }
+            if (c == CG_ROOT)
+                break;
+        }
+        if (!in_subtree)
+            continue;
+        uint32_t m = proc_cpu_mask_of(q) & eff;
+        if (m) /* never install an empty mask: it would park the task */
+            proc_set_cpu_mask(q, m);
+    }
+}
+
+/* cgroup.kill: SIGKILL every task in the subtree.  Returns the number of
+ * tasks that were signalled.  Caller holds the sched lock. */
+int cg_kill_subtree_locked(int cg)
+{
+    if (!cg_live(cg))
+        return -E_NOENT;
+    int n = 0;
+    for (int i = 0; i < proc_capacity(); i++) {
+        proc_t *q = proc_at(i);
+        if (q->state == PROC_UNUSED || q->cg < 0)
+            continue;
+        int in_subtree = 0;
+        for (int c = q->cg; c != -1; c = g_cgs[c].parent) {
+            if (c == cg) {
+                in_subtree = 1;
+                break;
+            }
+            if (c == CG_ROOT)
+                break;
+        }
+        if (!in_subtree)
+            continue;
+        proc_signal(q, SIGKILL);
+        n++;
+    }
+    if (cg_live(cg))
+        g_cgs[cg].kill_seq++;
+    return n;
+}
+
+/* ------------------------------------------------------------------ */
+/* cgroup.pressure: one PSI window per call                           */
+/* ------------------------------------------------------------------ */
+
+/* "some" pressure for a cgroup means at least one task in its subtree was
+ * sitting in the run queue without a CPU to run on.  GNOS has no per-task
+ * run-queue wait accounting, so this samples the state at the window
+ * boundary: a subtree counts as pressured when the number of PROC_READY
+ * (runnable, not running) tasks in it is at least the number of CPUs its
+ * cpuset allows.  That is the same quantity Linux reports, measured at
+ * 100 ms instead of continuously.
+ *
+ * The three averages are EWMA with the Linux constants expressed in windows
+ * (10 s / 60 s / 300 s at 100 ms = 100 / 600 / 3000).  Using signed deltas
+ * keeps the arithmetic correct when the sample drops below the average. */
+void cg_psi_tick_locked(void)
+{
+    static int32_t ready[MAX_CGS];
+
+    memset(ready, 0, sizeof(ready));
+    for (int i = 0; i < proc_capacity(); i++) {
+        proc_t *q = proc_at(i);
+        if (q->state != PROC_READY || q->cg < 0)
+            continue;
+        for (int c = q->cg; c != -1; c = g_cgs[c].parent) {
+            if (!cg_live(c))
+                break;
+            ready[c]++;
+            if (c == CG_ROOT)
+                break;
+        }
+    }
+
+    for (int i = 0; i < MAX_CGS; i++) {
+        cgroup_t *g = &g_cgs[i];
+        if (!g->live)
+            continue;
+        uint32_t mask = cg_eff_cpus_locked(i);
+        int      ncpu = 0;
+        for (uint32_t m = mask; m; m >>= 1)
+            ncpu += (int)(m & 1u);
+        int some = (ncpu > 0 && ready[i] >= ncpu) ? 1 : 0;
+
+        g->psi_last = (uint8_t)some;
+        int32_t s   = some ? 10000 : 0;
+        g->psi_avg10  = (uint32_t)((int32_t)g->psi_avg10 +
+                                  (s - (int32_t)g->psi_avg10) / PSI_N10);
+        g->psi_avg60  = (uint32_t)((int32_t)g->psi_avg60 +
+                                  (s - (int32_t)g->psi_avg60) / PSI_N60);
+        g->psi_avg300 = (uint32_t)((int32_t)g->psi_avg300 +
+                                  (s - (int32_t)g->psi_avg300) / PSI_N300);
+        if (some)
+            g->psi_total += (uint64_t)PSI_WINDOW_TICKS * 10000ULL; /* ticks -> usec */
+    }
+}
+
 int cgroup_init(void)
 {
     memset(g_cgs, 0, sizeof(g_cgs));
@@ -609,6 +866,8 @@ int cgroup_init(void)
     root->quota_ticks  = 0;
     root->pids_max     = -1;
     root->mem_max      = ~0ULL;
+    root->max_depth    = CG_LIMIT_MAX;
+    root->max_desc     = CG_LIMIT_MAX;
     root->park_head    = -1;
     root->live         = 1;
     g_nlive            = 1;

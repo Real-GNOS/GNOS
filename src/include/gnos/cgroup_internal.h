@@ -40,6 +40,44 @@ typedef struct cgroup {
     int populated;      /* cached: subtree has at least one task */
     int events_pending; /* cgroup.events changed since last read */
 
+    /* ---- cgroup.kill --------------------------------------------------- */
+    /* Number of SIGKILL rounds this cgroup has issued.  Not a Linux field;
+     * it exists so a write to cgroup.kill is observably idempotent (kill of
+     * an empty subtree does nothing) while still letting a trace see that
+     * the write landed. */
+    uint32_t kill_seq;
+
+    /* ---- cgroup.type --------------------------------------------------- */
+    /* 0 = "domain" (the usual case), 1 = "domain threaded" (this cgroup was
+     * converted to a threaded subtree root), 2 = "threaded" (member of one).
+     * GNOS keeps thread-group members in one cgroup, so 1 and 2 behave
+     * alike at the filesystem level except for the string rendered. */
+    uint8_t type_mode;
+
+    /* ---- cgroup.max.depth / cgroup.max.descendants --------------------- */
+    int32_t max_depth; /* CG_LIMIT_MAX (-1) = unlimited */
+    int32_t max_desc;  /* CG_LIMIT_MAX (-1) = unlimited */
+
+    /* ---- cpuset -------------------------------------------------------- */
+    /* cpuset.cpus / cpuset.mems as written; 0 = "inherit from the parent".
+     * The effective value is recomputed by walking the chain, never cached,
+     * so a parent's change is visible to a child that has not written its
+     * own mask. */
+    uint32_t cpus_allowed;
+    uint32_t mems_allowed;
+
+    /* ---- cgroup.pressure (PSI, "some" line only) ----------------------- */
+    /* Exponential moving averages in units of percent*100 (0..10000) plus
+     * the cumulative stall time.  Sampled once per PSI_WINDOW_TICKS by the
+     * timer tick; "some" means at least one task in the subtree was
+     * runnable but not running, i.e. the subtree wanted more CPU than the
+     * cpuset gave it. */
+    uint32_t psi_avg10;   /* last ~10 s */
+    uint32_t psi_avg60;   /* last ~60 s */
+    uint32_t psi_avg300;  /* last ~300 s */
+    uint64_t psi_total;   /* cumulative stalled usec */
+    uint8_t  psi_last;    /* last window's sample (0/1) */
+
     /* ---- memory (real accounting with hierarchical charging) ---------- */
     uint64_t mem_max;   /* bytes; ~0ULL = unlimited */
     uint64_t mem_bytes; /* directly charged bytes (this cgroup only;
@@ -63,6 +101,20 @@ typedef struct cgroup {
 
 extern cgroup_t g_cgs[MAX_CGS];
 extern int      g_nlive; /* live cgroups, for /proc/cgroups */
+
+/* cgroup.pressure is sampled once every PSI_WINDOW_TICKS scheduler ticks
+ * (SCHED_HZ 100 -> a 100 ms window).  The averages are EWMA over the three
+ * Linux time constants (10 s / 60 s / 300 s) expressed in windows:
+ * 100 / 600 / 3000.  Keeping the divisor a power-of-two-friendly small
+ * integer keeps the update a single multiply-shift per window. */
+#define PSI_WINDOW_TICKS 10
+#define PSI_N10  100
+#define PSI_N60  600
+#define PSI_N300 3000
+
+/* One PSI sampling pass over the whole tree.  Called from cg_tick_refresh()
+ * every PSI_WINDOW_TICKS ticks with the sched lock held. */
+void cg_psi_tick_locked(void);
 
 /* Core helpers.  All of these require the scheduler lock. */
 int  cg_member_count(int cg);

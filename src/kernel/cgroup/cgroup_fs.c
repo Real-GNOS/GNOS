@@ -43,14 +43,44 @@ static void cg_u64(cgbuf_t *b, uint64_t v)
     while (n)
         cg_char(b, tmp[--n]);
 }
-/* Number of live descendants (cgroup.stat's nr_descendants). */
-static int count_descendants(int cg)
+
+/* Render a CPU/node mask as a Linux cpu list ("0-3,5").  An empty mask
+ * renders as an empty line, which is how cpuset.cpus spells "inherit". */
+static void cg_cpulist(cgbuf_t *b, uint32_t mask)
 {
-    int n = 0;
-    for (int c = g_cgs[cg].first_child; c != -1; c = g_cgs[c].next_sibling)
-        n += 1 + count_descendants(c);
-    return n;
+    int first = 1;
+    int i     = 0;
+    while (i < CG_CPUSET_MAX_CPUS) {
+        if (!(mask & (1u << i))) {
+            i++;
+            continue;
+        }
+        int start = i;
+        while (i + 1 < CG_CPUSET_MAX_CPUS && (mask & (1u << (i + 1))))
+            i++;
+        if (!first)
+            cg_char(b, ',');
+        first = 0;
+        cg_u64(b, (uint64_t)start);
+        if (i != start) {
+            cg_char(b, '-');
+            cg_u64(b, (uint64_t)i);
+        }
+        i++;
+    }
 }
+
+/* PSI averages are kept as percent*100; render them as "12.34". */
+static void cg_psi_avg(cgbuf_t *b, uint32_t v)
+{
+    cg_u64(b, (uint64_t)(v / 100));
+    cg_char(b, '.');
+    uint32_t f = v % 100;
+    cg_char(b, (char)('0' + f / 10));
+    cg_char(b, (char)('0' + f % 10));
+}
+/* Live descendant counting moved to cgroup.c (cg_descendants_locked) so the
+ * mkdir limit checks and cgroup.stat agree on the number. */
 /* ==== cgroupfs (resolve/readdir/control files) ========================= */
 
 /* The well-known control files of a cgroup directory.  The always-present
@@ -58,10 +88,16 @@ static int count_descendants(int cg)
  * controller is usable on the directory (enabled from the root). */
 enum {
     F_PROCS,
+    F_THREADS,
     F_CONTROLLERS,
     F_SUBTREE,
     F_EVENTS,
     F_FREEZE,
+    F_KILL,
+    F_TYPE,
+    F_MAXDEPTH,
+    F_MAXDESC,
+    F_PRESSURE,
     F_STAT,
     F_CPU_WEIGHT,
     F_CPU_LATENCY,
@@ -72,6 +108,10 @@ enum {
     F_MEM_CURRENT,
     F_MEM_MAX,
     F_MEM_STAT,
+    F_CPUSET_CPUS,
+    F_CPUSET_MEMS,
+    F_CPUSET_CPUS_EF,
+    F_CPUSET_MEMS_EF,
     F_MAX
 };
 
@@ -83,11 +123,22 @@ typedef struct {
 
 static const cgfile_t g_files[] = {
     {"cgroup.procs", F_PROCS, CG_NCTRLS},
+    {"cgroup.threads", F_THREADS, CG_NCTRLS},
     {"cgroup.controllers", F_CONTROLLERS, CG_NCTRLS},
     {"cgroup.subtree_control", F_SUBTREE, CG_NCTRLS},
     {"cgroup.events", F_EVENTS, CG_NCTRLS},
     {"cgroup.freeze", F_FREEZE, CG_NCTRLS},
+    {"cgroup.kill", F_KILL, CG_NCTRLS},
+    {"cgroup.type", F_TYPE, CG_NCTRLS},
+    {"cgroup.max.depth", F_MAXDEPTH, CG_NCTRLS},
+    {"cgroup.max.descendants", F_MAXDESC, CG_NCTRLS},
+    {"cgroup.pressure", F_PRESSURE, CG_NCTRLS},
     {"cgroup.stat", F_STAT, CG_NCTRLS},
+    /* The cpuset effective files exist unconditionally, exactly like Linux:
+     * an init system reads cpuset.cpus.effective to learn what the machine
+     * offers before it has enabled the controller. */
+    {"cpuset.cpus.effective", F_CPUSET_CPUS_EF, CG_NCTRLS},
+    {"cpuset.mems.effective", F_CPUSET_MEMS_EF, CG_NCTRLS},
     {"cpu.weight", F_CPU_WEIGHT, CG_CTRL_CPU},
     {"cpu.latency", F_CPU_LATENCY, CG_CTRL_CPU},
     {"cpu.max", F_CPU_MAX, CG_CTRL_CPU},
@@ -97,8 +148,21 @@ static const cgfile_t g_files[] = {
     {"memory.current", F_MEM_CURRENT, CG_CTRL_MEM},
     {"memory.max", F_MEM_MAX, CG_CTRL_MEM},
     {"memory.stat", F_MEM_STAT, CG_CTRL_MEM},
+    {"cpuset.cpus", F_CPUSET_CPUS, CG_CTRL_CPUSET},
+    {"cpuset.mems", F_CPUSET_MEMS, CG_CTRL_CPUSET},
 };
 #define NFILES ((int)(sizeof(g_files) / sizeof(g_files[0])))
+
+/* Controller names as they appear in cgroup.controllers and
+ * cgroup.subtree_control, indexed by CG_CTRL_*.  Keeping this a table means
+ * adding a controller is a one-line change here instead of a nested ternary
+ * in three places. */
+static const char *const g_ctrl_names[CG_NCTRLS] = {
+    [CG_CTRL_CPU] = "cpu",
+    [CG_CTRL_PIDS] = "pids",
+    [CG_CTRL_MEM] = "memory",
+    [CG_CTRL_CPUSET] = "cpuset",
+};
 
 /* Encode (cg, file) in the node's priv pointer: the pool is small, the
  * shift keeps both fields in 32 bits and 0 stays an invalid id. */
@@ -137,13 +201,26 @@ static void render_file(int cg, int f, cgbuf_t *b)
             cg_char(b, '\n');
         }
         break;
+    case F_THREADS:
+        /* Every member task of the cgroup, leaders and non-leaders alike.
+         * GNOS keeps a thread group in one cgroup, so in practice this is
+         * the same set as cgroup.procs plus the non-leader threads of those
+         * groups. */
+        for (int i = 0; i < proc_capacity(); i++) {
+            proc_t *q = proc_at(i);
+            if (q->state == PROC_UNUSED || q->cg != cg)
+                continue;
+            cg_u64(b, (uint64_t)q->pid);
+            cg_char(b, '\n');
+        }
+        break;
     case F_CONTROLLERS: {
         for (int k = 0; k < CG_NCTRLS; k++) {
             if (!cg_ctrl_usable(cg, CG_CTRL_BIT(k)))
                 continue;
             if (b->len > 0 && b->buf[b->len - 1] != '\n' && b->buf[b->len - 1] != ' ')
                 cg_char(b, ' ');
-            cg_str(b, (k == CG_CTRL_CPU) ? "cpu" : (k == CG_CTRL_PIDS) ? "pids" : "memory");
+            cg_str(b, g_ctrl_names[k]);
         }
         cg_char(b, '\n');
         break;
@@ -153,7 +230,7 @@ static void render_file(int cg, int f, cgbuf_t *b)
             if (!(g->subtree_ctl & CG_CTRL_BIT(k)))
                 continue;
             cg_char(b, '+');
-            cg_str(b, (k == CG_CTRL_CPU) ? "cpu" : (k == CG_CTRL_PIDS) ? "pids" : "memory");
+            cg_str(b, g_ctrl_names[k]);
             cg_char(b, ' ');
         }
         if (b->len > 0 && b->buf[b->len - 1] == ' ')
@@ -171,9 +248,51 @@ static void render_file(int cg, int f, cgbuf_t *b)
         cg_u64(b, g->frozen ? 1 : 0);
         cg_char(b, '\n');
         break;
+    case F_KILL:
+        /* Write-only in Linux; cgfile_read() rejects it before we get here. */
+        break;
+    case F_TYPE:
+        if (g->type_mode == 1)
+            cg_str(b, "domain threaded\n");
+        else if (g->type_mode == 2)
+            cg_str(b, "threaded\n");
+        else
+            cg_str(b, "domain\n");
+        break;
+    case F_MAXDEPTH:
+        if (g->max_depth == CG_LIMIT_MAX) {
+            cg_str(b, "max\n");
+        } else {
+            cg_u64(b, (uint64_t)g->max_depth);
+            cg_char(b, '\n');
+        }
+        break;
+    case F_MAXDESC:
+        if (g->max_desc == CG_LIMIT_MAX) {
+            cg_str(b, "max\n");
+        } else {
+            cg_u64(b, (uint64_t)g->max_desc);
+            cg_char(b, '\n');
+        }
+        break;
+    case F_PRESSURE:
+        /* Only the "some" line: pressure is sampled from run-queue depth, so
+         * there is no per-task stall accounting to build a "full" line from.
+         * Linux omits "full" for resources that cannot report it, so an
+         * init system reading this file sees a valid, if shorter, record. */
+        cg_str(b, "some avg10=");
+        cg_psi_avg(b, g->psi_avg10);
+        cg_str(b, " avg60=");
+        cg_psi_avg(b, g->psi_avg60);
+        cg_str(b, " avg300=");
+        cg_psi_avg(b, g->psi_avg300);
+        cg_str(b, " total=");
+        cg_u64(b, g->psi_total);
+        cg_char(b, '\n');
+        break;
     case F_STAT:
         cg_str(b, "nr_descendants ");
-        cg_u64(b, count_descendants(cg));
+        cg_u64(b, (uint64_t)cg_descendants_locked(cg));
         cg_str(b, "\nnr_dying_descendants 0\n");
         break;
     case F_CPU_WEIGHT:
@@ -234,6 +353,22 @@ static void render_file(int cg, int f, cgbuf_t *b)
         cg_u64(b, g->mem_file);
         cg_str(b, "\n");
         break;
+    case F_CPUSET_CPUS:
+        cg_cpulist(b, g->cpus_allowed);
+        cg_char(b, '\n');
+        break;
+    case F_CPUSET_MEMS:
+        cg_cpulist(b, g->mems_allowed);
+        cg_char(b, '\n');
+        break;
+    case F_CPUSET_CPUS_EF:
+        cg_cpulist(b, cg_eff_cpus_locked(cg));
+        cg_char(b, '\n');
+        break;
+    case F_CPUSET_MEMS_EF:
+        cg_cpulist(b, cg_eff_mems_locked(cg));
+        cg_char(b, '\n');
+        break;
     default:
         break;
     }
@@ -247,6 +382,12 @@ static int32_t cgfile_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
 
     int cg = PRIV_CG(n->priv);
     int f  = PRIV_FILE(n->priv);
+
+    /* cgroup.kill is write-only, exactly like Linux: there is nothing to
+     * report back, and a reader that got an empty file would think the
+     * subtree is already dead. */
+    if (f == F_KILL)
+        return -E_ACCES;
 
     /* The scratch buffer is shared, so the render and the copy out both
      * happen under the sched lock. */
@@ -314,6 +455,64 @@ static int parse_s32(const char **pp, int *out)
     return 0;
 }
 
+/* Parse a cpu/node list ("0-3,5", "2", "1,3,5-7") into a mask.  A blank
+ * write yields 0, which every cpuset file reads back as "inherit from the
+ * parent" -- the same spelling Linux uses for an unset cpuset. */
+static int parse_cpulist(const char *p, uint32_t *out)
+{
+    uint32_t mask = 0;
+
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+        p++;
+    if (*p == 0) {
+        *out = 0;
+        return 0;
+    }
+    for (;;) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        if (*p == 0)
+            break;
+        if (*p < '0' || *p > '9')
+            return -E_INVAL;
+        uint64_t lo = 0, hi = 0;
+        while (*p >= '0' && *p <= '9') {
+            lo = lo * 10 + (uint64_t)(*p - '0');
+            p++;
+        }
+        hi = lo;
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '-') {
+            p++;
+            while (*p == ' ' || *p == '\t')
+                p++;
+            if (*p < '0' || *p > '9')
+                return -E_INVAL;
+            hi = 0;
+            while (*p >= '0' && *p <= '9') {
+                hi = hi * 10 + (uint64_t)(*p - '0');
+                p++;
+            }
+        }
+        if (hi < lo || hi >= CG_CPUSET_MAX_CPUS)
+            return -E_RANGE;
+        for (uint64_t c = lo; c <= hi; c++)
+            mask |= (uint32_t)(1u << c);
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p == 0 || *p == '\r' || *p == '\n')
+            break;
+        return -E_INVAL;
+    }
+    *out = mask;
+    return 0;
+}
+
 /* Apply a write to a control file.  The whole buffer is one logical write
  * regardless of the file offset, as on Linux. */
 static int apply_write(int cg, int f, const char *data, uint32_t len)
@@ -342,6 +541,40 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
         }
         return (int)len;
     }
+    case F_THREADS: {
+        /* One or more tids.  Linux only accepts a tid whose thread group is
+         * entirely inside this cgroup: cgroup.threads moves a thread within
+         * a threaded subtree, it does not migrate a group across cgroups. */
+        for (;;) {
+            while (p < data + len && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
+                p++;
+            if (p >= data + len)
+                break;
+            uint64_t tid;
+            if (parse_u64(&p, &tid) < 0)
+                return -E_INVAL;
+            if (tid > 0x7FFFFFFFULL)
+                return -E_INVAL;
+            proc_t *q = proc_by_pid((int)tid);
+            if (!q || q->state == PROC_UNUSED)
+                return -E_SRCH;
+            if (q->cg != cg) {
+                /* Refuse a task whose thread group straddles cgroups: moving
+                 * it would leave the group split, which no kernel allows. */
+                for (int i = 0; i < proc_capacity(); i++) {
+                    proc_t *m = proc_at(i);
+                    if (m->state == PROC_UNUSED || m->tgid != q->tgid)
+                        continue;
+                    if (m->cg != cg)
+                        return -E_INVAL;
+                }
+            }
+            int tr = cg_move_proc_locked(q, cg);
+            if (tr < 0)
+                return tr;
+        }
+        return (int)len;
+    }
     case F_SUBTREE: {
         uint32_t want = g->subtree_ctl;
         for (;;) {
@@ -353,15 +586,22 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
                 return -E_INVAL;
             int on = (*p == '+');
             p++;
-            uint32_t bit;
-            if (strncmp(p, "cpu", 3) == 0)
-                bit = CG_CTRL_BIT(CG_CTRL_CPU), p += 3;
-            else if (strncmp(p, "pids", 4) == 0)
-                bit = CG_CTRL_BIT(CG_CTRL_PIDS), p += 4;
-            else if (strncmp(p, "memory", 6) == 0)
-                bit = CG_CTRL_BIT(CG_CTRL_MEM), p += 6;
-            else
+            uint32_t bit = 0;
+            int      best = -1;
+            /* Longest match wins, so "cpuset" is not read as "cpu" plus a
+             * stray "set".  A table keeps +cpu/-pids/+memory/-cpuset all in
+             * one place as controllers are added. */
+            for (int k = 0; k < CG_NCTRLS; k++) {
+                int nl = (int)strlen(g_ctrl_names[k]);
+                if (nl > 0 && best < nl &&
+                    strncmp(p, g_ctrl_names[k], (size_t)nl) == 0) {
+                    best = nl;
+                    bit  = CG_CTRL_BIT(k);
+                }
+            }
+            if (best < 0)
                 return -E_INVAL;
+            p += best;
             if (on) {
                 if (!cg_ctrl_usable(cg, bit))
                     return -E_INVAL; /* enable top-down first */
@@ -442,6 +682,35 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
         g->mem_max = v; /* stored; no enforcement */
         return (int)len;
     }
+    case F_CPUSET_CPUS: {
+        /* A cpuset write binds the subtree's tasks to a CPU set.  The mask
+         * is intersected down the chain, and the result is pushed into the
+         * scheduler affinity of every task in this subtree so the cpuset
+         * takes effect immediately instead of at the next fork. */
+        uint32_t m;
+        if (parse_cpulist(p, &m) < 0)
+            return -E_INVAL;
+        if (m) {
+            m &= proc_cpu_mask_all();
+            if (!m)
+                return -E_INVAL; /* names only CPUs this machine lacks */
+        }
+        g->cpus_allowed = m;
+        cg_cpuset_apply_locked(cg);
+        return (int)len;
+    }
+    case F_CPUSET_MEMS: {
+        /* UMA: node 0 is the only node there is.  A write naming any other
+         * node is refused with -ENODEV, which is what Linux reports for a
+         * node that does not exist. */
+        uint32_t m;
+        if (parse_cpulist(p, &m) < 0)
+            return -E_INVAL;
+        if (m & ~(uint32_t)((1u << CG_CPUSET_MEM_NODES) - 1u))
+            return -E_NODEV;
+        g->mems_allowed = m;
+        return (int)len;
+    }
     case F_FREEZE: {
         int v;
         if (parse_s32(&p, &v) < 0)
@@ -449,6 +718,64 @@ static int apply_write(int cg, int f, const char *data, uint32_t len)
         if (v != 0 && v != 1)
             return -E_INVAL;
         cg_set_frozen(cg, v);
+        return (int)len;
+    }
+    case F_KILL: {
+        /* Any non-zero write SIGKILLs the whole subtree.  A zero write is a
+         * no-op rather than an error, so a script that unconditionally
+         * writes "1" stays correct. */
+        uint64_t v;
+        if (parse_u64(&p, &v) < 0)
+            return -E_INVAL;
+        if (v != 0)
+            cg_kill_subtree_locked(cg);
+        return (int)len;
+    }
+    case F_TYPE: {
+        /* "domain" always works.  "threaded" turns the cgroup into a
+         * threaded subtree root; Linux only allows that when the cgroup has
+         * no children and hands no controllers down, and the root must stay
+         * a domain. */
+        while (p < data + len && (*p == ' ' || *p == '\t'))
+            p++;
+        if (strncmp(p, "threaded", 8) == 0) {
+            if (cg == CG_ROOT)
+                return -E_OPNOTSUPP;
+            if (g->first_child != -1 || g->subtree_ctl != 0)
+                return -E_OPNOTSUPP;
+            g->type_mode = 1;
+            return (int)len;
+        }
+        if (strncmp(p, "domain", 6) == 0) {
+            g->type_mode = 0;
+            return (int)len;
+        }
+        return -E_INVAL;
+    }
+    case F_MAXDEPTH:
+    case F_MAXDESC: {
+        int32_t v;
+        if (end - p >= 3 && p[0] == 'm' && p[1] == 'a' && p[2] == 'x') {
+            v = CG_LIMIT_MAX;
+        } else {
+            int iv;
+            if (parse_s32(&p, &iv) < 0)
+                return -E_INVAL;
+            if (iv < 0)
+                return -E_INVAL;
+            v = (int32_t)iv;
+        }
+        if (f == F_MAXDEPTH) {
+            /* A limit below the current shape would make the tree violate
+             * itself; Linux refuses with -EBUSY rather than reshaping. */
+            if (v != CG_LIMIT_MAX && v < cg_subtree_max_depth_locked(cg))
+                return -E_BUSY;
+            g->max_depth = v;
+        } else {
+            if (v != CG_LIMIT_MAX && v < cg_descendants_locked(cg))
+                return -E_BUSY;
+            g->max_desc = v;
+        }
         return (int)len;
     }
     default:
@@ -735,6 +1062,15 @@ int cgfs_mkdir(const char *rel)
             return -E_EXIST;
         }
 
+    /* cgroup.max.depth / cgroup.max.descendants on this cgroup or any
+     * ancestor can forbid the new level outright. */
+    int lim = cg_limit_check_locked(cg);
+    if (lim < 0) {
+        cg_unlock();
+        sched_unlock();
+        return lim;
+    }
+
     /* A fresh static slot. */
     int slot = -1;
     for (int i = CG_ROOT + 1; i < MAX_CGS; i++)
@@ -762,6 +1098,9 @@ int cgfs_mkdir(const char *rel)
     g->quota_ticks        = 0;
     g->pids_max           = -1;
     g->mem_max            = ~0ULL;
+    g->max_depth          = CG_LIMIT_MAX; /* memset above left these at 0,
+                                           * which would mean "no children" */
+    g->max_desc           = CG_LIMIT_MAX;
     g->park_head          = -1;
     g_nlive++;
     cg_refresh_weights_locked();
@@ -829,6 +1168,7 @@ void cgfs_selftest(void)
     char       buf[64];
     vfs_node_t ev;
     vfs_node_t fr;
+    vfs_node_t ty, md, pr, ce, kl;
 
     if (cgfs_mkdir("/selftest") < 0) {
         dbg_puts("CGROUP: selftest mkdir failed\r\n");
@@ -877,6 +1217,93 @@ void cgfs_selftest(void)
         cgfs_rmdir("/selftest");
         return;
     }
+
+    /* ---- the v2 files added with threads/kill/type/limits/cpuset -----
+     * Each of these is exercised through the same node ops user space uses,
+     * so the test fails loudly if a control file regresses to a stub. */
+    if (cgfs_resolve("/selftest/cgroup.type", &ty) < 0 ||
+        cgfs_resolve("/selftest/cgroup.max.depth", &md) < 0 ||
+        cgfs_resolve("/selftest/cgroup.pressure", &pr) < 0 ||
+        cgfs_resolve("/selftest/cpuset.cpus.effective", &ce) < 0 ||
+        cgfs_resolve("/selftest/cgroup.kill", &kl) < 0) {
+        dbg_puts("CGROUP: selftest extra resolve failed\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+
+    n = ty.ops->read(&ty, 0, buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        dbg_puts("CGROUP: selftest type read failed\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+    buf[n] = 0;
+    if (strcmp(buf, "domain\n") != 0) {
+        dbg_puts("CGROUP: selftest bad type\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+
+    n = md.ops->read(&md, 0, buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        dbg_puts("CGROUP: selftest max.depth read failed\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+    buf[n] = 0;
+    if (strcmp(buf, "max\n") != 0) {
+        dbg_puts("CGROUP: selftest bad max.depth\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+
+    n = pr.ops->read(&pr, 0, buf, sizeof(buf) - 1);
+    if (n <= 0) {
+        dbg_puts("CGROUP: selftest pressure read failed\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+    buf[n] = 0;
+    if (strncmp(buf, "some avg10=", 11) != 0) {
+        dbg_puts("CGROUP: selftest bad pressure\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+
+    /* cpuset.cpus.effective is always present and must name at least one
+     * CPU, even in a cgroup that never enabled the controller. */
+    n = ce.ops->read(&ce, 0, buf, sizeof(buf) - 1);
+    if (n <= 1) {
+        dbg_puts("CGROUP: selftest bad cpuset.effective\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+
+    /* cgroup.kill is write-only and must fail a read. */
+    if (kl.ops->read(&kl, 0, buf, sizeof(buf) - 1) != -E_ACCES) {
+        dbg_puts("CGROUP: selftest kill readable\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+    if (kl.ops->write(&kl, 0, "1\n", 2) != 2) {
+        dbg_puts("CGROUP: selftest kill write failed\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+
+    /* max.depth=0 forbids children: the mkdir has to come back negative. */
+    if (md.ops->write(&md, 0, "0\n", 2) != 2) {
+        dbg_puts("CGROUP: selftest max.depth write failed\r\n");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+    if (cgfs_mkdir("/selftest/child") >= 0) {
+        dbg_puts("CGROUP: selftest max.depth not enforced\r\n");
+        cgfs_rmdir("/selftest/child");
+        cgfs_rmdir("/selftest");
+        return;
+    }
+    md.ops->write(&md, 0, "max\n", 4); /* restore before the rmdir */
 
     int32_t wr = fr.ops->write(&fr, 0, "0\n", 2);
     int32_t rr = cgfs_rmdir("/selftest");

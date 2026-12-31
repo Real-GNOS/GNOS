@@ -606,7 +606,15 @@ static void gen_modules(sbuf_t *s)
  * controller reports hierarchy 1. */
 static void gen_cgroups(sbuf_t *s)
 {
-    static const char *const names[CG_NCTRLS] = {"cpu", "pids", "memory"};
+    /* Designated initializers so the table cannot drift out of order when a
+     * controller is inserted; CG_NCTRLS is the loop bound, so every entry
+     * the cgroup core knows about must be present here. */
+    static const char *const names[CG_NCTRLS] = {
+        [CG_CTRL_CPU] = "cpu",
+        [CG_CTRL_PIDS] = "pids",
+        [CG_CTRL_MEM] = "memory",
+        [CG_CTRL_CPUSET] = "cpuset",
+    };
     int                      n                = cg_count();
 
     sb_str(s, "#subsys_name\thierarchy\tnum_cgroups\tenabled\n");
