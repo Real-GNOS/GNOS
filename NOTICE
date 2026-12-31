@@ -38,6 +38,8 @@ In-kernel / directly linked third-party code (src/vendor/)
   * LeonOS-4 (reference / compat parts)
       src/vendor/LeonOS-4/
       see the in-tree vendor directory for its license text
+  * Uinxed-Kernel (reference)
+      
 
 Userland shipped in the boot image (build/alpine-rootfs,
 all of these keep their own license and copyright)
