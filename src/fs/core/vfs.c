@@ -396,90 +396,164 @@ static int32_t dir_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint
 static const vfs_ops_t g_dir_ops = {.read = dir_node_read, .write = dir_node_write};
 
 /* ---- pipes ------------------------------------------------------------ */
-static int32_t pipe_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
+
+/* A pipe read has two things to get right that the plain vfs_ops_t.read hook
+ * cannot express, because it is handed nothing but the node:
+ *
+ *   1. O_NONBLOCK.  An empty pipe must answer -EAGAIN instead of parking.
+ *      GLib's GMainContext wakeup is exactly such a pipe, drained by
+ *
+ *          do res = read (wakeup->fds[0], &b, sizeof b);
+ *          while (res == -1 && errno == EINTR);
+ *
+ *      so a kernel that parks there makes that loop unreturnable and every
+ *      synchronous GDBus call in the tree hangs with it (that is what wedged
+ *      xfce4-session: xfconf's GDBusProxy::initable_init).  Reporting
+ *      -E_INTR instead is no better -- GLib treats EINTR as "retry", so the
+ *      loop spins forever rather than terminating.
+ *
+ *   2. The wakeup.  Test-and-sleep has to be atomic against the writer, and
+ *      `cli` is not: it masks interrupts on this core only, while the writer
+ *      runs on another one.  A writer that stored its byte and called
+ *      sched_wake_reason(WAIT_PIPE) before this core reached its PROC_BLOCKED
+ *      store woke a task that was still running -- the wakeup was dropped and
+ *      the reader then slept forever.  That is the "does not *reliably*
+ *      terminate" in tools/build-gdbus-fix.sh: sometimes the race is won.
+ *      Both sides therefore run under g_proc_lock, the lock the waker takes,
+ *      and the switch happens only after the parked state is published
+ *      (sched_block_published). */
+static int32_t pipe_node_read_f(vfs_node_t *n, uint64_t off, void *buf, uint32_t len, int flags)
 {
     (void)off;
 
-    pipe_t  *p  = (pipe_t *)n->priv;
-    proc_t  *me = proc_current();
-    uint8_t *d  = (uint8_t *)buf;
+    pipe_t  *p        = (pipe_t *)n->priv;
+    uint8_t *d        = (uint8_t *)buf;
+    int      nonblock = (flags & O_NONBLOCK) != 0;
+    uint32_t n2       = 0;
 
     if (!p || !len)
         return 0;
 
-    /* Test-and-sleep has to be atomic against the writer, and on a single
-     * CPU with no kernel pre-emption "cli" is exactly that. */
-    asm volatile("cli");
-    while (p->count == 0) {
+    for (;;) {
+        proc_t *me;
+
+        spin_lock_irq(&g_proc_lock);
+
+        if (p->count > 0)
+            break; /* data is there; the copy below runs under this lock */
+
         if (p->writers == 0) { /* nobody left to send anything */
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             return 0;
         }
+        if (nonblock) {
+            spin_unlock_irq(&g_proc_lock);
+            return -E_AGAIN; /* POSIX: empty and O_NONBLOCK */
+        }
+
+        me = proc_current();
         if (!me || proc_pending_signals(me)) {
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             return -E_INTR;
         }
-        sched_block_irqoff(WAIT_PIPE);
+
+        /* Publish "asleep on this pipe" while still holding the lock, then
+         * drop it: a writer that takes the lock from here on is guaranteed to
+         * find PROC_BLOCKED and its wake cannot be lost. */
+        me->wait_reason = WAIT_PIPE;
+        me->state       = PROC_BLOCKED;
+        spin_unlock_irq(&g_proc_lock);
+        sched_block_published();
+        /* Woken by a writer or by a close: re-test everything. */
     }
 
-    uint32_t n2 = 0;
     while (n2 < len && p->count) {
         d[n2++] = p->buf[p->tail];
         p->tail = (p->tail + 1) % VFS_PIPE_CAP;
         p->count--;
     }
-    asm volatile("sti");
 
-    sched_wake_reason(WAIT_PIPE); /* a blocked writer has room now */
+    sched_wake_reason_locked(WAIT_PIPE); /* a blocked writer has room now */
+    spin_unlock_irq(&g_proc_lock);
+
     return (int32_t)n2;
 }
 
-static int32_t pipe_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
+static int32_t pipe_node_write_f(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len,
+                                 int flags)
 {
     (void)off;
 
-    pipe_t        *p    = (pipe_t *)n->priv;
-    proc_t        *me   = proc_current();
-    const uint8_t *s    = (const uint8_t *)buf;
-    uint32_t       done = 0;
+    pipe_t        *p        = (pipe_t *)n->priv;
+    const uint8_t *s        = (const uint8_t *)buf;
+    uint32_t       done     = 0;
+    int            nonblock = (flags & O_NONBLOCK) != 0;
 
     if (!p || !len)
         return 0;
 
-    while (done < len) {
-        asm volatile("cli");
+    for (;;) {
+        proc_t *me;
 
-        while (p->count == VFS_PIPE_CAP && p->readers > 0) {
-            if (!me || proc_pending_signals(me)) {
-                asm volatile("sti");
-                return done ? (int32_t)done : -E_INTR;
-            }
-            sched_block_irqoff(WAIT_PIPE);
-        }
+        spin_lock_irq(&g_proc_lock);
 
         if (p->readers == 0) {
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             /* Writing into a pipe with no reader is the classic broken
              * pipe; the default action of SIGPIPE ends the writer. */
+            me = proc_current();
             if (me)
                 proc_signal(me, SIGPIPE);
             return done ? (int32_t)done : -E_PIPE;
         }
 
-        while (done < len && p->count < VFS_PIPE_CAP) {
-            p->buf[p->head] = s[done++];
-            p->head         = (p->head + 1) % VFS_PIPE_CAP;
-            p->count++;
+        if (p->count < VFS_PIPE_CAP) {
+            while (done < len && p->count < VFS_PIPE_CAP) {
+                p->buf[p->head] = s[done++];
+                p->head         = (p->head + 1) % VFS_PIPE_CAP;
+                p->count++;
+            }
+            sched_wake_reason_locked(WAIT_PIPE);
+            spin_unlock_irq(&g_proc_lock);
+            if (done == len)
+                return (int32_t)done;
+            continue; /* filled to CAP with bytes left: ask again below */
         }
-        asm volatile("sti");
 
-        sched_wake_reason(WAIT_PIPE);
+        if (nonblock) {
+            spin_unlock_irq(&g_proc_lock);
+            return done ? (int32_t)done : -E_AGAIN;
+        }
+
+        me = proc_current();
+        if (!me || proc_pending_signals(me)) {
+            spin_unlock_irq(&g_proc_lock);
+            return done ? (int32_t)done : -E_INTR;
+        }
+
+        me->wait_reason = WAIT_PIPE;
+        me->state       = PROC_BLOCKED;
+        spin_unlock_irq(&g_proc_lock);
+        sched_block_published();
     }
-
-    return (int32_t)done;
 }
 
-static const vfs_ops_t g_pipe_ops = {.read = pipe_node_read, .write = pipe_node_write};
+/* The flagless shapes the node-level callers (path walkers, in-kernel
+ * readers) use: blocking semantics, exactly as before. */
+static int32_t pipe_node_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
+{
+    return pipe_node_read_f(n, off, buf, len, 0);
+}
+
+static int32_t pipe_node_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
+{
+    return pipe_node_write_f(n, off, buf, len, 0);
+}
+
+static const vfs_ops_t g_pipe_ops = {.read    = pipe_node_read,
+                                     .write   = pipe_node_write,
+                                     .read_f  = pipe_node_read_f,
+                                     .write_f = pipe_node_write_f};
 
 /* A named FIFO is a tmpfs node whose priv is a pipe buffer from the same
  * pool vfs_pipe() uses.  The ops are the ones above, so read/write on an
@@ -4024,15 +4098,21 @@ void vfs_file_unref(int h)
     if (f->node.kind == VFS_PIPE) {
         pipe_t *p = (pipe_t *)f->node.priv;
 
+        /* Closing an end is a condition change a sleeper is watching for --
+         * EOF for a blocked reader, EPIPE for a blocked writer (a writer
+         * closing is precisely the EOF wakeup g_spawn()/dbus wait for on
+         * their close-on-exec error pipe after a successful execve()).  The
+         * counter bump and the wake therefore happen under the same lock the
+         * sleeper parks under; a bare sched_wake_reason() here could land on
+         * a task that had not published PROC_BLOCKED yet and be dropped.
+         * The counters are read under the same lock by both pipe hooks. */
+        spin_lock_irq(&g_proc_lock);
         if (pipe_holds_wr(f->flags) && p->writers > 0)
             p->writers--;
         if (pipe_holds_rd(f->flags) && p->readers > 0)
             p->readers--;
-
-        /* Somebody may be asleep waiting for exactly this.  A writer closing
-         * is precisely the EOF wakeup that g_spawn()/dbus wait for on their
-         * close-on-exec error pipe after a successful execve(). */
-        sched_wake_reason(WAIT_PIPE);
+        sched_wake_reason_locked(WAIT_PIPE);
+        spin_unlock_irq(&g_proc_lock);
 
         if (--f->refs <= 0) {
             f->refs = 0;
@@ -4098,13 +4178,16 @@ int32_t vfs_file_read(int h, void *buf, uint32_t len)
         return -E_BADF;
     if ((f->flags & 3) == O_WRONLY)
         return -E_BADF;
-    if (!f->node.ops || !f->node.ops->read)
+    if (!f->node.ops || (!f->node.ops->read && !f->node.ops->read_f))
         return -E_INVAL;
 
     /* Files, directories and disks have a position; a character device, a
      * pipe and a socket are streams, and advancing an offset on them would be
-     * inventing a number nobody can use. */
-    int32_t n = f->node.ops->read(&f->node, f->pos, buf, len);
+     * inventing a number nobody can use.  Streams that care about O_NONBLOCK
+     * (pipes today) get the descriptor's flags through read_f. */
+    int32_t n = f->node.ops->read_f
+                    ? f->node.ops->read_f(&f->node, f->pos, buf, len, f->flags)
+                    : f->node.ops->read(&f->node, f->pos, buf, len);
     if (n > 0 &&
         (f->node.kind == VFS_FILE || f->node.kind == VFS_DIR || f->node.kind == VFS_BLOCKDEV))
         f->pos += (uint32_t)n;
@@ -4122,10 +4205,12 @@ int32_t vfs_file_write(int h, const void *buf, uint32_t len)
      * Pipes/sockets/anon nodes are streams and never path-mounted ro. */
     if (f->node.kind == VFS_FILE && f->path[0] && vfs_path_is_ro(f->path))
         return -E_ROFS;
-    if (!f->node.ops || !f->node.ops->write)
+    if (!f->node.ops || (!f->node.ops->write && !f->node.ops->write_f))
         return -E_INVAL;
 
-    int32_t n = f->node.ops->write(&f->node, f->pos, buf, len);
+    int32_t n = f->node.ops->write_f
+                    ? f->node.ops->write_f(&f->node, f->pos, buf, len, f->flags)
+                    : f->node.ops->write(&f->node, f->pos, buf, len);
     if (n > 0 && (f->node.kind == VFS_FILE || f->node.kind == VFS_DIR)) {
         f->pos += (uint32_t)n;
         if (f->pos > f->node.size)

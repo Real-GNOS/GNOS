@@ -1,26 +1,60 @@
 #!/bin/sh
-# build-gdbus-fix.sh — rebuild libgio-2.0.so.0 with the GNOS lost-wakeup fix.
+# build-gdbus-fix.sh — OBSOLETE.  Kept as the diagnostic record; do not run.
 #
-# WHY: on GNOS, GLib's synchronous GDBus calls hang forever.  A GDBus sync
-# helper (g_dbus_connection_send_message_with_reply_sync) and the proxy sync
-# init (gdbusproxy.c:initable_init) each create a PRIVATE GMainContext, push
-# it, fire an async call, then g_main_loop_run() waiting for the callback.
-# The worker signals completion by writing to the GMainContext wakeup fd.
-# On GNOS that wakeup is a pipe whose 1-byte drain loop (g_wakeup_acknowledge)
-# does not reliably terminate, so check()/dispatch() never run and the main
-# loop never returns.  Fix: attach a 50 ms heartbeat GSource to each private
-# context.  The heartbeat both wakes the loop periodically and forces GLib
-# to compute a FINITE poll timeout, so a lost wakeup self-heals in ~50 ms.
-# Verified with src/usr/gdbusrepro.c (all M1-M8 steps pass) and xfconf-query.
+# Nothing in the tree calls this any more: the image ships Alpine's stock
+# libgio-2.0.so.0 and src/usr/gdbus-fix/ is gone.  The symptom this script
+# worked around is the clearest description of the real bug we have, which is
+# why the file survives instead of being deleted outright.
 #
-# This script is self-contained: it downloads glib 2.90.2 source, applies the
-# two patches, cross-builds libgio with musl-gcc, and deploys the result into
-# build/alpine-rootfs/usr/lib and build/initrd-root/usr/lib.  All state lives
-# under /tmp; nothing here is committed except this script.
+# WHAT IT DID: on GNOS every GLib synchronous GDBus call hung forever.  A
+# GDBus sync helper (g_dbus_connection_send_message_with_reply_sync) and the
+# proxy sync init (gdbusproxy.c:initable_init) each create a PRIVATE
+# GMainContext, push it, fire an async call, then g_main_loop_run() waiting
+# for the callback; the worker signals completion by writing to that context's
+# wakeup fd.  The wakeup fd is a non-blocking pipe drained by
 #
-# Prerequisites (host): musl-gcc (apt install musl-tools), meson, ninja,
-#   pkg-config, curl, tar, strip, and the cached build/apkcache/apk.static.
-# Run from the repo root:  sh tools/build-gdbus-fix.sh
+#     do res = read (wakeup->fds[0], &buffer, sizeof buffer);
+#     while (res == -1 && errno == EINTR);
+#
+# which on GNOS "did not reliably terminate": xfce4-session wedged in
+# gdbusproxy.c:initable_init and no Xfce client ever mapped a window.  The
+# workaround attached a 50 ms heartbeat GSource to each private context, which
+# both woke the loop periodically and forced GLib to compute a FINITE poll
+# timeout, so a lost wakeup self-healed in ~50 ms.
+#
+# WHY THAT WAS A HACK: it papered over two kernel bugs, either of which is
+# fatal to that drain loop on its own.
+#
+#   1. A pipe read had no access to the descriptor's O_NONBLOCK -- the
+#      vfs_ops_t read hook was handed the node and nothing else -- so an empty
+#      non-blocking pipe PARKED instead of answering EAGAIN.  Answering EINTR
+#      instead was no cure: GLib's loop treats EINTR as "retry" and spins.
+#   2. Test-and-sleep used cli, which masks interrupts on one core only.  A
+#      writer on another core could store its byte and call
+#      sched_wake_reason(WAIT_PIPE) before the reader had published
+#      PROC_BLOCKED; that wakeup landed on a still-running task and was
+#      dropped, and the reader then slept forever.
+#
+# Both are fixed in the kernel now: vfs_ops_t grew read_f/write_f (the
+# descriptor's flags included), the pipe hooks test their condition and
+# publish PROC_BLOCKED under g_proc_lock -- the same lock the waker takes --
+# and sched_block_published() switches away only after that store is visible.
+# src/usr/pipetest.c is the boot-time regression proof (/etc/rc runs it before
+# the desktop session); src/usr/gdbusrepro.c (M1-M8) remains the GLib-level
+# probe and still ships.
+#
+# The heartbeat never fixed anything past the lost wakeup: it could not make
+# an O_NONBLOCK read non-blocking, and a desktop that depends on a 1.9 MB
+# prebuilt libgio inside the image is a desktop this tree cannot rebuild.
+#
+# The recipe below is left intact for the record (glib 2.90.2, musl-gcc,
+# meson); it is not executed.
+
+echo "build-gdbus-fix.sh: obsolete -- the pipe wakeup is fixed in the kernel" >&2
+echo "  see src/fs/core/vfs.c (pipe_node_read_f/pipe_node_write_f)," >&2
+echo "  sched_block_published() in src/kernel/scheduler/sched_rr.c, and" >&2
+echo "  src/usr/pipetest.c for the regression proof." >&2
+exit 1
 
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

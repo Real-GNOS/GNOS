@@ -475,6 +475,18 @@ void sched_block_irqoff(wait_reason_t why)
     bkl_return_from_switch();
 }
 
+/* See proc.h: the caller published PROC_BLOCKED under g_proc_lock and has
+ * already released it.  Only the context switch is left. */
+void sched_block_published(void)
+{
+    proc_t *cur = cpu_self()->current;
+    if (!cur)
+        return;
+    bkl_leave_for_switch(cur);
+    schedule(); /* takes g_proc_lock itself; the state is already BLOCKED */
+    bkl_return_from_switch();
+}
+
 void sched_block_timeout(wait_reason_t why, uint64_t ticks)
 {
     proc_t *p = cpu_self()->current;

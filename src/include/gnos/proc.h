@@ -530,6 +530,14 @@ void sched_enqueue(proc_t *p);
  * that way -- the only race-free way for a driver to test "is there data?"
  * and go to sleep if there is not. */
 void sched_block_irqoff(wait_reason_t why);
+/* Park the current task after the caller has already published PROC_BLOCKED
+ * for it, under g_proc_lock, and dropped that lock.  This is the missing
+ * half of wait_event(): the condition test and the "I am going to sleep"
+ * store must happen under the same lock the waker takes, or a wakeup sent
+ * from another core before this one parks lands on a task that is still
+ * running and is lost -- the task then sleeps forever.  `cli` is not enough:
+ * it masks interrupts on this core only.  On return the lock is not held. */
+void sched_block_published(void);
 /* Block with a deadline, interrupts already off.  The sleeper is woken either
  * by whoever it is waiting for or by the timer after `ticks` ticks, whichever
  * comes first -- what a VTIME read needs so it can doze instead of spinning

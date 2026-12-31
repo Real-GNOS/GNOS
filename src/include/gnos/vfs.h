@@ -160,6 +160,17 @@ struct vfs_node;
 typedef struct {
     int32_t (*read)(struct vfs_node *n, uint64_t off, void *buf, uint32_t len);
     int32_t (*write)(struct vfs_node *n, uint64_t off, const void *buf, uint32_t len);
+    /* Variants that also receive the open-file description's flags.  A stream
+     * needs them: whether a read parks or answers -EAGAIN is decided by
+     * O_NONBLOCK, which lives on the descriptor, not on the node -- and the
+     * plain hooks above are handed nothing but the node.  GLib's GWakeup
+     * (the GMainContext wakeup pipe) is a non-blocking pipe drained in a
+     * `while (res == -1 && errno == EINTR)` loop, so a kernel that ignores
+     * O_NONBLOCK there wedges every synchronous GDBus call.  The VFS core
+     * prefers these when they are set and falls back to read()/write(). */
+    int32_t (*read_f)(struct vfs_node *n, uint64_t off, void *buf, uint32_t len, int flags);
+    int32_t (*write_f)(struct vfs_node *n, uint64_t off, const void *buf, uint32_t len,
+                       int flags);
     /* Optional device control.  cmd/arg mirror ioctl(2); return 0 on success
      * or a negative errno.  NULL means "no ioctls" (caller gets ENOTTY). */
     int32_t (*ioctl)(struct vfs_node *n, uint64_t cmd, uint64_t arg);

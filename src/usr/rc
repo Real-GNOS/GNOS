@@ -137,6 +137,16 @@ echo "CC_EXIT=$?" >>/tmp/clang.out
 echo "RUN_EXIT=$?" >>/tmp/clang.out
 /bin/dbgcat.elf /tmp/clang.out
 
+# --- pipe(2) semantics --------------------------------------------------------
+# The lost wakeup that used to wedge every GLib synchronous GDBus call (and
+# with it xfce4-session) lived here: an empty non-blocking pipe that parked
+# instead of answering EAGAIN, and a wakeup that could be dropped when a
+# writer on another core ran before the reader published PROC_BLOCKED.  Run
+# before the desktop session so the verdict is in the debugcon log whether or
+# not Xorg covers the screen.
+/bin/pipetest > /tmp/pipetest.out 2>&1
+/bin/dbgcat.elf /tmp/pipetest.out
+
 /sbin/wiggle
 
 # --- Xfce desktop session (Xorg :0) ------------------------------------------

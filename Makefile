@@ -412,7 +412,7 @@ GLIBC_CRT   := /usr/lib/x86_64-linux-gnu
 GLIBC_INC   := /usr/include
 
 # Programs built against musl rather than ulib.
-MUSLPROGS := hello mount coldplug chvt getty login bgidm installer ttytest thrtest drmtest ptracetest insmod rmmod evtest eventest socktest ipctest wiggle nep1 cowtest bufoktest memtest nettest asmtest spawntest
+MUSLPROGS := hello mount coldplug chvt getty login bgidm installer ttytest thrtest drmtest ptracetest insmod rmmod evtest eventest socktest ipctest wiggle nep1 cowtest bufoktest memtest nettest asmtest spawntest pipetest
 MUSL_OBJS := $(addprefix $(BUILD)/user/,$(addsuffix .o,$(MUSLPROGS)))
 MUSL_ELFS := $(addprefix $(BUILD)/,$(addsuffix .elf,$(MUSLPROGS)))
 
@@ -1566,7 +1566,7 @@ ifeq ($(USERLAND),CloudFurry)
 # or folded.  The initrd depends only on the CloudFurry tree.
 INITRD_EXTRA := $(CLOUDFURRY_ROOTFS)
 else
-INITRD_EXTRA := $(BUILD)/gdbusrepro.elf src/usr/gdbus-fix/libgio-2.0.so.0.9000.2
+INITRD_EXTRA := $(BUILD)/gdbusrepro.elf
 endif
 
 $(INITRD): $(UELFS) $(MUSL_ELFS) $(KRNL) $(KMODS) $(INITRD_ULDEPS) \
@@ -1720,23 +1720,27 @@ ifeq ($(USERLAND),CloudFurry)
 	  done; \
 	fi
 endif
-	# GDBus lost-wakeup fix: override Alpine's stock libgio with the
-	# musl-rebuilt copy carrying 50 ms heartbeat GSources in the two
-	# synchronous GDBus wait loops (see tools/build-gdbus-fix.sh).  Must
-	# run after the alpine-rootfs fold above, which would otherwise
-	# overwrite it with the unpatched upstream .so.
-	cp src/usr/gdbus-fix/libgio-2.0.so.0.9000.2 \
-	   $(BUILD)/initrd-root/usr/lib/libgio-2.0.so.0.9000.2
+	# No libgio override any more.  Alpine's stock libgio-2.0.so.0 is what
+	# ships: the lost wakeup that used to wedge xfce4-session was a *kernel*
+	# bug -- pipe reads ignored O_NONBLOCK and could miss their wakeup when a
+	# writer on another core stored its byte before the reader had published
+	# PROC_BLOCKED -- and it is fixed in src/fs/core/vfs.c.  With the kernel
+	# semantics right, the 50 ms heartbeat-patched GLib (and with it the
+	# reason this build had to carry a 1.9 MB prebuilt .so) is gone.
+	# gdbusrepro.elf stays in the image as the regression probe for it.
 	# ---- desktop selection ----------------------------------------------
-	# /sbin/desktop reads this at boot and dispatches to openbox-desktop,
-	# xfce-desktop or /usr/startxfce (labwc/Wayland).  GNOS_DESKTOP is the
-	# make variable; fall back to openbox if it is ever empty.  Note: make
-	# eats ${...} as its own syntax, so expand the value at make time here.
+	# /sbin/desktop-session (respawned by /etc/inittab) reads the kernel
+	# command line and /etc/gnos/desktop, and dispatches to xfce-desktop,
+	# weston-desktop or /usr/bin/startxfce (labwc).  This file is what
+	# /sbin/desktop reads; both spell the same three names.  The default is
+	# xfce again -- the real Xfce session on Xorg, not the openbox fallback
+	# that stood in while the GDBus lost-wakeup made xfce4-session wedge.
+	# Note: make eats ${...} as its own syntax, so expand at make time here.
 	mkdir -p $(BUILD)/initrd-root/etc
-	printf '%s\n' "$(if $(GNOS_DESKTOP),$(GNOS_DESKTOP),openbox)" \
+	printf '%s\n' "$(if $(GNOS_DESKTOP),$(GNOS_DESKTOP),xfce)" \
 	    > $(BUILD)/initrd-root/etc/desktop.conf
 	printf 'desktop.conf -> %s\n' \
-	    "$(if $(GNOS_DESKTOP),$(GNOS_DESKTOP),openbox)" >&2
+	    "$(if $(GNOS_DESKTOP),$(GNOS_DESKTOP),xfce)" >&2
 	# ---- prune the desktop/media dead weight ---------------------------
 	# WebKit, the media codecs, GTK and the Xfce session cannot run on this
 	# kernel and serve nothing here.  Limine loads the whole initrd through
@@ -1754,9 +1758,13 @@ endif
 	       $(BUILD)/initrd-root/usr/lib/libswresample* \
 	       $(BUILD)/initrd-root/usr/lib/libswscale* \
 	       $(BUILD)/initrd-root/usr/lib/libpostproc* \
-	       $(BUILD)/initrd-root/usr/share/icons/hicolor \
-	       $(BUILD)/initrd-root/usr/share/themes \
 	       $(BUILD)/initrd-root/usr/share/sounds
+	# /usr/share/themes and /usr/share/icons/hicolor are deliberately NOT in
+	# that list: they are where the Xfce session gets its GTK widget theme and
+	# the icon theme its gtkrc names, and a session that cannot resolve either
+	# is a session nobody can use.  Pruning them was part of the same retreat
+	# that dropped the libgio heartbeat patch -- both are gone now that the
+	# pipe wakeup underneath them is actually fixed.
 	find $(BUILD)/initrd-root -name "*.Xauthority" -delete 2>/dev/null || true
 	# `mount` is invoked by its bare name from OpenRC's init.sh and service
 	# scripts, so it must sit on PATH as /bin/mount (not /bin/mount.elf).  The

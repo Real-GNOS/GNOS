@@ -1,0 +1,38 @@
+### 空管道 + O_NONBLOCK 必须答 EAGAIN，而不是 park
+--- old
+        if (nonblock) {
+            spin_unlock_irq(&g_proc_lock);
+            return -E_AGAIN; /* POSIX: empty and O_NONBLOCK */
+        }
++++ new
+### 发布 PROC_BLOCKED 必须在 g_proc_lock 内完成，否则跨核唤醒会丢
+--- old
+        me->wait_reason = WAIT_PIPE;
+        me->state       = PROC_BLOCKED;
+        spin_unlock_irq(&g_proc_lock);
+        sched_block_published();
+        /* Woken by a writer or by a close: re-test everything. */
++++ new
+        spin_unlock_irq(&g_proc_lock);
+        sched_block_irqoff(WAIT_PIPE);
+        /* Woken by a writer or by a close: re-test everything. */
+### 关闭写端必须唤醒阻塞读者，否则读端永远等不到 EOF
+--- old
+        sched_wake_reason_locked(WAIT_PIPE);
+        spin_unlock_irq(&g_proc_lock);
+
+        if (--f->refs <= 0) {
++++ new
+        spin_unlock_irq(&g_proc_lock);
+
+        if (--f->refs <= 0) {
+### 写端读走数据后必须唤醒阻塞写者，否则写者永远等不到空位
+--- old
+    sched_wake_reason_locked(WAIT_PIPE); /* a blocked writer has room now */
+    spin_unlock_irq(&g_proc_lock);
+
+    return (int32_t)n2;
++++ new
+    spin_unlock_irq(&g_proc_lock);
+
+    return (int32_t)n2;
