@@ -66,27 +66,77 @@ int64_t __x64_sys_pwritev(regs_t *r)
     return __x64_sys_pwritev2(&frame);
 }
 
-/* ---- extended attributes (in-memory) ---------------------------------- */
+/* ---- extended attributes ---------------------------------------------- */
 
 #define XATTR_MAX_NAME 256
 #define XATTR_MAX_SIZE 4096
 #define XATTR_MAX_ENTS 256
 
+/* Attributes are keyed by the object they describe, not by the name used to
+ * reach it.
+ *
+ * On an ext2-backed node that object is (volume, inode).  rename(2) rewrites a
+ * directory entry and leaves the inode alone, so a renamed file keeps its
+ * attributes; two hard links to one inode share them.  That is what Linux
+ * does, and what setfacl(1), tar --xattrs and rsync -X assume -- keying by
+ * path silently dropped the attribute on the next mv and duplicated it across
+ * links.
+ *
+ * tmpfs, kernfs and devtmpfs nodes carry no stable inode number here, so those
+ * keep the canonical path.  They are the pseudo filesystems whose attributes
+ * nobody expects to survive a rename anyway.
+ *
+ * The table stays kernel-global and volatile: it survives neither reboot nor
+ * re-mount, because persisting means writing ext2's i_file_acl block and this
+ * driver does not do that.  What changed is the *identity* of the key, not its
+ * durability. */
 typedef struct {
-    int      used;
-    char     path[GNUOS_PATH_MAX];
-    char     name[XATTR_MAX_NAME];
-    uint32_t size;
-    uint8_t *value;
+    const void *vol;                  /* ext2_fs_t*; NULL means path-keyed */
+    uint32_t    ino;                  /* valid when vol != NULL */
+    char        path[GNUOS_PATH_MAX]; /* valid when vol == NULL */
+} xattr_key_t;
+
+typedef struct {
+    int         used;
+    const void *vol;
+    uint32_t    ino;
+    char        path[GNUOS_PATH_MAX];
+    char        name[XATTR_MAX_NAME];
+    uint32_t    size;
+    uint8_t    *value;
 } xattr_ent_t;
 
 static xattr_ent_t g_xattrs[XATTR_MAX_ENTS];
 
-static int xattr_find(const char *path, const char *name)
+/* An inode key and a path key never collide: a node that has an inode is
+ * always reached through the inode branch, so `vol` decides which half of the
+ * union to compare. */
+static int xattr_key_same(const xattr_ent_t *e, const xattr_key_t *k)
+{
+    if (!e->used)
+        return 0;
+    if (e->vol || k->vol)
+        return e->vol == k->vol && e->ino == k->ino;
+    return strcmp(e->path, k->path) == 0;
+}
+
+static void xattr_key_store(xattr_ent_t *e, const xattr_key_t *k)
+{
+    e->vol = k->vol;
+    e->ino = k->ino;
+    if (k->vol) {
+        e->path[0] = 0;
+        return;
+    }
+    strncpy(e->path, k->path, GNUOS_PATH_MAX - 1);
+    e->path[GNUOS_PATH_MAX - 1] = 0;
+}
+
+static int xattr_find(const xattr_key_t *k, const char *name)
 {
     for (int i = 0; i < XATTR_MAX_ENTS; i++) {
         xattr_ent_t *e = &g_xattrs[i];
-        if (e->used && !strcmp(e->path, path) && !strcmp(e->name, name))
+        if (xattr_key_same(e, k) && !strcmp(e->name, name))
             return i;
     }
     return -1;
@@ -104,36 +154,59 @@ static int xattr_free_slot(void)
 #define XATTR_REPLACE 2
 #define E_NODATA      61 /* ENODATA on Linux */
 
-/* Key an attribute by canonical path.  A real fs keys by inode; paths are
- * stable for systemd's set-then-read sequences and need no on-disk change. */
-static int xattr_key_path(uint64_t upath, char *out, int follow)
+/* Resolve a user path into a key.  `follow` selects the symlink target (1) or
+ * the link itself (0), which is the only difference between the name and the
+ * l-name calls.  A path that does not resolve reports the resolver's error --
+ * setxattr(2) on a missing file is ENOENT, not a new attribute on nothing. */
+static int xattr_key_of_path(uint64_t upath, int follow, xattr_key_t *k)
 {
-    (void)follow; /* l* variants share the key; symlink targets are not used
-                   * for the attributes systemd sets. */
-    return path_abs(upath, out);
+    char abs[GNUOS_PATH_MAX];
+    int  r = path_abs(upath, abs);
+    if (r < 0)
+        return r;
+    memset(k, 0, sizeof(*k));
+    vfs_node_t node;
+    r = vfs_resolve_node(abs, &node, follow);
+    if (r < 0)
+        return r;
+    if (node.vol && node.e2.ino) {
+        k->vol = node.vol;
+        k->ino = node.e2.ino;
+        return 0;
+    }
+    strncpy(k->path, abs, GNUOS_PATH_MAX - 1);
+    k->path[GNUOS_PATH_MAX - 1] = 0;
+    return 0;
 }
 
-static int xattr_key_fd(int fd, char *out)
+static int xattr_key_of_fd(int fd, xattr_key_t *k)
 {
     int h = fd_handle(fd);
     if (h < 0)
         return -E_BADF;
+    memset(k, 0, sizeof(*k));
+    const vfs_node_t *n = vfs_file_node(h);
+    if (n && n->vol && n->e2.ino) {
+        k->vol = n->vol;
+        k->ino = n->e2.ino;
+        return 0;
+    }
     const char *p = vfs_file_path(h);
     if (!p || !p[0])
         return -E_BADF;
-    strncpy(out, p, GNUOS_PATH_MAX - 1);
-    out[GNUOS_PATH_MAX - 1] = 0;
+    strncpy(k->path, p, GNUOS_PATH_MAX - 1);
+    k->path[GNUOS_PATH_MAX - 1] = 0;
     return 0;
 }
 
-static int64_t xattr_set(const char *path, const char *name, uint64_t uval, uint64_t size,
-                         uint64_t flags)
+static int64_t xattr_set(const xattr_key_t *k, const char *name, uint64_t uval,
+                         uint64_t size, uint64_t flags)
 {
     if (size > XATTR_MAX_SIZE || strlen(name) >= XATTR_MAX_NAME)
         return -E_INVAL;
     if (flags & ~(uint64_t)(XATTR_CREATE | XATTR_REPLACE))
         return -E_INVAL;
-    int slot = xattr_find(path, name);
+    int slot = xattr_find(k, name);
     if ((flags & XATTR_CREATE) && slot >= 0)
         return -E_EXIST;
     if ((flags & XATTR_REPLACE) && slot < 0)
@@ -155,8 +228,7 @@ static int64_t xattr_set(const char *path, const char *name, uint64_t uval, uint
     }
     if (e->used)
         kfree(e->value);
-    strncpy(e->path, path, GNUOS_PATH_MAX - 1);
-    e->path[GNUOS_PATH_MAX - 1] = 0;
+    xattr_key_store(e, k);
     strncpy(e->name, name, XATTR_MAX_NAME - 1);
     e->name[XATTR_MAX_NAME - 1] = 0;
     e->value = v;
@@ -165,9 +237,10 @@ static int64_t xattr_set(const char *path, const char *name, uint64_t uval, uint
     return 0;
 }
 
-static int64_t xattr_get(const char *path, const char *name, uint64_t ubuf, uint64_t size)
+static int64_t xattr_get(const xattr_key_t *k, const char *name, uint64_t ubuf,
+                         uint64_t size)
 {
-    int slot = xattr_find(path, name);
+    int slot = xattr_find(k, name);
     if (slot < 0)
         return -E_NODATA;
     xattr_ent_t *e = &g_xattrs[slot];
@@ -181,12 +254,12 @@ static int64_t xattr_get(const char *path, const char *name, uint64_t ubuf, uint
     return (int64_t)e->size;
 }
 
-static int64_t xattr_list(const char *path, uint64_t ubuf, uint64_t size)
+static int64_t xattr_list(const xattr_key_t *k, uint64_t ubuf, uint64_t size)
 {
     uint64_t need = 0; /* NUL-terminated names concatenated, as Linux does */
     for (int i = 0; i < XATTR_MAX_ENTS; i++) {
         xattr_ent_t *e = &g_xattrs[i];
-        if (e->used && !strcmp(e->path, path))
+        if (xattr_key_same(e, k))
             need += strlen(e->name) + 1;
     }
     if (!size)
@@ -198,7 +271,7 @@ static int64_t xattr_list(const char *path, uint64_t ubuf, uint64_t size)
     char *out = (char *)(uintptr_t)ubuf;
     for (int i = 0; i < XATTR_MAX_ENTS; i++) {
         xattr_ent_t *e = &g_xattrs[i];
-        if (e->used && !strcmp(e->path, path)) {
+        if (xattr_key_same(e, k)) {
             size_t n = strlen(e->name) + 1;
             memcpy(out, e->name, n);
             out += n;
@@ -207,9 +280,9 @@ static int64_t xattr_list(const char *path, uint64_t ubuf, uint64_t size)
     return (int64_t)need;
 }
 
-static int64_t xattr_remove(const char *path, const char *name)
+static int64_t xattr_remove(const xattr_key_t *k, const char *name)
 {
-    int slot = xattr_find(path, name);
+    int slot = xattr_find(k, name);
     if (slot < 0)
         return -E_NODATA;
     xattr_ent_t *e = &g_xattrs[slot];
@@ -227,100 +300,129 @@ static int name_ok(uint64_t p)
 
 int64_t __x64_sys_setxattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!name_ok(r->rsi) || !user_ptr_ok(r->rdi, 1))
         return -E_FAULT;
-    if (xattr_key_path(r->rdi, path, 1) < 0)
-        return -E_INVAL;
-    return xattr_set(path, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10, r->r8);
+    int64_t rr = xattr_key_of_path(r->rdi, 1, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_set(&k, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10, r->r8);
 }
 
 int64_t __x64_sys_lsetxattr(regs_t *r)
 {
-    return __x64_sys_setxattr(r);
+    /* Same call, but the key is the link's own inode rather than its target's. */
+    xattr_key_t k;
+    if (!name_ok(r->rsi) || !user_ptr_ok(r->rdi, 1))
+        return -E_FAULT;
+    int64_t rr = xattr_key_of_path(r->rdi, 0, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_set(&k, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10, r->r8);
 }
 
 int64_t __x64_sys_fsetxattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!name_ok(r->rsi))
         return -E_FAULT;
-    if (xattr_key_fd((int)r->rdi, path) < 0)
+    if (xattr_key_of_fd((int)r->rdi, &k) < 0)
         return -E_BADF;
-    return xattr_set(path, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10, r->r8);
+    return xattr_set(&k, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10, r->r8);
 }
 
 int64_t __x64_sys_getxattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!name_ok(r->rsi) || !user_ptr_ok(r->rdi, 1))
         return -E_FAULT;
-    if (xattr_key_path(r->rdi, path, 1) < 0)
-        return -E_INVAL;
-    return xattr_get(path, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10);
+    int64_t rr = xattr_key_of_path(r->rdi, 1, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_get(&k, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10);
 }
 
 int64_t __x64_sys_lgetxattr(regs_t *r)
 {
-    return __x64_sys_getxattr(r);
+    xattr_key_t k;
+    if (!name_ok(r->rsi) || !user_ptr_ok(r->rdi, 1))
+        return -E_FAULT;
+    int64_t rr = xattr_key_of_path(r->rdi, 0, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_get(&k, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10);
 }
 
 int64_t __x64_sys_fgetxattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!name_ok(r->rsi))
         return -E_FAULT;
-    if (xattr_key_fd((int)r->rdi, path) < 0)
+    if (xattr_key_of_fd((int)r->rdi, &k) < 0)
         return -E_BADF;
-    return xattr_get(path, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10);
+    return xattr_get(&k, (const char *)(uintptr_t)r->rsi, r->rdx, r->r10);
 }
 
 int64_t __x64_sys_listxattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!user_ptr_ok(r->rdi, 1))
         return -E_FAULT;
-    if (xattr_key_path(r->rdi, path, 1) < 0)
-        return -E_INVAL;
-    return xattr_list(path, r->rsi, r->rdx);
+    int64_t rr = xattr_key_of_path(r->rdi, 1, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_list(&k, r->rsi, r->rdx);
 }
 
 int64_t __x64_sys_llistxattr(regs_t *r)
 {
-    return __x64_sys_listxattr(r);
+    xattr_key_t k;
+    if (!user_ptr_ok(r->rdi, 1))
+        return -E_FAULT;
+    int64_t rr = xattr_key_of_path(r->rdi, 0, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_list(&k, r->rsi, r->rdx);
 }
 
 int64_t __x64_sys_flistxattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
-    if (xattr_key_fd((int)r->rdi, path) < 0)
+    xattr_key_t k;
+    if (xattr_key_of_fd((int)r->rdi, &k) < 0)
         return -E_BADF;
-    return xattr_list(path, r->rsi, r->rdx);
+    return xattr_list(&k, r->rsi, r->rdx);
 }
 
 int64_t __x64_sys_removexattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!name_ok(r->rsi) || !user_ptr_ok(r->rdi, 1))
         return -E_FAULT;
-    if (xattr_key_path(r->rdi, path, 1) < 0)
-        return -E_INVAL;
-    return xattr_remove(path, (const char *)(uintptr_t)r->rsi);
+    int64_t rr = xattr_key_of_path(r->rdi, 1, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_remove(&k, (const char *)(uintptr_t)r->rsi);
 }
 
 int64_t __x64_sys_lremovexattr(regs_t *r)
 {
-    return __x64_sys_removexattr(r);
+    xattr_key_t k;
+    if (!name_ok(r->rsi) || !user_ptr_ok(r->rdi, 1))
+        return -E_FAULT;
+    int64_t rr = xattr_key_of_path(r->rdi, 0, &k);
+    if (rr < 0)
+        return rr;
+    return xattr_remove(&k, (const char *)(uintptr_t)r->rsi);
 }
 
 int64_t __x64_sys_fremovexattr(regs_t *r)
 {
-    char path[GNUOS_PATH_MAX];
+    xattr_key_t k;
     if (!name_ok(r->rsi))
         return -E_FAULT;
-    if (xattr_key_fd((int)r->rdi, path) < 0)
+    if (xattr_key_of_fd((int)r->rdi, &k) < 0)
         return -E_BADF;
-    return xattr_remove(path, (const char *)(uintptr_t)r->rsi);
+    return xattr_remove(&k, (const char *)(uintptr_t)r->rsi);
 }
 
 /* ---- real path-based operations --------------------------------------- */
@@ -1241,6 +1343,63 @@ void sys_compat_selftest(void)
     if (swap_slots_in_use() != 0)
         ok = 0;
 
+    /* xattr keys: an attribute belongs to the object, not to the name that
+     * reached it.  Two keys built from one inode must collide even though the
+     * paths differ -- that is exactly what rename(2) does, and what a path
+     * key used to break -- while a key from a different inode must not. */
+    {
+        ext2_fs_t *fs = root_volume();
+        if (fs) {
+            xattr_key_t ka, kb, kp, kc;
+            memset(&ka, 0, sizeof(ka));
+            ka.vol = fs;
+            ka.ino = EXT2_ROOT_INO;
+            strncpy(ka.path, "/", GNUOS_PATH_MAX - 1);
+            kb = ka;
+            strncpy(kb.path, "/renamed", GNUOS_PATH_MAX - 1); /* same inode */
+
+            if (xattr_set(&ka, "user.self", 0, 0, 0) != 0)
+                ok = 0;
+            if (xattr_get(&kb, "user.self", 0, 0) != 0) /* survives a rename */
+                ok = 0;
+            if (xattr_list(&kb, 0, 0) != (int64_t)(strlen("user.self") + 1))
+                ok = 0;
+
+            /* A real, different inode must not see it. */
+            ext2_dirent_t other;
+            uint32_t      other_ino = 0;
+            if (ext2_lookup(fs, "/bin", &other, 0) == 0)
+                other_ino = other.ino;
+            if (!other_ino || other_ino == EXT2_ROOT_INO)
+                other_ino = EXT2_ROOT_INO + 1;
+            memset(&kc, 0, sizeof(kc));
+            kc.vol = fs;
+            kc.ino = other_ino;
+            if (xattr_get(&kc, "user.self", 0, 0) != -E_NODATA)
+                ok = 0;
+
+            /* A path-keyed pseudo-fs node is not the same object as inode 2
+             * just because both are reached as "/". */
+            memset(&kp, 0, sizeof(kp));
+            strncpy(kp.path, "/", GNUOS_PATH_MAX - 1);
+            if (xattr_get(&kp, "user.self", 0, 0) != -E_NODATA)
+                ok = 0;
+
+            /* CREATE on a taken name and REPLACE on a free one are refused
+             * the way Linux refuses them. */
+            if (xattr_set(&kb, "user.self", 0, 0, XATTR_CREATE) != -E_EXIST)
+                ok = 0;
+            if (xattr_set(&kb, "user.gone", 0, 0, XATTR_REPLACE) != -E_NODATA)
+                ok = 0;
+
+            /* Removing through the other name clears both views. */
+            if (xattr_remove(&kb, "user.self") != 0)
+                ok = 0;
+            if (xattr_get(&ka, "user.self", 0, 0) != -E_NODATA)
+                ok = 0;
+        }
+    }
+
     /* mlockall: the flag the swap scan checks, both ways. */
     {
         static addrspace_t probe;
@@ -1288,7 +1447,7 @@ void sys_compat_selftest(void)
     }
 
     if (ok)
-        dbg_puts("SYSC: compat self-test PASS (clock anchor/mlock flag/"
+        dbg_puts("SYSC: compat self-test PASS (clock anchor/mlock flag/xattr key/"
                  "mempolicy/clone3/handle walk/swap counter)\r\n");
     else
         dbg_puts("SYSC: compat self-test FAIL\r\n");
