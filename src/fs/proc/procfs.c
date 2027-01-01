@@ -642,11 +642,6 @@ static void self_cgroup_line(sbuf_t *s, proc_t *p)
         sb_char(s, line[i]);
 }
 
-static void gen_self_cgroup(sbuf_t *s)
-{
-    self_cgroup_line(s, proc_current());
-}
-
 /* /proc/<pid>/stat: Linux's 52-field, space-separated single line.  The
  * comm field (2) is the only one that can contain a space, so it is wrapped
  * in parentheses and every reader splits on the first ')' -- that is the whole
@@ -1248,7 +1243,6 @@ static const procfile_t g_files[] = {
     {"/proc/subsystems", gen_subsystems},
     {"/proc/modules", gen_modules},
     {"/proc/cgroups", gen_cgroups},
-    {"/proc/self/cgroup", gen_self_cgroup},
 };
 #define NFILES ((int)(sizeof(g_files) / sizeof(g_files[0])))
 
@@ -1355,8 +1349,6 @@ static const vfs_ops_t g_sysctl_ops = {.read = sysctl_read, .write = sysctl_writ
 static const char *g_dirs[] = {
     "/proc",
     "/proc/net",
-    "/proc/self",
-    "/proc/self/fd",
     "/proc/boot",
     "/proc/sys",
     "/proc/sys/kernel",
@@ -1527,6 +1519,29 @@ static int proc_exe_match(const char *path, proc_t **out)
 
 int procfs_readlink(const char *path, char *buf, uint32_t cap)
 {
+    /* /proc/self is Linux's magic link to the caller's /proc/<pid> entry;
+     * readlink returns the decimal pid (relative target), not "/proc/<pid>". */
+    if (strcmp(path, "/proc/self") == 0) {
+        proc_t *me = proc_current();
+        if (!me)
+            return -E_NOENT;
+        char tmp[12];
+        int  n = 0;
+        int  v = me->pid;
+        do {
+            tmp[n++] = (char)('0' + v % 10);
+            v /= 10;
+        } while (v);
+        if (cap == 0)
+            return -E_INVAL;
+        if ((uint32_t)n > cap - 1)
+            n = (int)(cap - 1);
+        for (int i = 0; i < n; i++)
+            buf[i] = tmp[n - 1 - i];
+        buf[n] = 0;
+        return n;
+    }
+
     /* /proc/self/{exe,root,cwd} 与 /proc/<pid>/{exe,root,cwd}：符号链接目标。
      * exe 是最后一次 exec 装入的镜像；root 是 chroot 前缀（无 chroot 时为
      * "/"）；cwd 是当前工作目录。 */
@@ -1769,6 +1784,28 @@ static const char *basename_of(const char *path)
     return slash;
 }
 
+/* Build the node for one of the five pid-addressed files.  `name` is the bare
+ * file name ("environ", "stat", ...).  Returns 1 on a hit, 0 if the name is
+ * not one of them.  Used for /proc/<pid>/... and for the magic /proc/self/...
+ * path, whose pid is resolved from proc_current() on every lookup. */
+static int pid_file_node(const char *name, int pid, vfs_node_t *out)
+{
+    int sel;
+    if (strcmp(name, "cgroup") == 0)       sel = PIDPRIV_CGROUP;
+    else if (strcmp(name, "cmdline") == 0) sel = PIDPRIV_CMDLINE;
+    else if (strcmp(name, "environ") == 0) sel = PIDPRIV_ENVIRON;
+    else if (strcmp(name, "stat") == 0)    sel = PIDPRIV_STAT;
+    else if (strcmp(name, "status") == 0)  sel = PIDPRIV_STATUS;
+    else return 0;
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, name, VFS_NAME_MAX - 1);
+    out->kind = VFS_FILE;
+    out->ops  = &g_proc_ops;
+    out->priv = PIDPRIV(pid, sel);
+    out->size = 0;
+    return 1;
+}
+
 int procfs_resolve(const char *path, vfs_node_t *out)
 {
     if (!path || strncmp(path, "/proc", 5) != 0)
@@ -1786,6 +1823,37 @@ int procfs_resolve(const char *path, vfs_node_t *out)
         out->ops  = &g_procdir_ops;
         out->priv = NULL;
         return 0;
+    }
+
+    /* /proc/self is a magic symlink (readlink returns the caller's pid), and
+     * the files underneath it must exist by that name even though there is no
+     * /proc/self directory node in g_dirs.  OpenRC's init.sh probes
+     * /proc/self/environ before deciding whether procfs is mounted; without
+     * this it always printed "Mounting /proc" and re-mounted. */
+    if (strcmp(path, "/proc/self") == 0) {
+        proc_t *me = proc_current();
+        memset(out, 0, sizeof(*out));
+        strncpy(out->name, "self", VFS_NAME_MAX - 1);
+        out->kind   = VFS_SYMLINK;
+        out->ops    = &g_fdlink_ops;
+        out->e2.ino = 0xC000u + (uint32_t)(me ? me->pid : 0);
+        return 0;
+    }
+    if (strncmp(path, "/proc/self/", 11) == 0) {
+        const char *rest = path + 11;
+        proc_t     *me   = proc_current();
+        if (strcmp(rest, "fd") == 0) {
+            memset(out, 0, sizeof(*out));
+            strncpy(out->name, "fd", VFS_NAME_MAX - 1);
+            out->kind = VFS_DIR;
+            out->ops  = &g_procdir_ops;
+            out->priv = NULL;
+            return 0;
+        }
+        if (me && strchr(rest, '/') == NULL && pid_file_node(rest, me->pid, out))
+            return 0;
+        /* exe/root/cwd and fd/N are answered by procfs_fd_resolve below;
+         * maps/mounts/mountinfo fall through to the g_files table. */
     }
 
     /* The per-descriptor links come before the file table: "/proc/self/fd/0"
@@ -1923,7 +1991,8 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
 {
     /* A directory is either one of the well-known table dirs or a numeric
      * pid dir (which resolves only while the process exists). */
-    int is_dir = 0;
+    int is_dir = (strcmp(dirpath, "/proc/self") == 0 ||
+                  strcmp(dirpath, "/proc/self/fd") == 0);
     for (int i = 0; i < NDIRS; i++)
         if (strcmp(dirpath, g_dirs[i]) == 0)
             is_dir = 1;
@@ -1990,11 +2059,26 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
         }
     }
 
-    /* /proc/self 下的 exe 链接（指向调用者当前的可执行文件）。 */
+    /* Everything /proc/self exposes resolves against the calling process, so
+     * its listing matches /proc/<pid>: the fd dir, the five generated files
+     * and the three per-process links.  (maps/mounts/mountinfo come from the
+     * g_files loop above.) */
     if (strcmp(dirpath, "/proc/self") == 0) {
-        if (index == n++) {
-            strncpy(name, "exe", VFS_NAME_MAX - 1);
-            *type = DT_LNK;
+        static const char *const self_entries[] = {
+            "fd", "cmdline", "cgroup", "environ", "exe", "root", "cwd", "stat", "status",
+        };
+        for (unsigned i = 0; i < sizeof(self_entries) / sizeof(self_entries[0]); i++) {
+            if (index != n++)
+                continue;
+            const char *e = self_entries[i];
+            strncpy(name, e, VFS_NAME_MAX - 1);
+            name[VFS_NAME_MAX - 1] = 0;
+            if (strcmp(e, "fd") == 0)
+                *type = DT_DIR;
+            else if (strcmp(e, "exe") == 0 || strcmp(e, "root") == 0 || strcmp(e, "cwd") == 0)
+                *type = DT_LNK;
+            else
+                *type = DT_REG;
             return 0;
         }
     }
@@ -2078,6 +2162,11 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
     /* The top of /proc appends one directory per live process, in ascending
      * pid order, after the static entries. */
     if (strcmp(dirpath, "/proc") == 0 && index >= n) {
+        if (index == n++) {
+            strncpy(name, "self", VFS_NAME_MAX - 1);
+            *type = DT_LNK;
+            return 0;
+        }
         uint32_t k    = index - n; /* k-th live pid (ascending) */
         int      last = 0;
         int      best = -1;
