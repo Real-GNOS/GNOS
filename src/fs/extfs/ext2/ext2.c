@@ -1526,8 +1526,36 @@ ext2_node_t *ext2_node_get(ext2_fs_t *fs, uint32_t ino, uint32_t parent_ino, con
 
     uint32_t h = ino & (EXT2_NODE_HASH - 1);
     for (ext2_node_t *n = fs->node_hash[h]; n; n = n->hash_next)
-        if (n->ino == ino)
+        if (n->ino == ino) {
+            /* ext2_tree_invalidate() drops parent on every non-root node so
+             * the tree can be rebuilt after a mutation.  A node reached again
+             * through a lookup must get its parent link restored here,
+             * otherwise it stays unparented and its directory's
+             * ensure_children() skips it (c->parent != dir), leaving entries
+             * like /bin permanently missing from the rebuilt child list. */
+            if (ino != EXT2_ROOT_INO && !n->parent) {
+                uint32_t pin = parent_ino;
+                if (n->is_dir) {
+                    uint32_t real = ext2_parent_ino(fs, ino);
+                    if (real)
+                        pin = real;
+                }
+                /* Attach only to a parent that is already interned: recursing
+                 * into ext2_node_get() from inside this hit can loop forever
+                 * on mutually unparented nodes after an invalidate.  If the
+                 * parent is not interned yet, ensure_children() adopts this
+                 * node when the parent is rebuilt. */
+                if (pin && pin != ino) {
+                    uint32_t ph = pin & (EXT2_NODE_HASH - 1);
+                    for (ext2_node_t *p = fs->node_hash[ph]; p; p = p->hash_next)
+                        if (p->ino == pin) {
+                            n->parent = p;
+                            break;
+                        }
+                }
+            }
             return n; /* already interned:保持稳定身份 */
+        }
 
     ext2_node_t *n = kmalloc(sizeof(*n));
     if (!n)
@@ -1571,6 +1599,8 @@ void ext2_node_ensure_children(ext2_node_t *dir)
     ext2_opendir(fs, dir->ino, &d);
     while (ext2_readdir(&d, &e)) {
         ext2_node_t *c = ext2_node_get(fs, e.ino, dir->ino, e.name);
+        if (c && c != dir && !c->parent)
+            c->parent = dir; /* re-adopt a node orphaned by invalidate */
         if (!c || c == dir || c->parent != dir)
             continue; /* already claimed by another (hard-link) parent */
         /* 同一目录里可能有多个硬链接指向同一个 inode（例如 git 的众多

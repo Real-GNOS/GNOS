@@ -17,9 +17,11 @@ bits 64
 
 global switch_context
 global ret_to_user
+global ret_to_user_fresh
 global kthread_trampoline
 
 extern kthread_bootstrap
+extern sched_fresh_switch_done
 
 section .text
 
@@ -42,6 +44,14 @@ switch_context:
     pop  rbx
     pop  rbp
     ret
+
+; First entry of a freshly built user task.  switch_context() arrives here
+; with g_proc_lock still held (the outgoing task's saved_rsp is written
+; before this return), so hand the lock off before dropping to ring 3.  RSP
+; points at the regs_t frame and is 16-byte aligned for the call.
+ret_to_user_fresh:
+    call sched_fresh_switch_done
+    ; fall through
 
 ; Entered by "returning" into it from switch_context, with RSP pointing at a
 ; regs_t frame.  Identical to the tail of isr_common in isr.asm.
@@ -71,6 +81,7 @@ ret_to_user:
 ; block to the C bootstrap routine, which runs the thread's entry and then
 ; never returns.
 kthread_trampoline:
+    call sched_fresh_switch_done
     mov  rdi, r12           ; kthread_bootstrap_t * (planted in the frame)
     call kthread_bootstrap
     ; kthread_bootstrap must not return; park the CPU if it ever does.

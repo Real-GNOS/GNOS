@@ -288,11 +288,9 @@ static int schedule_locked(void)
     next->deadline      = next->vruntime + next->slice; /* fresh slice */
     next->last_run_tick = timer_ticks();
     /* A task that has never been saved as a ctx-switch prev (ever_saved==0)
-     * resumes into its fabricated frame (ret_to_user / kthread_trampoline),
-     * which has no schedule() frame to drop g_proc_lock -- so the lock must
-     * be released before the switch.  A re-run task resumes into schedule()
-     * and drops it itself; carrying the lock across would double-unlock. */
-    int fresh           = (next->ever_saved == 0);
+     * resumes into its fabricated frame, whose entry stub
+     * (ret_to_user_fresh / kthread_trampoline) drops g_proc_lock on the new
+     * stack.  A re-run task resumes into schedule() and drops it there. */
     next->on_cpu        = cpu_self()->id;
     cpu_self()->current = next;
 
@@ -314,14 +312,15 @@ static int schedule_locked(void)
         bkl_release();
     }
 
-    /* A brand-new task's stack (built by build_startup_stack) returns
-     * straight into ret_to_user: it has no schedule() frame that would
-     * run the `spin_unlock` below on resume, so if we carry g_proc_lock
-     * across the switch the first timer tick deadlocks on it.  Drop the
-     * lock before handing the CPU over. */
-    if (fresh)
-        spin_unlock_irq(&g_proc_lock);
-
+    /* A brand-new task's stack returns into ret_to_user_fresh (or
+     * kthread_trampoline), which releases g_proc_lock on the new task's own
+     * stack before it starts running.  The lock must stay held across
+     * switch_context() here: dropping it before prev->saved_rsp is written
+     * lets a waker on another core observe the outgoing task as BLOCKED and
+     * enqueue it with a stale saved_rsp -- it can then be picked and resumed
+     * from an old frame that its own subsequent syscalls have long since
+     * overwritten (seen with openrc-run's vfork parent waking while its
+     * saved frame had been clobbered to zeros). */
     uint64_t *save = prev ? &prev->saved_rsp : &cpu_self()->sched_rsp;
     /* prev is about to be parked: its resume will return into this very
      * schedule() (the spin_unlock just below), so it now owns a schedule()
@@ -385,6 +384,16 @@ static void bkl_return_from_switch(void)
         bkl_acquire();
         p->bkl_held = 1;
     }
+}
+
+/* Called once by a freshly created task's entry stub (ret_to_user_fresh or
+ * kthread_trampoline) before it starts running.  schedule_locked() carries
+ * g_proc_lock across the switch_context() that launched us so the outgoing
+ * task's saved_rsp is committed before any waker can run; we own that lock
+ * now and drop it with interrupts re-enabled. */
+void sched_fresh_switch_done(void)
+{
+    spin_unlock_irq(&g_proc_lock);
 }
 
 void sched_yield(void)

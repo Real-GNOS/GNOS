@@ -40,6 +40,7 @@
 
 /* switch.asm */
 extern void switch_context(uint64_t *save_rsp, uint64_t load_rsp);
+extern void ret_to_user_fresh(void);
 extern void ret_to_user(void);
 extern void kthread_trampoline(void);
 
@@ -437,7 +438,7 @@ static uint64_t build_startup_stack(proc_t *p, const regs_t *frame)
 
     /* 2. the return address switch_context will "return" to */
     sp -= 8;
-    *(uint64_t *)(uintptr_t)sp = (uint64_t)(uintptr_t)ret_to_user;
+    *(uint64_t *)(uintptr_t)sp = (uint64_t)(uintptr_t)ret_to_user_fresh;
 
     /* 3. the six callee-saved registers switch_context restores */
     sp -= 6 * 8;

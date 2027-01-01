@@ -126,15 +126,23 @@ global syscall_entry
 syscall_entry:
     cli                         ; run the handler with interrupts off
 
+    ; Get off the user stack before touching memory at all.  The user's RSP
+    ; can sit exactly on the bottom page of its current stack mapping (the
+    ; next push is the page fault that grows it), so a pushfq here would
+    ; write to the unmapped page *in ring 0*, and the CPU's attempt to push
+    ; the exception frame on that same bad RSP would escalate straight to a
+    ; double fault and a silent triple-fault reset.  Stash RSP in the per-CPU
+    ; slot and switch to the kernel stack first; every push below is safe.
+    mov [gs:CPU_USER_RSP], rsp
+    mov rsp, [gs:CPU_KERNEL_RSP0]    ; this process's kernel stack
+
     ; `syscall` loads RFLAGS straight from the user's R11 -- NT included.
     ; Running the kernel with NT set turns any CPL0 iretq into a task
-    ; switch (#GP/TSS), so clear it the moment we arrive.
+    ; switch (#GP/TSS), so clear it the moment we arrive.  Now that RSP is
+    ; the kernel stack, pushfq/popfq is safe.
     pushfq
     and qword [rsp], ~0x4000
     popfq
-
-    mov [gs:CPU_USER_RSP], rsp
-    mov rsp, [gs:CPU_KERNEL_RSP0]    ; this process's kernel stack
 
     ; Build the frame in *descending* address order, exactly like the CPU +
     ; isr_stub_base pair does, so that the final RSP points at regs_t.r15.

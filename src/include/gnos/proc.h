@@ -31,9 +31,9 @@
  */
 #define MAX_PROCS 256
 #define KSTACK_SIZE                                         \
-    0x8000 /* 32 KiB -- 16 KiB overflowed: an execve's deep \
-            * call chain spilled past its slot base and     \
-            * trashed the neighbour slot's trap frame */
+    0x10000 /* 64 KiB -- 32 KiB still overflowed: an execve's deep \
+             * call chain spilled past its slot base and           \
+             * trashed the neighbour slot's trap frame */
 
 /* A full libc program opens far more descriptors than the toy utilities did:
  * BusyBox's `cp -a` alone holds a source fd, a destination fd and a directory

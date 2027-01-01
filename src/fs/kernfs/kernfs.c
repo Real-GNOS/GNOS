@@ -227,6 +227,13 @@ static kernfs_node_t *node_for_path(const char *abs, vfs_node_t *out)
     kernfs_t *k = kernfs_route(abs, rel);
     if (!k)
         return NULL;
+    /* The mount point itself is the registered root node.  Treating it like
+     * any other leaf made a child named after the last path component under
+     * that root (e.g. /dev -> root --"dev"--> node), so the returned node was
+     * the root's child and had no children of its own: /dev's tree walk saw
+     * an empty directory while /dev/null resolved fine. */
+    if (strcmp(rel, "/") == 0)
+        return &k->root;
     kernfs_node_t *dir = walk_dir(k, rel);
     if (!dir)
         return NULL;
