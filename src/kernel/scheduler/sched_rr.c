@@ -563,7 +563,7 @@ void sched_block_timeout(wait_reason_t why, uint64_t ticks)
 }
 
 /* Wake one task; caller holds g_proc_lock. */
-static void sched_wake_locked(proc_t *p)
+void sched_wake_locked(proc_t *p)
 {
     if (!p)
         return;

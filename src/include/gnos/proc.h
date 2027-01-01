@@ -427,6 +427,11 @@ typedef struct proc {
     /* CLONE_VFORK: pid of the parent parked in WAIT_VFORK until this task
      * execs or exits.  0 = nobody is waiting. */
     int vfork_parent;
+    /* Set (under g_proc_lock) once the child has exec'd or exited, so a
+     * parent that has not yet gone to sleep must not park -- the wakeup
+     * would otherwise be lost between making the child runnable and
+     * setting the parent's task state to PROC_BLOCKED. */
+    int vfork_done;
 
     /*
      * The full argument vector of the running image, NUL-separated and
@@ -545,6 +550,7 @@ void sched_block_irqoff(wait_reason_t why);
  * Returns with g_proc_lock released.  Use this -- not a store-then-schedule()
  * pair -- whenever the caller tests its own condition under the lock. */
 void sched_park_locked(void);
+void sched_wake_locked(proc_t *p);
 /* Park the current task until ANY of the wait channels in `mask` is woken, or
  * until `ticks` run out (0 = no deadline).  mask is a bitmap over
  * wait_reason_t: bit n means "1 << n".  This is what poll(2) needs when the

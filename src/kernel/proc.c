@@ -1419,12 +1419,20 @@ int proc_fork(regs_t *r)
  * garbage-path EACCES. */
 static void vfork_wake_parent(proc_t *child)
 {
-    if (!child->vfork_parent)
+    spin_lock_irq(&g_proc_lock);
+    if (!child->vfork_parent) {
+        spin_unlock_irq(&g_proc_lock);
         return;
+    }
     proc_t *pp          = proc_by_pid(child->vfork_parent);
     child->vfork_parent = 0;
+    /* Record the completion before looking at the parent: if it has not
+     * parked yet, proc_clone() checks this flag under the same lock and
+     * skips the sleep; if it has, sched_wake_locked() queues it. */
+    child->vfork_done = 1;
     if (pp && pp->state == PROC_BLOCKED && pp->wait_reason == WAIT_VFORK)
-        proc_make_runnable(pp);
+        sched_wake_locked(pp);
+    spin_unlock_irq(&g_proc_lock);
 }
 
 int proc_clone(regs_t *r)
@@ -1532,13 +1540,33 @@ int proc_clone(regs_t *r)
     if (child_stack)
         f.rsp = (uint64_t)child_stack;
     child->saved_rsp = build_startup_stack(child, &f);
-    proc_make_runnable(child);
-
-    /* vfork: park the caller until the child execs or exits.  The child is
-     * already runnable, so the order here is safe. */
+    /* Publish the vfork parent BEFORE the child can run anywhere: with SMP
+     * the child may execve and call vfork_wake_parent() on another core the
+     * instant proc_make_runnable() drops the lock.  An earlier version set
+     * this after make_runnable, so the child's wakeup found 0 and returned
+     * while the parent then parked in WAIT_VFORK forever (the boot froze at
+     * OpenRC's first posix_spawn, right after ebegin "Mounting /proc"). */
     if (flags & CLONE_VFORK) {
         child->vfork_parent = parent->pid;
-        sched_block_irqoff(WAIT_VFORK);
+        child->vfork_done   = 0;
+    }
+    proc_make_runnable(child);
+
+    /* vfork: park the caller until the child execs or exits.  The test of
+     * vfork_done and the transition to PROC_BLOCKED are under g_proc_lock,
+     * and the park goes straight to schedule_locked(): if the child finished
+     * before we got here the flag is set and we return; otherwise the wake
+     * path cannot enqueue us until the stack switch has settled. */
+    if (flags & CLONE_VFORK) {
+        spin_lock_irq(&g_proc_lock);
+        if (!child->vfork_done) {
+            parent->wait_reason = WAIT_VFORK;
+            parent->wait_mask   = 0;
+            parent->state       = PROC_BLOCKED;
+            sched_park_locked(); /* returns with g_proc_lock released */
+        } else {
+            spin_unlock_irq(&g_proc_lock);
+        }
     }
 
     return child->pid;
@@ -2033,6 +2061,14 @@ void proc_exit_group(int status)
         p->exit_status = status;
         p->state       = PROC_ZOMBIE;
     }
+
+    /* A CLONE_VFORK child is normally a single-threaded process and its
+     * exit takes this path (proc_exit() bounces leaders here), so the
+     * parked parent has to be released on this side too -- previously only
+     * the execve() path woke it, and a child that exited without execing
+     * (posix_spawn's exec-failure _exit(127)) left the parent asleep
+     * forever. */
+    vfork_wake_parent(leader);
 
     sched_yield();
     panic("proc_exit_group: scheduled a zombie");
