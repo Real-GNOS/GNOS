@@ -331,6 +331,7 @@ static proc_t *proc_alloc(void)
         p->pi_owner   = NULL;
         p->tl = p->tr = NULL;
         p->bkl_held   = 0;
+        p->bkl_pending = 0;
         p->on_cpu     = -1;
         p->ever_saved = 0;
         p->slice      = EEVDF_SLICE_TICKS * VIRT_UNIT;

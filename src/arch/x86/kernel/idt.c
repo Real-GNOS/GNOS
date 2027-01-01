@@ -667,7 +667,8 @@ out:;
      * while bkl_held belongs to whoever is current now. */
     proc_t *cur = proc_current();
     if (cur && cur->bkl_held) {
-        cur->bkl_held = 0;
+        cur->bkl_held    = 0;
+        cur->bkl_pending = 0;
         bkl_release();
     }
 }

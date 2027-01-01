@@ -1015,10 +1015,28 @@ static void netd_main(void *arg)
         g_net_irq_pending = 0;
         /* The BKL is what actually serialises this against a socket syscall
          * halfway through its own net_poll(); the re-entrancy flag inside
-         * net_poll() only covers nesting on one core. */
+         * net_poll() only covers nesting on one core.  As a kernel thread we
+         * also have to publish ownership in bkl_held: the timer can preempt
+         * this ring-0 execution, and the scheduler only releases/re-takes the
+         * BKL for tasks that know they own it.  Save/restore IF around the
+         * hand-off so a tick cannot land between taking the lock and setting
+         * the flag. */
+        uint64_t bkl_flags;
+        asm volatile("pushfq; pop %0; cli" : "=r"(bkl_flags) : : "memory");
         bkl_acquire();
+        proc_t *bkl_cur = proc_current();
+        if (bkl_cur)
+            bkl_cur->bkl_held = 1;
+        if (bkl_flags & 0x200)
+            asm volatile("sti" ::: "memory");
         net_poll();
+        asm volatile("pushfq; pop %0; cli" : "=r"(bkl_flags) : : "memory");
+        bkl_cur = proc_current();
+        if (bkl_cur)
+            bkl_cur->bkl_held = 0;
         bkl_release();
+        if (bkl_flags & 0x200)
+            asm volatile("sti" ::: "memory");
         if (g_net_irq_pending)
             continue;
         /* Timeout backstop, same reason as [klogd]: a wake that lands between

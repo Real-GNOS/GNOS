@@ -258,7 +258,8 @@ static int schedule_locked(void)
             return 0;
         }
         if (prev->bkl_held) {
-            prev->bkl_held = 0;
+            prev->bkl_held   = 0;
+            prev->bkl_pending = 1;
             bkl_release();
         }
         cpu_self()->current = NULL;
@@ -278,7 +279,8 @@ static int schedule_locked(void)
          * hand it back here instead of deadlocking on our own acquisition. */
         next->on_cpu = cpu_self()->id; /* keep the running-core label honest */
         if (prev && prev->bkl_held) {
-            prev->bkl_held = 0;
+            prev->bkl_held   = 0;
+            prev->bkl_pending = 1;
             bkl_release();
         }
         spin_unlock_irq(&g_proc_lock);
@@ -308,7 +310,8 @@ static int schedule_locked(void)
      * it here is what stops one core's timer interrupt from spinning
      * forever on a lock a descheduled process is holding. */
     if (prev && prev->bkl_held) {
-        prev->bkl_held = 0;
+        prev->bkl_held   = 0;
+        prev->bkl_pending = 1;
         bkl_release();
     }
 
@@ -332,6 +335,8 @@ static int schedule_locked(void)
     return 1;
 }
 
+static void bkl_return_from_switch(void);
+
 int schedule(void)
 {
     /* A core that wakes or time-slices after a panic must never resume
@@ -340,7 +345,12 @@ int schedule(void)
         for (;;)
             asm volatile("cli; hlt");
     spin_lock_irq(&g_proc_lock);
-    return schedule_locked();
+    int r = schedule_locked();
+    /* Re-take the BKL for a caller that owned it before this switch.  The
+     * explicit bkl_return_from_switch() in sched_yield/sched_tick becomes a
+     * no-op because the pending flag was consumed here. */
+    bkl_return_from_switch();
+    return r;
 }
 
 /* Drop a PI boost: the waiter left the owner's list and the owner's
@@ -372,18 +382,24 @@ void futex_pi_unregister(proc_t *p)
 static void bkl_leave_for_switch(proc_t *p)
 {
     if (p && p->bkl_held) {
-        p->bkl_held = 0;
+        p->bkl_held    = 0;
+        p->bkl_pending = 1;
         bkl_release();
     }
 }
 
 static void bkl_return_from_switch(void)
 {
+    uint64_t flags;
+    asm volatile("pushfq; pop %0; cli" : "=r"(flags) : : "memory");
     proc_t *p = cpu_self()->current;
-    if (p) {
+    if (p && p->bkl_pending) {
         bkl_acquire();
-        p->bkl_held = 1;
+        p->bkl_pending = 0;
+        p->bkl_held    = 1;
     }
+    if (flags & 0x200)
+        asm volatile("sti" ::: "memory");
 }
 
 /* Called once by a freshly created task's entry stub (ret_to_user_fresh or

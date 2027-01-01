@@ -322,6 +322,7 @@ typedef struct proc {
     struct proc *tl, *tr;       /* runqueue treap links                */
     uint64_t     sched_pad;     /* keep the block 16-aligned (fpu)     */
     int          bkl_held;      /* this kernel execution owns the BKL  */
+    int          bkl_pending;   /* dropped for a switch, re-take on resume */
     int          on_cpu;        /* core this process runs on, or -1.
                                  * Invariant: a task on a run queue always
                                  * has on_cpu == -1; a task that is running
