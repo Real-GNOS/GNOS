@@ -33,6 +33,12 @@ struct kernfs_node {
     int            kind;
     uint16_t       mode;
     uint32_t       uid, gid;
+    /* The last resolve of this path is recorded here so a tree walk
+     * (kernfs_parent/kernfs_child, getdents-driven lookups) hands back the
+     * same device metadata a direct lookup does: rdev for stat(2), and the
+     * driver's own ops/priv so open() reaches the driver and not the kernfs
+     * placeholder. */
+    uint32_t       rdev;
     const vfs_ops_t *ops;
     void          *priv;
     kernfs_node_t *parent;

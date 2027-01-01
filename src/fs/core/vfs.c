@@ -271,8 +271,18 @@ void *vfs_root_image(void)
     return g_boot_fs.inodes_count ? &g_boot_fs : NULL;
 }
 
-static vfs_node_t g_dev[VFS_MAX_DEV];
-static unsigned   g_dev_count;
+/* The flat /dev registry.  It used to be a fixed VFS_MAX_DEV array, which
+ * made pty slaves and driver-probed devices compete for 128 slots; it now
+ * grows on the kernel heap by doubling (dev_table_reserve).  Resolution is by
+ * name and every caller copies the entry out immediately, so a krealloc that
+ * moves the table is invisible to open descriptors. */
+static vfs_node_t *g_dev;
+static unsigned    g_dev_count;
+static unsigned    g_dev_cap;
+#define DEV_TABLE_INIT 64u
+/* DEV_SYMLINK_MAX_PATH is gone: link paths and targets now live in
+ * heap-allocated strings, so the only bound is the path buffer callers
+ * already resolve into (GNUOS_PATH_MAX). */
 
 static vfs_file_t g_files[VFS_MAX_FILES];
 static pipe_t     g_pipes[VFS_MAX_PIPES];
@@ -608,10 +618,14 @@ const vfs_ops_t *vfs_fifo_ops(void)
 int vfs_init(uint8_t *img, uint32_t img_size)
 {
     memset(&g_boot_fs, 0, sizeof(g_boot_fs));
-    memset(g_dev, 0, sizeof(g_dev));
+    if (g_dev) {
+        kfree(g_dev);
+        g_dev = NULL;
+    }
     memset(g_files, 0, sizeof(g_files));
     memset(g_pipes, 0, sizeof(g_pipes));
     g_dev_count = 0;
+    g_dev_cap   = 0;
     vfs_kernfs_init();
 
     g_root_fs = &g_boot_fs;
@@ -635,11 +649,33 @@ int vfs_init(uint8_t *img, uint32_t img_size)
 }
 
 /* ---- /dev ------------------------------------------------------------- */
+/* Make room for `need` entries, doubling from DEV_TABLE_INIT.  New slots are
+ * zeroed so a later vfs_dev_set_perm()/unregister never touches garbage. */
+static int dev_table_reserve(unsigned need)
+{
+    if (need <= g_dev_cap)
+        return 0;
+    unsigned ncap = g_dev_cap ? g_dev_cap : DEV_TABLE_INIT;
+    while (ncap < need) {
+        if (ncap > (1u << 24))
+            return -E_NOMEM;
+        ncap <<= 1;
+    }
+    vfs_node_t *p = krealloc(g_dev, (size_t)ncap * sizeof(*p));
+    if (!p)
+        return -E_NOMEM;
+    memset(p + g_dev_cap, 0, (size_t)(ncap - g_dev_cap) * sizeof(*p));
+    g_dev     = p;
+    g_dev_cap = ncap;
+    return 0;
+}
+
 static int register_dev(const char *name, const vfs_ops_t *ops, void *priv, int kind, uint64_t size,
                         uint32_t rdev)
 {
-    if (g_dev_count >= VFS_MAX_DEV)
-        return -E_NOMEM;
+    int rr = dev_table_reserve(g_dev_count + 1);
+    if (rr < 0)
+        return rr;
 
     for (unsigned i = 0; i < g_dev_count; i++) {
         if (strcmp(g_dev[i].name, name) == 0) {
@@ -2113,17 +2149,19 @@ static int umount_rest(const char *path)
  * /dev/initctl -> /run/initctl.  Keep those in a small table and follow them
  * during path resolution; everything else under /dev stays a device node. */
 /* 32 entries of two 4 KiB path buffers was 256 KiB of .bss held resident for a
- * table that normally carries two links, and strncpy() silently truncated any
- * longer target -- a wrong redirect with no error, which is the worst kind.
- * 256 bytes covers /dev/disk/by-uuid/<uuid> (57 bytes) with room to spare;
- * anything longer is now refused instead of mangled. */
-#define MAX_DEV_SYMLINKS     32
-#define DEV_SYMLINK_MAX_PATH 256
-static struct {
-    char path[DEV_SYMLINK_MAX_PATH];
-    char target[DEV_SYMLINK_MAX_PATH];
-} g_dev_symlinks[MAX_DEV_SYMLINKS];
+ * table that normally carries two links, and a fixed 32-entry ceiling meant a
+ * udev/systemd boot that creates many /dev links (disk/by-*, fd, stdin/out/err,
+ * log, initctl, ...) started failing with -ENOSPC.  Entries are now a heap
+ * array of heap-allocated strings: the count grows by doubling and the length
+ * bound is the resolver's own GNUOS_PATH_MAX buffer, never a silent truncation. */
+struct dev_symlink {
+    char *path;
+    char *target;
+};
+static struct dev_symlink *g_dev_symlinks;
 static int g_dev_symlink_count;
+static int g_dev_symlink_cap;
+#define DEV_SYMLINK_INIT 8
 
 static void dev_symlink_copy(char *dst, const char *src)
 {
@@ -2131,26 +2169,58 @@ static void dev_symlink_copy(char *dst, const char *src)
     memcpy(dst, src, n + 1);
 }
 
+static int dev_symlink_reserve(int need)
+{
+    if (need <= g_dev_symlink_cap)
+        return 0;
+    int ncap = g_dev_symlink_cap ? g_dev_symlink_cap : DEV_SYMLINK_INIT;
+    while (ncap < need) {
+        if (ncap > (1 << 20))
+            return -E_NOMEM;
+        ncap <<= 1;
+    }
+    struct dev_symlink *p = krealloc(g_dev_symlinks, (size_t)ncap * sizeof(*p));
+    if (!p)
+        return -E_NOMEM;
+    memset(p + g_dev_symlink_cap, 0, (size_t)(ncap - g_dev_symlink_cap) * sizeof(*p));
+    g_dev_symlinks     = p;
+    g_dev_symlink_cap  = ncap;
+    return 0;
+}
+
 int vfs_dev_symlink(const char *path, const char *target)
 {
     if (strncmp(path, "/dev/", 5) != 0 || !target || !target[0])
         return -E_INVAL;
-    if (strlen(path) >= DEV_SYMLINK_MAX_PATH ||
-        strlen(target) >= DEV_SYMLINK_MAX_PATH)
+    if (strlen(path) >= GNUOS_PATH_MAX || strlen(target) >= GNUOS_PATH_MAX)
         return -E_NAMETOOLONG;
     for (int i = 0; i < g_dev_symlink_count; i++)
         if (strcmp(g_dev_symlinks[i].path, path) == 0) {
             if (strcmp(g_dev_symlinks[i].target, target) == 0)
                 return 0;
-            dev_symlink_copy(g_dev_symlinks[i].target, target);
+            char *nt = kstrdup(target);
+            if (!nt)
+                return -E_NOMEM;
+            kfree(g_dev_symlinks[i].target);
+            g_dev_symlinks[i].target = nt;
             /* Retarget: any cached answer for this path is now wrong. */
             dcache_flush();
             return 0;
         }
-    if (g_dev_symlink_count >= MAX_DEV_SYMLINKS)
-        return -E_NOSPC;
-    dev_symlink_copy(g_dev_symlinks[g_dev_symlink_count].path, path);
-    dev_symlink_copy(g_dev_symlinks[g_dev_symlink_count].target, target);
+    int rr = dev_symlink_reserve(g_dev_symlink_count + 1);
+    if (rr < 0)
+        return rr;
+    char *np = kstrdup(path);
+    char *nt = kstrdup(target);
+    if (!np || !nt) {
+        if (np)
+            kfree(np);
+        if (nt)
+            kfree(nt);
+        return -E_NOMEM;
+    }
+    g_dev_symlinks[g_dev_symlink_count].path   = np;
+    g_dev_symlinks[g_dev_symlink_count].target = nt;
     g_dev_symlink_count++;
     dcache_flush();
     return 0;
@@ -2166,6 +2236,8 @@ int vfs_dev_symlink_remove(const char *path)
     for (int i = 0; i < g_dev_symlink_count; i++) {
         if (strcmp(g_dev_symlinks[i].path, path) != 0)
             continue;
+        kfree(g_dev_symlinks[i].path);
+        kfree(g_dev_symlinks[i].target);
         if (i != g_dev_symlink_count - 1)
             g_dev_symlinks[i] = g_dev_symlinks[g_dev_symlink_count - 1];
         g_dev_symlink_count--;
@@ -3933,7 +4005,52 @@ int vfs_selftest(void)
     dbg_puts("VFS: mount-API self-test ");
     dbg_puts(api_ok ? "PASS (fsopen/fsconfig/fsmount/move_mount/registry/sync)\r\n" : "FAIL\r\n");
 
-    return (ok && api_ok) ? 0 : -E_INVAL;
+    /* devtmpfs: the device table grows past the old 128-entry array, the
+     * /dev symlink table grows past the old 32 slots and gives them back on
+     * removal, and a tree-walk child of /dev carries the device's own rdev
+     * and driver ops (not the kernfs placeholder). */
+    int dev_ok = 1;
+    if (dev_table_reserve(300) < 0 || g_dev_cap < 300)
+        dev_ok = 0;
+
+    int links_before = g_dev_symlink_count;
+    for (int i = 0; i < 40; i++) {
+        char p[32];
+        memcpy(p, "/dev/zzlnk", 10);
+        p[10] = (char)('0' + i / 10);
+        p[11] = (char)('0' + i % 10);
+        p[12] = 0;
+        if (vfs_dev_symlink(p, "/tmp") < 0)
+            dev_ok = 0;
+    }
+    if (g_dev_symlink_count < links_before + 40)
+        dev_ok = 0;
+    for (int i = 0; i < 40; i++) {
+        char p[32];
+        memcpy(p, "/dev/zzlnk", 10);
+        p[10] = (char)('0' + i / 10);
+        p[11] = (char)('0' + i % 10);
+        p[12] = 0;
+        if (vfs_dev_symlink_remove(p) < 0)
+            dev_ok = 0;
+    }
+    if (g_dev_symlink_count != links_before)
+        dev_ok = 0;
+
+    vfs_node_t droot, ddirect, dwalk;
+    if (resolve("/dev", &droot, 1) == 0 && resolve("/dev/null", &ddirect, 1) == 0 &&
+        vfs_node_child(&droot, "null", &dwalk) == 0) {
+        if (dwalk.kind != ddirect.kind || dwalk.rdev != ddirect.rdev ||
+            dwalk.ops != ddirect.ops)
+            dev_ok = 0;
+    } else {
+        dev_ok = 0;
+    }
+    dbg_puts("VFS: devtmpfs self-test ");
+    dbg_puts(dev_ok ? "PASS (heap registry/heap symlinks/kernfs device metadata)\r\n"
+                    : "FAIL\r\n");
+
+    return (ok && api_ok && dev_ok) ? 0 : -E_INVAL;
 }
 
 void vfs_set_creator(uint32_t uid, uint32_t gid)

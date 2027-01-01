@@ -250,6 +250,7 @@ void kernfs_fill(const kernfs_node_t *kn, vfs_node_t *out)
     out->mode      = kn->mode;
     out->uid       = kn->uid;
     out->gid       = kn->gid;
+    out->rdev      = kn->rdev;
     out->parent    = (void *)kn->parent;
     out->children  = (void *)kn->children;
     out->sibling   = (void *)kn->sibling;
@@ -271,6 +272,18 @@ int kernfs_resolve(const char *abs, vfs_node_t *out, int follow)
         out->ops = (out->kind == VFS_DIR) ? &g_kernfs_dir_ops : &g_kernfs_file_ops;
     kernfs_node_t *kn = node_for_path(abs, out);
     if (kn) {
+        /* Keep the cached tree node in step with the generator's answer.  A
+         * /dev entry's rdev, mode and driver ops come from the live device
+         * registry on every resolve; without this the node cached here would
+         * still describe what the path looked like the first time (0644,
+         * rdev 0, kernfs placeholder ops) when reached from a tree walk. */
+        kn->kind  = out->kind;
+        kn->mode  = out->mode;
+        kn->uid   = out->uid;
+        kn->gid   = out->gid;
+        kn->rdev  = out->rdev;
+        kn->ops   = out->ops;
+        kn->priv  = out->priv;
         out->parent   = (void *)kn->parent;
         out->children = (void *)kn->children;
         out->sibling  = (void *)kn->sibling;
@@ -296,11 +309,61 @@ int kernfs_readdir(const char *abs, uint32_t index, char *name, uint8_t *dt)
     return 0;
 }
 
+/* Rebuild the absolute path of a cached tree node so navigation can ask the
+ * filesystem's own resolver for fresh metadata instead of trusting the copy
+ * cached at the last resolve.  Returns 0 and fills `buf` when the node belongs
+ * to a registered kernfs root. */
+static int node_abs_path(const kernfs_node_t *kn, char *buf, size_t cap)
+{
+    const kernfs_node_t *chain[32];
+    int depth = 0;
+    const kernfs_node_t *n = kn;
+    while (n && depth < (int)(sizeof(chain) / sizeof(chain[0]))) {
+        chain[depth++] = n;
+        if (!n->parent)
+            break;
+        n = n->parent;
+    }
+    if (depth == 0 || chain[depth - 1]->parent)
+        return -E_INVAL; /* not attached under any root */
+
+    kernfs_t *root = NULL;
+    for (int i = 0; i < KERNFS_MAX_ROOTS; i++) {
+        if (g_roots[i].used && &g_roots[i].root == chain[depth - 1]) {
+            root = &g_roots[i];
+            break;
+        }
+    }
+    if (!root)
+        return -E_NOENT;
+
+    size_t pl = root->prefix_len;
+    if (pl + 1 > cap)
+        return -E_NAMETOOLONG;
+    memcpy(buf, root->prefix, pl);
+    size_t len = pl;
+    for (int i = depth - 2; i >= 0; i--) { /* children below the root, top down */
+        const char *name = chain[i]->name;
+        size_t      nl   = strlen(name);
+        if (len + 1 + nl + 1 > cap)
+            return -E_NAMETOOLONG;
+        buf[len++] = '/';
+        memcpy(buf + len, name, nl);
+        len += nl;
+    }
+    buf[len] = 0;
+    return 0;
+}
+
 int kernfs_parent(const vfs_node_t *node, vfs_node_t *out)
 {
     kernfs_node_t *kn = node ? (kernfs_node_t *)node->kfn : NULL;
     if (!kn || !kn->parent)
         return -E_NOENT;
+    char path[GNUOS_PATH_MAX];
+    if (node_abs_path(kn->parent, path, sizeof(path)) == 0 &&
+        kernfs_resolve(path, out, 0) == 0)
+        return 0;
     kernfs_fill(kn->parent, out);
     return 0;
 }
@@ -313,6 +376,17 @@ int kernfs_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
     kernfs_node_t *c = find_child(kn, name);
     if (!c)
         return -E_NOENT;
+    /* Resolve by path so the answer reflects the live generator: a device
+     * that has been unregistered since readdir() must disappear, and a live
+     * one must carry its rdev and driver ops, not the cached placeholder. */
+    char path[GNUOS_PATH_MAX];
+    if (node_abs_path(c, path, sizeof(path)) == 0) {
+        int r = kernfs_resolve(path, out, 0);
+        if (r == 0)
+            return 0;
+        if (r == -E_NOENT)
+            return r;
+    }
     kernfs_fill(c, out);
     return 0;
 }

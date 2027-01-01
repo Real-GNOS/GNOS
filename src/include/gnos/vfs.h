@@ -28,8 +28,9 @@
 #define VFS_MAX_FILES 1024
 /* Six virtual terminals, /dev/tty, /dev/console, five memory devices and the
  * framebuffer already come to fourteen, and the old ceiling of sixteen left
- * no room for anything else to register at boot. */
-#define VFS_MAX_DEV   128
+ * no room for anything else to register at boot.  The /dev registry now grows
+ * on the heap instead of living in a fixed array, so there is no compile-time
+ * device ceiling here: pty slaves and udev-created nodes are unbounded. */
 #define VFS_MAX_PIPES 16
 /* Named FIFOs hold a buffer from mkfifo() until unlink(), so they must not
  * compete with the anonymous pipe pool: see g_fifos in fs/core/vfs.c. */
