@@ -92,7 +92,18 @@ export XDG_CURRENT_DESKTOP=XFCE
 export XDG_MENU_PREFIX=xfce-
 export DESKTOP_SESSION=xfce
 export ICEAUTHORITY=/tmp/run/ICEauthority
-mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+# Create the shared /tmp/xdg parent first, and clear any stale regular file
+# left there by a failed multi-target `mkdir -p`: passing several XDG paths
+# that share one parent in a single busybox `mkdir -p` call has produced a
+# 0-byte /tmp/xdg file, making every subsequent mkdir fail with ENOTDIR and
+# leaving xfwm4/xfce4-panel/xfdesktop with no config directory.
+if [ -e /tmp/xdg ] && [ ! -d /tmp/xdg ]; then
+    rm -f /tmp/xdg
+fi
+mkdir -p /tmp/xdg
+for d in "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"; do
+    mkdir -p "$d"
+done
 chmod 700 "$XDG_RUNTIME_DIR" 2>/dev/null
 # IceListenForConnections() drops its sockets in /tmp/.ICE-unix; pre-create the
 # sticky dir and the ICEauthority file on tmpfs so setup_environment()/init_display()

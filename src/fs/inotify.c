@@ -348,7 +348,7 @@ int64_t sys_inotify_init1(uint64_t flags)
         return fd;
     }
     if (flags & IN_CLOEXEC)
-        proc_current()->fd_cloexec |= (1ULL << fd);
+        proc_current()->files->fd_cloexec |= (1ULL << fd);
     return fd;
 }
 

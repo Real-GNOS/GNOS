@@ -15,7 +15,7 @@ int seccomp_check(proc_t *p, int syscall_nr, uint64_t a1, uint64_t a2, uint64_t 
 
 /* Handle prctl() calls related to seccomp (PR_SET/GET_SECCOMP,
  * PR_SET/GET_NO_NEW_PRIVS). */
-int seccomp_prctl(proc_t *p, int option, uint64_t arg2);
+int seccomp_prctl(proc_t *p, int option, uint64_t arg2, uint64_t arg3);
 
 /* Handle the seccomp(2) syscall. */
 int sys_seccomp(uint64_t op, uint64_t flags, uint64_t u_fprog);

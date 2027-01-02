@@ -497,6 +497,7 @@ const char *vfs_mount_source(int i);
 int vfs_path_is_ro(const char *abs);
 int vfs_path_is_nosuid(const char *abs);
 int vfs_mount_remount(const char *abs, uint32_t flags);
+uint32_t vfs_get_mount_flags(const char *abs);
 
 /* Record a mount-propagation mode (MS_SHARED/MS_PRIVATE/MS_SLAVE/MS_UNBINDABLE)
  * on the mount covering `abs`, or the root mount for "/".  GNOS keeps no real

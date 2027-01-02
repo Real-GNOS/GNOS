@@ -55,8 +55,10 @@ def main() -> int:
 
     openrc = len(OPENRC_RE.findall(text))
     agetty = len(AGETTY_RE.findall(text))
-    if openrc < 3 or agetty < 1:
-        failures.append(f"boot incomplete: openrc runlevels {openrc}/3, agetty spawns {agetty} (need 3 and 1)")
+    # agettys are optional now: inittab comments them out when the respawned
+    # desktop session owns the display (their prompt redraw flooded dbg.log).
+    if openrc < 3:
+        failures.append(f"boot incomplete: openrc runlevels {openrc}/3 (need 3); agetty spawns {agetty}")
 
     for pattern in FORBIDDEN:
         for match in pattern.finditer(text):

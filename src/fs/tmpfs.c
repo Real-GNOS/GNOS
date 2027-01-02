@@ -28,9 +28,9 @@ static const vfs_ops_t g_tmpfs_dir_ops;
 static const vfs_ops_t g_tmpfs_file_ops;
 
 /* ---- tunables --------------------------------------------------------- */
-#define MAX_TMPFS_NODES 2048
-#define TMPFS_ARENA     (8u * 1024 * 1024)
-#define TMPFS_MAX_INST  8
+#define MAX_TMPFS_NODES 8192
+#define TMPFS_ARENA     (16u * 1024 * 1024)
+#define TMPFS_MAX_INST  256
 
 /* ---- node ------------------------------------------------------------- */
 struct tmpfs_node {
@@ -67,6 +67,7 @@ struct tmpfs_inst {
     uint32_t           next_ino;
     uint64_t           size_limit; /* from mount data size=; 0 = unlimited */
     uint64_t           used;       /* total arena bytes held by this instance */
+    int                in_use;     /* 1 = 分配给某个挂载；销毁后可回收复用 */
 };
 
 
@@ -80,7 +81,6 @@ static uint8_t  g_arena[TMPFS_ARENA];
 static uint32_t g_arena_off = 0;
 
 static struct tmpfs_inst g_insts[TMPFS_MAX_INST];
-static int               g_inst_used = 0;
 
 /* ---- low-level alloc -------------------------------------------------- */
 static void pool_ensure_init(void)
@@ -374,12 +374,23 @@ int vfs_node_child(const vfs_node_t *node, const char *name, vfs_node_t *out)
 /* ---- instance factory ------------------------------------------------- */
 tmpfs_t *tmpfs_create(void)
 {
-    if (g_inst_used >= TMPFS_MAX_INST)
+    pool_ensure_init();
+    /* 回收空闲实例槽：不再用只增不减的 g_inst_used，避免沙箱反复挂载 tmpfs
+     * 几次后耗尽固定实例池。 */
+    struct tmpfs_inst *fs = NULL;
+    for (int i = 0; i < TMPFS_MAX_INST; i++) {
+        if (!g_insts[i].in_use) {
+            fs = &g_insts[i];
+            break;
+        }
+    }
+    if (!fs)
         return NULL;
-    struct tmpfs_inst *fs   = &g_insts[g_inst_used++];
     struct tmpfs_node *root = node_alloc();
     if (!root)
         return NULL;
+    memset(fs, 0, sizeof(*fs));
+    fs->in_use = 1;
     root->kind = VFS_DIR;
     root->mode = 0755;
     root->ino  = 1;
@@ -388,9 +399,44 @@ tmpfs_t *tmpfs_create(void)
     root->name[VFS_NAME_MAX - 1] = 0;
     fs->root                     = root;
     fs->next_ino                 = 2;
-    fs->size_limit               = 0; /* unlimited until mount data says otherwise */
+    fs->size_limit               = 0;
     fs->used                     = 0;
     return fs;
+}
+
+/* 递归把子树节点归还节点池（调用方已确认实例不再有外部打开引用）。 */
+static void tmpfs_free_tree_nodes(struct tmpfs_node *n)
+{
+    while (n) {
+        struct tmpfs_node *next = n->next;
+        if (n->children)
+            tmpfs_free_tree_nodes(n->children);
+        n->children = NULL;
+        n->next     = NULL;
+        node_free(n);
+        n = next;
+    }
+}
+
+void tmpfs_destroy(tmpfs_t *fsp)
+{
+    if (!fsp)
+        return;
+    struct tmpfs_inst *fs = (struct tmpfs_inst *)fsp;
+    if (!fs->in_use || !fs->root)
+        return;
+    /* 若仍有打开的文件描述符引用树内节点（refs 含树的 1 与外部引用），
+     * 保留节点供其继续使用，只回收空根或整树无外部引用的情形。 */
+    for (int i = 0; i < MAX_TMPFS_NODES; i++) {
+        if (g_pool[i].owner == fs && !g_pool[i].unlinked && g_pool[i].refs > 1)
+            return; /* 有外部引用，保守不回收 */
+    }
+    struct tmpfs_node *root = fs->root;
+    root->next = NULL;
+    tmpfs_free_tree_nodes(root);
+    fs->root  = NULL;
+    fs->in_use = 0;
+    fs->used  = 0;
 }
 
 void tmpfs_set_size_limit(tmpfs_t *fs, uint64_t bytes)

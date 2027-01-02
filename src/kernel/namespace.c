@@ -442,7 +442,7 @@ int namespace_setns(int fd, int nstype)
     proc_t *p = proc_current();
     if (!p)
         return -E_SRCH;
-    if (fd < 0 || fd >= PROC_MAX_FD || p->fds[fd] < 0)
+    if (fd < 0 || fd >= PROC_MAX_FD || p->files->fds[fd] < 0)
         return -E_BADF;
     return 0;
 }

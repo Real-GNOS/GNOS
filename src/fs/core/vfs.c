@@ -90,7 +90,7 @@ typedef struct {
  * it opened at boot lives. */
 static ext2_fs_t  g_boot_fs;
 
-#define MAX_MOUNTS 8
+#define MAX_MOUNTS 64
 #define MT_TMPFS   1
 #define MT_CGROUP  2
 #define MT_EXT2    3 /* an ext2/ext4 volume from a block device */
@@ -241,10 +241,26 @@ void vfs_mntns_put(void *ns)
                 kfree(n->mt[i].e2);
             }
         }
-        /* tmpfs instances are not freed here for the same reason umount(2)
-         * does not free them: no destructor exists yet.  Known leak, shared
-         * with the umount path rather than silently different. */
     }
+    /* 回收私有命名空间独占的 tmpfs 实例（去重，避免同一实例被多路径引用时重复释放）。 */
+    tmpfs_t *freed[64];
+    int      nf = 0;
+    if (n->root_tfs)
+        freed[nf++] = n->root_tfs;
+    for (int i = 0; i < n->count; i++) {
+        if (n->mt[i].type != MT_TMPFS || !n->mt[i].fs)
+            continue;
+        tmpfs_t *tfs = n->mt[i].fs;
+        int      seen = 0;
+        for (int k = 0; k < nf; k++)
+            if (freed[k] == tfs) { seen = 1; break; }
+        if (!seen && nf < 64) {
+            freed[nf++] = tfs;
+            tmpfs_destroy(tfs);
+        }
+    }
+    if (n->root_tfs)
+        tmpfs_destroy(n->root_tfs);
     kfree(n);
 }
 
@@ -1147,6 +1163,12 @@ static uint32_t __attribute__((unused)) mount_flags_for_path(const char *abs)
     return flags;
 }
 
+uint32_t vfs_get_mount_flags(const char *abs)
+{
+    return mount_flags_for_path(abs);
+}
+
+
 static void mount_init_meta(int idx, uint64_t parent_id)
 {
     g_mounts[idx].id        = g_next_mount_id++;
@@ -1318,6 +1340,8 @@ static size_t mount_prefix_len(const char *abs)
         size_t      ml = strlen(m);
         if (ml < 2)
             continue; /* "/" is never an entry */
+        if (g_mounts[i].type == MT_BIND && strcmp(m, g_mounts[i].src) == 0)
+            continue; /* 自 bind 占位挂载点本身就在当前文件系统上 */
         if ((strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) &&
             ml > best)
             best = ml;
@@ -1514,9 +1538,35 @@ int vfs_mount_bind(const char *tgt, const char *src)
         return r; /* source does not exist */
 
     for (int i = 0; i < g_mount_count; i++)
-        if (strcmp(g_mounts[i].mnt, tgt) == 0)
+        if (strcmp(g_mounts[i].mnt, tgt) == 0) {
+            /* Linux 允许在已有挂载点上再叠加 bind；对重复挂载同一目标
+             * 的命名空间（bwrap 沙箱）直接覆盖 MT_BIND 来源，避免 EEXIST。 */
+            if (g_mounts[i].type == MT_BIND) {
+                strncpy(g_mounts[i].src, src, GNUOS_PATH_MAX - 1);
+                g_mounts[i].src[GNUOS_PATH_MAX - 1] = '\0';
+                dcache_flush();
+                return 0;
+            }
             return -E_EXIST;
+        }
     strncpy(g_mounts[g_mount_count].mnt, tgt, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
+    strncpy(g_mounts[g_mount_count].src, src, GNUOS_PATH_MAX - 1);
+    g_mounts[g_mount_count].src[GNUOS_PATH_MAX - 1] = 0;
+    g_mounts[g_mount_count].type = MT_BIND;
+    g_mounts[g_mount_count].fs   = NULL;
+    mount_init_meta(g_mount_count, 0);
+    g_mount_count++;
+    dcache_flush();
+    return 0;
+}
+
+/* ---- devpts -----------------------------------------------------------
+ *
+ * The pseudo-terminals are not a filesystem of their own here: cloning a
+ * master makes pty_reattach_master() publish the slave into the chrdev
+ * registry as pts/N, and devtmpfs already serves /dev/pts as an implicit
+ * directory (dev_is_impl    strncpy(g_mounts[g_mount_count].mnt, tgt, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].mnt[GNUOS_PATH_MAX - 1] = 0;
     strncpy(g_mounts[g_mount_count].src, src, GNUOS_PATH_MAX - 1);
     g_mounts[g_mount_count].src[GNUOS_PATH_MAX - 1] = 0;
@@ -1838,39 +1888,57 @@ int vfs_mount_image(const char *path, uint8_t *img, uint32_t size)
  */
 int vfs_pivot_root(const char *new_root, const char *put_old)
 {
-    if (!new_root || !put_old || new_root[0] != '/' || put_old[0] != '/')
+    if (!new_root || !put_old || new_root[0] != '/' || put_old[0] != '/') {
         return -E_INVAL;
+    }
 
     size_t nlen = strlen(new_root);
-    if (nlen < 2 || new_root[nlen - 1] == '/')
-        return -E_INVAL; /* "/" is already the root, and no trailing slash */
-
-    /* put_old must be a directory strictly inside new_root. */
-    if (strncmp(put_old, new_root, nlen) != 0 || put_old[nlen] != '/')
+    if (nlen < 2 || new_root[nlen - 1] == '/') {
         return -E_INVAL;
-    const char *put_rel = put_old + nlen; /* "/oldroot" */
+    }
+    int same_dir = (strcmp(new_root, put_old) == 0);
+    if (strncmp(put_old, new_root, nlen) != 0 || (!same_dir && put_old[nlen] != '/')) {
+        return -E_INVAL;
+    }
+    const char *put_rel = same_dir ? "" : put_old + nlen;
 
     int ni = -1;
     for (int i = 0; i < g_mount_count; i++)
         if (strcmp(g_mounts[i].mnt, new_root) == 0)
             ni = i;
-    if (ni < 0)
-        return -E_INVAL; /* not a mount point: nothing to swing to */
+    if (ni < 0) {
+        return -E_INVAL;
+    }
 
-    /* Whatever lands at "/" is remembered exactly as the routers need it: an
-     * ext2 instance is a pointer, a tmpfs is the root slot. */
-    ext2_fs_t *new_vol  = NULL;
-    tmpfs_t   *new_tfs  = NULL;
+    ext2_fs_t *new_vol = NULL;
+    tmpfs_t   *new_tfs = NULL;
     if (g_mounts[ni].type == MT_EXT2 && g_mounts[ni].e2) {
         new_vol = g_mounts[ni].e2;
         ext2_dirent_t de;
-        if (!ext2_lookup_ex(new_vol, put_rel, &de, 1, NULL) || !ext2_is_dir(&de))
-            return -E_NOTDIR; /* put_old has to be a real directory */
+        if (!ext2_lookup_ex(new_vol, put_rel[0] ? put_rel : "/", &de, 1, NULL) || !ext2_is_dir(&de)) {
+            return -E_NOTDIR;
+        }
     } else if (g_mounts[ni].type == MT_TMPFS && g_mounts[ni].fs) {
         vfs_node_t pn;
         new_tfs = g_mounts[ni].fs;
-        if (tmpfs_resolve(new_tfs, put_rel, &pn) < 0 || !(pn.kind == VFS_DIR))
+        if (tmpfs_resolve(new_tfs, put_rel[0] ? put_rel : "/", &pn) < 0 || !(pn.kind == VFS_DIR)) {
             return -E_NOTDIR;
+        }
+    } else if (g_mounts[ni].type == MT_BIND) {
+        /* bind 挂载点（如 bwrap 自 bind 出的 newroot 目录）：底层文件系统
+         * 就是当前命名空间的根 tmpfs/ext2；切入后下面各 bind 挂载条目经
+         * 路径重定位成为新根的 /usr、/lib 等。 */
+        if (same_dir) {
+            if (g_root_tfs)
+                new_tfs = g_root_tfs;
+            else
+                new_vol = g_root_fs;
+        } else {
+            if (g_root_tfs)
+                new_tfs = g_root_tfs;
+            else
+                new_vol = g_root_fs;
+        }
     } else {
         return -E_INVAL;
     }
@@ -1898,6 +1966,12 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         if (strncmp(m, new_root, nlen) == 0 && m[nlen] == '/') {
             strncpy(np, m + nlen, GNUOS_PATH_MAX - 1);
             np[GNUOS_PATH_MAX - 1] = 0;
+        } else if (same_dir) {
+            /* pivot_root(".", ".")：保留命名空间其它位置的既有挂载（新根下
+             * 各 MT_BIND 的来源仍可能指向它们），只重定位 new_root 下的挂载。 */
+            rebased[n] = g_mounts[i];
+            n++;
+            continue;
         } else {
             /* Outside the new root: the old tree moves under put_old, and
              * these mounts move with it. */
@@ -1912,10 +1986,35 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
         rebased[n]       = g_mounts[i];
         rebased[n].mnt[0] = 0;
         strncpy(rebased[n].mnt, np, GNUOS_PATH_MAX - 1);
+        /* bind 来源路径同样按新根重定位，不能继续指向旧的绝对路径。 */
+        if (rebased[n].type == MT_BIND && g_mounts[i].src[0]) {
+            const char *s0 = g_mounts[i].src;
+            char        nsrc[GNUOS_PATH_MAX];
+            if (strncmp(s0, new_root, nlen) == 0 && (s0[nlen] == '\0' || s0[nlen] == '/')) {
+                const char *r0 = s0 + nlen; /* "" 或 "/sub" */
+                if (r0[0]) {
+                    strncpy(nsrc, r0, sizeof(nsrc) - 1);
+                    nsrc[sizeof(nsrc) - 1] = '\0';
+                } else {
+                    strcpy(nsrc, "/");
+                }
+            } else {
+                size_t a = strlen(put_rel), b = strlen(s0);
+                if (a + b + 1 > sizeof(nsrc)) {
+                    kfree(rebased);
+                    return -E_NAMETOOLONG;
+                }
+                memcpy(nsrc, put_rel, a);
+                memcpy(nsrc + a, s0, b + 1);
+            }
+            strncpy(rebased[n].src, nsrc, sizeof(rebased[n].src) - 1);
+            rebased[n].src[sizeof(rebased[n].src) - 1] = '\0';
+        }
         rebased[n].parent_id = GNOS_ROOT_MOUNT_ID;
         n++;
     }
 
+    if (!same_dir) {
     /* The old root becomes a mount at put_old.  Not owned when it is the boot
      * storage this file holds statically -- umount must never free that. */
     memset(&rebased[n], 0, sizeof(rebased[n]));
@@ -1935,6 +2034,7 @@ int vfs_pivot_root(const char *new_root, const char *put_old)
     rebased[n].parent_id = GNOS_ROOT_MOUNT_ID;
     rebased[n].refs      = 0;
     n++;
+    }
 
     memcpy(g_mounts, rebased, sizeof(g_mounts[0]) * (size_t)n);
     kfree(rebased);
@@ -2112,11 +2212,26 @@ int vfs_umount(const char *path)
     return umount_rest(path);
 }
 
+
 static int umount_rest(const char *path)
 {
     for (int i = 0; i < g_mount_count; i++) {
         if (strcmp(g_mounts[i].mnt, path) == 0) {
+            /* bind 挂载会钉住来源所在的挂载（Linux vfsmount 引用计数）。我们的
+             * MT_BIND 记录的是路径，因此在仍有其它 bind 的 src 位于该挂载
+             * 之下时，把来源挂载保留在命名空间内（umount 仍返回成功），避免
+             * 卸载 /oldroot 后所有 /usr -> /oldroot/usr 的 bind 变成悬空路径。 */
+            size_t plen = strlen(path);
+            for (int k = 0; k < g_mount_count; k++) {
+                if (k == i || g_mounts[k].type != MT_BIND)
+                    continue;
+                const char *bs = g_mounts[k].src;
+                if (strcmp(bs, path) == 0 ||
+                    (plen > 1 && strncmp(bs, path, plen) == 0 && bs[plen] == '/'))
+                    return 0; /* pinned by a bind mount */
+            }
             int type = g_mounts[i].type;
+            tmpfs_t *dead_tfs = (type == MT_TMPFS) ? g_mounts[i].fs : NULL;
             /* Last namespace out frees the volume; the others still route
              * through it until their own umount or teardown. */
             if (type == MT_EXT2 && g_mounts[i].e2 && g_mounts[i].e2_owned &&
@@ -2127,6 +2242,8 @@ static int umount_rest(const char *path)
             for (int j = i; j < g_mount_count - 1; j++)
                 g_mounts[j] = g_mounts[j + 1];
             g_mount_count--;
+            if (dead_tfs && dead_tfs != g_root_tfs)
+                tmpfs_destroy(dead_tfs);
             if (type == MT_DEV)
                 kernfs_unmount("/dev");
             else if (type == MT_CGROUP)
@@ -2400,6 +2517,9 @@ static int bind_redirect(const char *abs, char *out, char *scratch)
              * it is not a redirect, the subtree is already there. */
             if (!g_mounts[i].src[0])
                 continue;
+            /* 自 bind（mnt == src）只表示「这是一个挂载点」，路径不发生跳转。 */
+            if (strcmp(g_mounts[i].mnt, g_mounts[i].src) == 0)
+                continue;
             const char *m  = g_mounts[i].mnt;
             int         ml = (int)strlen(m);
             if ((strcmp(cur, m) == 0 || (strncmp(cur, m, ml) == 0 && cur[ml] == '/'))) {
@@ -2419,15 +2539,55 @@ static int bind_redirect(const char *abs, char *out, char *scratch)
         const char *sfx = cur + ml; /* "" or "/..." */
         /* Manual concat: this freestanding build has no snprintf declared. */
         size_t sl = strlen(g_mounts[best].src);
-        size_t xl = strlen(sfx);
+        /* src 以 '/' 结尾且 sfx 也以 '/' 开头时只留一个斜杠（例如 src="/"）。 */
+        int skip = (sl > 0 && g_mounts[best].src[sl - 1] == '/' && sfx[0] == '/') ? 1 : 0;
+        const char *sfx2 = sfx + skip;
+        size_t xl = strlen(sfx2);
         if (sl + xl >= GNUOS_PATH_MAX)
             return 0; /* would overflow: leave path unchanged */
         memcpy(scratch, g_mounts[best].src, sl);
-        memcpy(scratch + sl, sfx, xl + 1);
+        memcpy(scratch + sl, sfx2, xl + 1);
         cur = scratch;
     }
     strncpy(out, cur, GNUOS_PATH_MAX - 1);
     out[GNUOS_PATH_MAX - 1] = 0;
+    return 1;
+}
+
+/* 把当前挂载命名空间里 MT_DEV / MT_CGROUP 挂载条目的 mnt 前缀映射回其
+ * kernfs 服务根：pivot_root / 命名空间内把 /dev 移到 /oldroot/dev 后，
+ * 内核对象仍由 devtmpfs/kernfs 服务，但路径前缀已经变成 mnt。 */
+static int route_pseudo_mount_prefix(const char *abs, char *out)
+{
+    if (!abs || abs[0] != '/')
+        return 0;
+    int best = -1, bestlen = -1;
+    for (int i = 0; i < g_mount_count; i++) {
+        int t = g_mounts[i].type;
+        if (t != MT_DEV && t != MT_CGROUP)
+            continue;
+        const char *m  = g_mounts[i].mnt;
+        size_t      ml = strlen(m);
+        if (strcmp(abs, m) == 0 || (strncmp(abs, m, ml) == 0 && abs[ml] == '/')) {
+            if ((int)ml > bestlen) {
+                best    = i;
+                bestlen = (int)ml;
+            }
+        }
+    }
+    if (best < 0)
+        return 0;
+    const char *sfx = abs + bestlen; /* "" 或 "/..." */
+    const char *kr  = g_mounts[best].type == MT_DEV ? "/dev" : "/sys/fs/cgroup";
+    size_t      kl  = strlen(kr);
+    size_t      xl  = strlen(sfx);
+    if (kl + xl >= GNUOS_PATH_MAX)
+        return 0;
+    memcpy(out, kr, kl);
+    if (xl)
+        memcpy(out + kl, sfx, xl + 1);
+    else
+        out[kl] = '\0';
     return 1;
 }
 
@@ -2440,6 +2600,12 @@ static int resolve(const char *path, vfs_node_t *out, int follow)
     char *bscratch = bind_b[cpu_self()->id];
     if (bind_redirect(path, redirect, bscratch))
         path = redirect;
+    {
+        static char pmnt_a[MAX_CPUS][GNUOS_PATH_MAX];
+        char       *pmnt = pmnt_a[cpu_self()->id % MAX_CPUS];
+        if (route_pseudo_mount_prefix(path, pmnt))
+            path = pmnt;
+    }
 
     /* A /dev symlink (systemd's /dev/log, /dev/initctl) redirects the lookup
      * to its target before any cache/route lookup -- but only when the caller
@@ -3371,6 +3537,22 @@ int vfs_is_mount_root(const char *path)
 
 int vfs_readlink(const char *path, char *buf, uint32_t cap)
 {
+    /* 与 resolve() 一样先走 MT_BIND 重定向：在 chroot / pivot_root 沙箱里，
+     * /proc 可能挂载在 <chroot>/proc（bind 自 /proc），用户 readlink
+     * "/proc/self/fd/N" 转成全局路径后是 <chroot>/proc/self/fd/N，必须先
+     * 重定向回源路径 /proc/self/fd/N 再匹配 procfs。 */
+    if (path) {
+        static char bind_rl[MAX_CPUS][GNUOS_PATH_MAX];
+        static char bind_rl_scr[MAX_CPUS][GNUOS_PATH_MAX];
+        int cid = cpu_self()->id % MAX_CPUS;
+        if (bind_redirect(path, bind_rl[cid], bind_rl_scr[cid]))
+            path = bind_rl[cid];
+        {
+            static char pmrl[MAX_CPUS][GNUOS_PATH_MAX];
+            if (route_pseudo_mount_prefix(path, pmrl[cid]))
+                path = pmrl[cid];
+        }
+    }
     if (strncmp(path, "/dev/", 5) == 0) {
         for (int i = 0; i < g_dev_symlink_count; i++)
             if (strcmp(g_dev_symlinks[i].path, path) == 0) {
@@ -3703,10 +3885,10 @@ int vfs_pread_fd(int h, uint64_t off, void *buf, uint32_t len)
 int vfs_path_of_fd(int fd, char *buf, uint32_t cap)
 {
     proc_t *p = proc_current();
-    if (!p || fd < 0 || fd >= PROC_MAX_FD || p->fds[fd] < 0)
+    if (!p || fd < 0 || fd >= PROC_MAX_FD || p->files->fds[fd] < 0)
         return -E_BADF;
 
-    const char *path = vfs_file_path(p->fds[fd]);
+    const char *path = vfs_file_path(p->files->fds[fd]);
     if (!path)
         return -E_INVAL;
     size_t l = strlen(path);
@@ -4306,7 +4488,8 @@ int32_t vfs_file_read(int h, void *buf, uint32_t len)
                     ? f->node.ops->read_f(&f->node, f->pos, buf, len, f->flags)
                     : f->node.ops->read(&f->node, f->pos, buf, len);
     if (n > 0 &&
-        (f->node.kind == VFS_FILE || f->node.kind == VFS_DIR || f->node.kind == VFS_BLOCKDEV))
+        (f->node.kind == VFS_FILE || f->node.kind == VFS_DIR || f->node.kind == VFS_BLOCKDEV ||
+         (f->node.kind == VFS_ANON && f->node.ops->truncate)))
         f->pos += (uint32_t)n;
     return n;
 }
@@ -4328,7 +4511,9 @@ int32_t vfs_file_write(int h, const void *buf, uint32_t len)
     int32_t n = f->node.ops->write_f
                     ? f->node.ops->write_f(&f->node, f->pos, buf, len, f->flags)
                     : f->node.ops->write(&f->node, f->pos, buf, len);
-    if (n > 0 && (f->node.kind == VFS_FILE || f->node.kind == VFS_DIR)) {
+    if (n > 0 &&
+        (f->node.kind == VFS_FILE || f->node.kind == VFS_DIR ||
+         (f->node.kind == VFS_ANON && f->node.ops->truncate))) {
         f->pos += (uint32_t)n;
         if (f->pos > f->node.size)
             f->node.size = f->pos;
@@ -4402,6 +4587,9 @@ int64_t vfs_file_seek(int h, int64_t off, int whence)
     if (!f)
         return -E_BADF;
     if (f->node.kind == VFS_PIPE || f->node.kind == VFS_SOCKET)
+        return -E_INVAL;
+    /* eventfd/timerfd/pidfd 等流式匿名描述符不可 seek；memfd 有 truncate 回调，可 seek。 */
+    if (f->node.kind == VFS_ANON && (!f->node.ops || !f->node.ops->truncate))
         return -E_INVAL;
     /* A char device may opt into seeking (e.g. /dev/cpu/N/cpuid uses the
      * offset to select a leaf).  Without the hook it stays unseekable.

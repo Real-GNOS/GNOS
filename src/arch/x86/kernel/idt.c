@@ -426,9 +426,14 @@ void isr_dispatch(regs_t *r)
      * that blocks or is pre-empted hands the lock to whoever resumes it
      * (see bkl_leave_for_switch in proc.c). */
     if ((r->cs & 3) == 3) {
-        bkl_acquire();
-        if (proc_current())
-            proc_current()->bkl_held = 1;
+        /* 已在 ring3 返回路径上标记持锁的任务不能再取一次 BKL，否则会和
+         * 自己持有的锁撞死；直接沿用已持有的锁，由 out 路径统一释放。 */
+        proc_t *entry = proc_current();
+        if (!entry || !entry->bkl_held) {
+            bkl_acquire();
+            if (entry)
+                entry->bkl_held = 1;
+        }
     }
 
     /* A double fault means the normal fault handler faulted again; report it

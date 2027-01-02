@@ -672,9 +672,6 @@ int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags,
         return -E_BADF;
 
     if (cred) {
-        /* A zeroed credential with present=0 reads to userspace as "no
-         * SCM_CREDENTIALS cmsg", which is what a receiver that never set
-         * SO_PASSCRED must see. */
         memset(cred, 0, sizeof(*cred));
         if (s->passcred && s->has_cred) {
             *cred = s->rx_cred;
@@ -684,18 +681,32 @@ int unix_recvmsg(int u, void *buf, uint32_t len, int *fds, int *nfds, int flags,
         }
     }
 
-    if (!(flags & MSG_PEEK)) {
+    /* 先读字节（或纯 fd 消息直接得 0 字节）：只有读取成功后才转移 SCM_RIGHTS
+     * 句柄的所有权。队列中 s->fds[i] 各持有一个引用，交付给调用方的 take 个
+     * 句柄把引用随所有权一起转交（不再 unref），剩余句柄前移保留其引用。
+     * 以前从数组尾部 drop_fds：释放的是没交付的尾部句柄，又把已交付的头部
+     * 句柄留在队列里下次重复交付，导致同一 handle 被二次 unref、提前回收复用。 */
+    int n = 0;
+    if (s->rused > 0 || s->n_fds == 0)
+        n = unix_recv_data(s, buf, len, (flags & MSG_PEEK) != 0, (flags & MSG_DONTWAIT) != 0);
+    if (n < 0) {
+        *nfds = 0;
+        return n;
+    }
+
+    if (!(flags & MSG_PEEK) && fds && *nfds > 0 && s->n_fds > 0) {
         int room = *nfds;
         int take = s->n_fds > room ? room : s->n_fds;
-        if (take > 0)
-            memcpy(fds, s->fds, take * sizeof(int));
-        unix_drop_fds(s, s->n_fds - take);
-        *nfds = take;
+        memcpy(fds, s->fds, (size_t)take * sizeof(int));
+        int rem = s->n_fds - take;
+        if (rem > 0)
+            memmove(s->fds, s->fds + take, (size_t)rem * sizeof(int));
+        s->n_fds = rem;
+        *nfds    = take;
     } else {
         *nfds = 0;
     }
-
-    return unix_recv_data(s, buf, len, (flags & MSG_PEEK) != 0, (flags & MSG_DONTWAIT) != 0);
+    return n;
 }
 /* /proc/net/unix: walk the fixed socket table.  The index is used as the
  * stable "inode" (Linux shows the socket object's inode; a slot number is

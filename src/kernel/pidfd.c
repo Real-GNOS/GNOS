@@ -18,8 +18,10 @@
 #include <gnos/heap.h>
 #include <gnos/kstring.h>
 #include <gnos/syscall.h>
+#include <gnos/types.h>
+#include <gnos/vmm.h>
 
-#define PIDFD_NONBLOCK 0x8000 /* O_NONBLOCK, as passed by musl */
+#define PIDFD_NONBLOCK 0x800 /* O_NONBLOCK (04000 octal), Linux x86_64 */
 
 typedef struct {
     int pid;
@@ -43,12 +45,86 @@ static int32_t pidfd_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_
     return -E_INVAL;
 }
 
+/* Linux 6.13 pidfd_info（pidfd ioctl 的 ABI）。Rust std 用到的版本只看到
+ * exit_code 为止（64 字节），6.15 之后扩到 72 字节；两者都接受，只回写调用
+ * 方传入结构的大小，避免把旧调用方的栈写坏。 */
+typedef struct {
+    uint64_t mask;
+    uint64_t cgroupid;
+    uint32_t pid, tgid, ppid;
+    uint32_t ruid, rgid, euid, egid, suid, sgid, fsuid, fsgid;
+    int32_t  exit_code;
+    uint32_t coredump_mask;
+    uint32_t spare1;
+} pidfd_info_t;
+
+#define PIDFD_INFO_PID      (1ULL << 0)
+#define PIDFD_INFO_CREDS    (1ULL << 1)
+#define PIDFD_INFO_CGROUPID (1ULL << 2)
+#define PIDFD_INFO_EXIT     (1ULL << 3)
+
+#define PIDFD_GET_INFO_64 _IOC(_IOC_READ | _IOC_WRITE, 0xFF, 11, 64)
+#define PIDFD_GET_INFO_72 _IOC(_IOC_READ | _IOC_WRITE, 0xFF, 11, 72)
+
 static int32_t pidfd_ioctl(vfs_node_t *n, uint64_t cmd, uint64_t arg)
 {
-    (void)n;
-    (void)cmd;
-    (void)arg;
-    return -E_NOTTY;
+    if (!n || !n->priv)
+        return -E_BADF;
+    if (cmd != PIDFD_GET_INFO_64 && cmd != PIDFD_GET_INFO_72)
+        return -E_NOTTY;
+    uint32_t sz = _IOC_SIZE(cmd);
+    if (!user_ptr_ok(arg, sz))
+        return -E_FAULT;
+
+    proc_t *t = proc_by_pid(((pidfd_t *)n->priv)->pid);
+    if (!t)
+        return -E_SRCH;
+
+    uint64_t req = *(const uint64_t *)(uintptr_t)arg;
+    pidfd_info_t info;
+    memset(&info, 0, sizeof info);
+    info.mask = (req & (PIDFD_INFO_PID | PIDFD_INFO_CREDS | PIDFD_INFO_CGROUPID |
+                        PIDFD_INFO_EXIT)) |
+                PIDFD_INFO_PID | PIDFD_INFO_CREDS;
+    /* GNOS 不建模 cgroup 路径；不声称提供 CGROUPID。 */
+    info.mask &= ~PIDFD_INFO_CGROUPID;
+
+    info.pid  = (uint32_t)t->pid;
+    info.tgid = (uint32_t)t->tgid;
+    info.ppid = (uint32_t)t->ppid;
+    info.ruid = t->uid;
+    info.rgid = t->gid;
+    info.euid = t->euid;
+    info.egid = t->egid;
+    info.suid = t->suid;
+    info.sgid = t->sgid;
+    info.fsuid = t->fsuid;
+    info.fsgid = t->fsgid;
+
+    if (info.mask & PIDFD_INFO_EXIT) {
+        if (t->state == PROC_ZOMBIE) {
+            info.exit_code = t->term_sig ? (int32_t)(t->term_sig & 0x7f)
+                                         : (int32_t)((t->exit_status & 0xff) << 8);
+        } else {
+            info.mask &= ~PIDFD_INFO_EXIT;
+        }
+    }
+    memcpy((void *)(uintptr_t)arg, &info, sz < sizeof(info) ? sz : sizeof(info));
+    return 0;
+}
+
+/* pidfd 在目标进程退出（僵尸）或已经消失时变为可读，供 GLib/Rust 的
+ * event loop 监听。 */
+static int32_t pidfd_poll(vfs_node_t *n, int16_t events, int16_t *revents)
+{
+    int16_t r = 0;
+    proc_t *t = (n && n->priv) ? proc_by_pid(((pidfd_t *)n->priv)->pid) : NULL;
+    if (events & POLLIN) {
+        if (!t || t->state == PROC_ZOMBIE)
+            r |= POLLIN;
+    }
+    *revents = r;
+    return 0;
 }
 
 static void pidfd_release(vfs_node_t *n)
@@ -61,20 +137,31 @@ static const vfs_ops_t g_pidfd_ops = {
     .read    = pidfd_read,
     .write   = pidfd_write,
     .ioctl   = pidfd_ioctl,
+    .poll    = pidfd_poll,
     .release = pidfd_release,
 };
 
 /* Resolve a pidfd descriptor to the process it names.  Exported so the
  * other "operate on someone else's memory" calls can share it. */
-proc_t *pidfd_proc_of(int fd)
+/* The pid named by a pidfd descriptor, independent of whether the target's
+ * process-table slot is still around: a pidfd outlives waitpid() reaping, and
+ * waitid(P_PIDFD) on an already-reaped child must fail with ECHILD rather
+ * than EBADF.  Returns -1 if fd is not a pidfd. */
+int pidfd_target_pid(int fd)
 {
     int h = fd_handle(fd);
     if (h < 0)
-        return NULL;
+        return -1;
     const vfs_node_t *n = vfs_file_node(h);
     if (!n || n->ops != &g_pidfd_ops || !n->priv)
-        return NULL;
-    return proc_by_pid(((pidfd_t *)n->priv)->pid);
+        return -1;
+    return ((pidfd_t *)n->priv)->pid;
+}
+
+proc_t *pidfd_proc_of(int fd)
+{
+    int pid = pidfd_target_pid(fd);
+    return pid >= 0 ? proc_by_pid(pid) : NULL;
 }
 
 int64_t sys_pidfd_open(uint64_t pid, uint64_t flags)
@@ -92,7 +179,8 @@ int64_t sys_pidfd_open(uint64_t pid, uint64_t flags)
         return -E_NOMEM;
     pf->pid = (int)pid;
 
-    int h = vfs_anon_open(VFS_ANON, &g_pidfd_ops, pf, O_RDONLY);
+    int h = vfs_anon_open(VFS_ANON, &g_pidfd_ops, pf,
+                          O_RDONLY | (flags & PIDFD_NONBLOCK));
     if (h < 0) {
         kfree(pf);
         return h;

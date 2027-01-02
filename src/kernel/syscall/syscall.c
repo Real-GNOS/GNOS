@@ -188,16 +188,15 @@ int path_abs(uint64_t upath, char *out)
     size_t      rl = strlen(root);
     if (rl + strlen(out) + 1 > sizeof combined)
         return -E_NAMETOOLONG;
+    /* out 由 path_norm 生成，必以 '/' 开头；root 末尾不带 '/'，直接拼接
+     * root + out 即得 "/tmp" + "/proc" = "/tmp/proc"。此前用 out + 1 跳过
+     * 首斜杠，结果拼出 "/tmpproc" 这种粘连路径。 */
     memcpy(combined, root, rl);
-    if (out[0] == '/' && out[1])
-        memcpy(combined + rl, out + 1, strlen(out + 1) + 1);
-    else if (out[0] == '/' && !out[1])
-        combined[rl] = 0;
-    else {
-        combined[rl] = '/';
-        memcpy(combined + rl + 1, out, strlen(out) + 1);
-    }
-    memcpy(out, combined, strlen(combined) + 1);
+    memcpy(combined + rl, out, strlen(out) + 1);
+    size_t cl = strlen(combined);
+    if (cl > 1 && combined[cl - 1] == '/')
+        combined[--cl] = '\0';
+    memcpy(out, combined, cl + 1);
     return 0;
 }
 
@@ -227,17 +226,17 @@ int fd_handle(int fd)
     proc_t *p = proc_current();
     if (!p || fd < 0 || fd >= PROC_MAX_FD)
         return -1;
-    return p->fds[fd];
+    return p->files->fds[fd];
 }
 
 int fd_alloc(proc_t *p, int handle)
 {
     for (int fd = 0; fd < PROC_MAX_FD; fd++) {
-        if (p->fds[fd] < 0) {
-            p->fds[fd] = handle;
+        if (p->files->fds[fd] < 0) {
+            p->files->fds[fd] = handle;
             /* A recycled descriptor number must not inherit the previous
              * tenant's close-on-exec flag. */
-            p->fd_cloexec &= ~(1ULL << fd);
+            p->files->fd_cloexec &= ~(1ULL << fd);
             return fd;
         }
     }
@@ -318,7 +317,20 @@ static int resolve_final_symlink(char *path)
 
         char next[GNUOS_PATH_MAX];
         if (link[0] == '/') {
-            r = path_norm("/", link, next);
+            proc_t *p = proc_current();
+            if (p && p->chroot[0]) {
+                /* readlink 对绝对目标的返回以调用者根为基准（如 /proc/self/fd/N
+                 * 返回的已去掉 chroot 前缀的路径），继续跟链时需再拼回 chroot。 */
+                char joined[GNUOS_PATH_MAX];
+                size_t rl = strlen(p->chroot), ll = strlen(link);
+                if (rl + ll + 2 > sizeof joined)
+                    return -E_NAMETOOLONG;
+                memcpy(joined, p->chroot, rl);
+                memcpy(joined + rl, link, ll + 1);
+                r = path_norm("/", joined, next);
+            } else {
+                r = path_norm("/", link, next);
+            }
         } else {
             char dir[GNUOS_PATH_MAX];
             parent_of(path, dir);
@@ -410,7 +422,7 @@ static int64_t open_resolved(const char *abs, int flags)
         return fd;
     }
     if (cloexec)
-        p->fd_cloexec |= 1ULL << fd;
+        p->files->fd_cloexec |= 1ULL << fd;
     /* Open-time O_NONBLOCK must reach devices that keep their own nonblock
      * state (evdev -- libinput opens every node with O_NONBLOCK, and a
      * read that blocks would hang the whole compositor waiting for the
@@ -572,23 +584,28 @@ static int64_t sys_close(int fd); /* defined further down */
 /* close_range(436): close every fd in [first, last].  A shell or a service
  * manager hands a child a clean set of descriptors with one call instead of
  * looping over close() (or, worse, over /proc/self/fd). */
+#define CLOSE_RANGE_UNSHARE_WD  (1u << 1) /* 2, Linux <linux/close_range.h> */
+#define CLOSE_RANGE_CLOEXEC_WD  (1u << 2) /* 4 */
+
 static int64_t sys_close_range(uint64_t first, uint64_t last, uint64_t flags)
 {
-    if (flags & ~1u) /* CLOSE_RANGE_CLOEXEC is bit 0 */
+    if (flags & ~(CLOSE_RANGE_UNSHARE_WD | CLOSE_RANGE_CLOEXEC_WD))
         return -E_INVAL;
     proc_t *p = proc_current();
     if (!p)
         return -E_BADF;
     if (first > last)
         return -E_INVAL;
+    if ((flags & CLOSE_RANGE_UNSHARE_WD) && proc_files_unshare(p) < 0)
+        return -E_NOMEM;
     if (last >= PROC_MAX_FD) /* Linux clamps, so do we */
         last = PROC_MAX_FD - 1;
 
     for (uint64_t fd = first; fd <= last; fd++) {
-        if (p->fds[fd] < 0)
+        if (p->files->fds[fd] < 0)
             continue;
-        if (flags & 1u) {
-            p->fd_cloexec |= (1ULL << fd);
+        if (flags & CLOSE_RANGE_CLOEXEC_WD) {
+            p->files->fd_cloexec |= (1ULL << fd);
             continue;
         }
         int64_t r = sys_close((int)fd);
@@ -702,14 +719,41 @@ static int64_t sys_openat2(uint64_t dfd, uint64_t upath, uint64_t uhow, uint64_t
     if (!user_ptr_ok(uhow, sizeof(struct open_how)))
         return -E_FAULT;
     const struct open_how *how = (const struct open_how *)(uintptr_t)uhow;
-    if (how->resolve)
-        return -E_INVAL; /* no RESOLVE_* support yet */
+    /* RESOLVE_NO_XDEV(1)/NO_MAGICLINKS(2)/NO_SYMLINKS(4)/BENEATH(8)/CACHED(32)
+     * 按尽力而为处理（路径归一化已限制在根内，procfs 魔链另有限制）；
+     * RESOLVE_IN_ROOT(16) 对绝对路径以 dfd 为根解析，其它位置组合拒绝。 */
+    if (how->resolve & ~0x3FULL)
+        return -E_INVAL;
     if (how->flags & O_CREAT) {
         /* open_resolved() takes no mode; create through the plain path. */
         return sys_openat((int)dfd, upath, (int)how->flags);
     }
     char abs[GNUOS_PATH_MAX];
-    int  r = path_at((int)dfd, upath, abs);
+    int  r;
+    if ((how->resolve & 0x10) && ((const char *)(uintptr_t)upath)[0] == '/') {
+        const char *dir = NULL;
+        proc_t *cp = proc_current();
+        if ((int)dfd == AT_FDCWD)
+            dir = (cp && cp->chroot[0]) ? cp->chroot : "/";
+        else
+            dir = vfs_file_path(fd_handle((int)dfd));
+        if (!dir)
+            return -E_BADF;
+        /* path_norm 遇到以 '/' 开头的第二个参数会忽略 base；剥掉前导 '/'
+         * 让它相对于根目录 dir 拼接（RESOLVE_IN_ROOT 的语义）。 */
+        const char *rel = (const char *)(uintptr_t)upath;
+        while (*rel == '/') rel++;
+        r = path_norm(dir, rel, abs);
+        if (r == 0) {
+            size_t dl = strlen(dir), al = strlen(abs);
+            if (strncmp(abs, dir, dl) != 0 || (abs[dl] && abs[dl] != '/'))
+                strncpy(abs, dir, sizeof(abs) - 1), abs[sizeof(abs) - 1] = '\0';
+            else if (al > 1 && abs[al - 1] == '/')
+                abs[al - 1] = '\0';
+        }
+    } else {
+        r = path_at((int)dfd, upath, abs);
+    }
     if (r < 0)
         return r;
     return open_resolved(abs, (int)how->flags);
@@ -774,29 +818,29 @@ static int64_t sys_fcntl(int fd, int cmd, uint64_t arg)
         int newfd = (int)arg;
         if (newfd < 0 || newfd >= PROC_MAX_FD)
             return -E_INVAL;
-        while (newfd < PROC_MAX_FD && p->fds[newfd] >= 0)
+        while (newfd < PROC_MAX_FD && p->files->fds[newfd] >= 0)
             newfd++;
         if (newfd >= PROC_MAX_FD)
             return -E_MFILE;
-        p->fds[newfd] = h;
+        p->files->fds[newfd] = h;
         vfs_file_ref(h);
         if (cmd == F_DUPFD_CLOEXEC)
-            p->fd_cloexec |= 1ULL << newfd;
+            p->files->fd_cloexec |= 1ULL << newfd;
         else
-            p->fd_cloexec &= ~(1ULL << newfd);
+            p->files->fd_cloexec &= ~(1ULL << newfd);
         return newfd;
     }
     case F_GETFD:
         if (!p)
             return -E_BADF;
-        return (p->fd_cloexec & (1ULL << fd)) ? FD_CLOEXEC : 0;
+        return (p->files->fd_cloexec & (1ULL << fd)) ? FD_CLOEXEC : 0;
     case F_SETFD:
         if (!p)
             return -E_BADF;
         if (arg & FD_CLOEXEC)
-            p->fd_cloexec |= 1ULL << fd;
+            p->files->fd_cloexec |= 1ULL << fd;
         else
-            p->fd_cloexec &= ~(1ULL << fd);
+            p->files->fd_cloexec &= ~(1ULL << fd);
         return 0;
     case F_GETFL: {
         /* Access mode (the low two bits) plus, for sockets, the O_NONBLOCK
@@ -837,12 +881,12 @@ static int64_t sys_fcntl(int fd, int cmd, uint64_t arg)
 static int64_t sys_close(int fd)
 {
     proc_t *p = proc_current();
-    if (!p || fd < 0 || fd >= PROC_MAX_FD || p->fds[fd] < 0)
+    if (!p || fd < 0 || fd >= PROC_MAX_FD || p->files->fds[fd] < 0)
         return -E_BADF;
 
-    vfs_file_unref(p->fds[fd]);
-    p->fds[fd] = -1;
-    p->fd_cloexec &= ~(1ULL << fd);
+    vfs_file_unref(p->files->fds[fd]);
+    p->files->fds[fd] = -1;
+    p->files->fd_cloexec &= ~(1ULL << fd);
     return 0;
 }
 
@@ -850,37 +894,37 @@ static int64_t sys_close(int fd)
 static int64_t sys_dup(int oldfd)
 {
     proc_t *p = proc_current();
-    if (!p || oldfd < 0 || oldfd >= PROC_MAX_FD || p->fds[oldfd] < 0)
+    if (!p || oldfd < 0 || oldfd >= PROC_MAX_FD || p->files->fds[oldfd] < 0)
         return -E_BADF;
 
-    int fd = fd_alloc(p, p->fds[oldfd]);
+    int fd = fd_alloc(p, p->files->fds[oldfd]);
     if (fd < 0)
         return fd;
-    vfs_file_ref(p->fds[oldfd]);
+    vfs_file_ref(p->files->fds[oldfd]);
     return fd;
 }
 
 static int64_t do_dup2(int oldfd, int newfd, int cloexec)
 {
     proc_t *p = proc_current();
-    if (!p || oldfd < 0 || oldfd >= PROC_MAX_FD || p->fds[oldfd] < 0)
+    if (!p || oldfd < 0 || oldfd >= PROC_MAX_FD || p->files->fds[oldfd] < 0)
         return -E_BADF;
     if (newfd < 0 || newfd >= PROC_MAX_FD)
         return -E_BADF;
     if (oldfd == newfd)
         return newfd;
 
-    if (p->fds[newfd] >= 0)
-        vfs_file_unref(p->fds[newfd]);
-    p->fds[newfd] = p->fds[oldfd];
-    vfs_file_ref(p->fds[newfd]);
+    if (p->files->fds[newfd] >= 0)
+        vfs_file_unref(p->files->fds[newfd]);
+    p->files->fds[newfd] = p->files->fds[oldfd];
+    vfs_file_ref(p->files->fds[newfd]);
     /* The new descriptor gets its own flag; the old one keeps whatever it
      * had.  A shell dup2()s a cloexec fd onto 0/1/2 precisely because the
      * copy is *not* close-on-exec. */
     if (cloexec)
-        p->fd_cloexec |= 1ULL << newfd;
+        p->files->fd_cloexec |= 1ULL << newfd;
     else
-        p->fd_cloexec &= ~(1ULL << newfd);
+        p->files->fd_cloexec &= ~(1ULL << newfd);
     return newfd;
 }
 
@@ -1252,21 +1296,36 @@ static int64_t sys_futex_waitv(uint64_t uwaiters, uint64_t nr, uint64_t flags, u
 static int64_t sys_mount_setattr(uint64_t dfd, uint64_t upath, uint64_t flags, uint64_t uattr,
                                  uint64_t usize)
 {
-    (void)dfd;
-    (void)upath;
-    (void)uattr;
-    /* Linux accepts AT_SYMLINK_NOFOLLOW (0x100), AT_NO_AUTOMOUNT (0x800),
-     * AT_EMPTY_PATH (0x1000) and AT_RECURSIVE (0x8000) here -- the 0x7FF
-     * mask this used to apply wrongly refused three of the four. */
+    /* Linux 的 struct mount_attr { attr_set, attr_clr, propagation, userns_fd } 各 8 字节。
+     * 低位的 MS_RDONLY/NOSUID/NODEV/NOEXEC 与 MOUNT_ATTR_* 数值一致，应用到
+     * 挂载表对应挂载的 flags 上。bwrap 依赖它对沙箱 bind 设置只读属性。 */
     if (flags & ~(uint64_t)0x9900)
         return -E_INVAL;
-    /* struct mount_attr is the floor; anything above one page is E2BIG,
-     * matching mount_setattr(2). */
-    if (usize < 24)
+    if (usize < 32)
         return -E_INVAL;
     if (usize > 4096)
         return -E2BIG;
-    return -E_NOSYS;
+    if (!user_ptr_ok(uattr, 32))
+        return -E_FAULT;
+
+    struct {
+        uint64_t attr_set, attr_clr, propagation, userns_fd;
+    } ma;
+    memcpy(&ma, (const void *)(uintptr_t)uattr, sizeof ma);
+
+    char abs[GNUOS_PATH_MAX];
+    int  r = path_at((int)dfd, upath, abs);
+    if (r < 0)
+        return r;
+
+    uint32_t oldf = vfs_get_mount_flags(abs);
+    uint32_t f    = (oldf | (uint32_t)ma.attr_set) & ~(uint32_t)ma.attr_clr;
+    f &= (MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_NOATIME | MS_NODIRATIME |
+          MS_RELATIME | MS_SYNCHRONOUS | MS_DIRSYNC);
+    r = vfs_mount_remount(abs, f);
+    if (r < 0)
+        return r;
+    return 0;
 }
 
 /*
@@ -1312,7 +1371,15 @@ static int64_t cwd_set(const char *abs)
     if (kind != VFS_DIR)
         return -E_NOTDIR;
 
-    strncpy(p->cwd, abs, GNUOS_PATH_MAX - 1);
+    /* path_abs() 在拼 chroot 前缀前先以 p->cwd 为基准做 path_norm，所以
+     * p->cwd 在有 chroot 时必须存相对根路径（"/..."），避免前缀叠加两次。 */
+    const char *rel = abs;
+    if (p->chroot[0]) {
+        size_t rl = strlen(p->chroot);
+        if (strncmp(abs, p->chroot, rl) == 0 && (abs[rl] == '\0' || abs[rl] == '/'))
+            rel = (abs[rl] == '\0') ? "/" : abs + rl;
+    }
+    strncpy(p->cwd, rel, GNUOS_PATH_MAX - 1);
     p->cwd[GNUOS_PATH_MAX - 1] = 0;
     return 0;
 }
@@ -1647,6 +1714,29 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
         r = path_abs(usrc, src);
         if (r < 0)
             return r;
+        /* GNOS 的 proc/sys/dev 是 kernfs 全局伪文件系统（不在 g_mounts 中按
+         * 路径移动），pivot_root 移到 /oldroot 下后 /oldroot/proc 只剩 ext2
+         * 上的空挂载点目录。把 /oldroot/{proc,sys,dev} 形式的 bind 源规范回
+         * 全局 kernfs 前缀，让 bind 继续指向真正的伪文件系统而不是空目录。 */
+        if (strncmp(src, "/oldroot/", 9) == 0) {
+            const char *tail = src + 8; /* 以 '/' 开头 */
+            const char *kpre = NULL;
+            if (strncmp(tail, "/proc", 5) == 0 && (tail[5] == '\0' || tail[5] == '/'))
+                kpre = "/proc";
+            else if (strncmp(tail, "/sys", 4) == 0 && (tail[4] == '\0' || tail[4] == '/'))
+                kpre = "/sys";
+            else if (strncmp(tail, "/dev", 4) == 0 && (tail[4] == '\0' || tail[4] == '/'))
+                kpre = "/dev";
+            if (kpre) {
+                const char *rest = tail + strlen(kpre);
+                char        ns[GNUOS_PATH_MAX];
+                size_t      pl = strlen(kpre);
+                memcpy(ns, kpre, pl);
+                strcpy(ns + pl, rest);
+                strncpy(src, ns, sizeof(src) - 1);
+                src[sizeof(src) - 1] = '\0';
+            }
+        }
         r = resolve_final_symlink(src);
         if (r < 0)
             return r;
@@ -1665,8 +1755,6 @@ static int64_t sys_mount(uint64_t usrc, uint64_t utgt, uint64_t ufs, uint64_t uf
      * MS_MOVE is the one propagation-style flag that is NOT a no-op here (it
      * relocates a mount); refuse it rather than silently drop the move. */
     if ((uflags & (MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE)) && !ufs) {
-        if (uflags & MS_MOVE)
-            return -E_INVAL; /* relocation needs a real mount tree */
         uint32_t prop = uflags & (MS_UNBINDABLE | MS_PRIVATE | MS_SHARED | MS_SLAVE);
         return vfs_set_mount_propagation(abs, prop);
     }
@@ -1723,6 +1811,14 @@ static int64_t sys_umount2(uint64_t utgt, uint64_t uflags)
     int  r = path_norm("/", tgt, abs);
     if (r < 0)
         return r;
+    if (strcmp(abs, "/") == 0) {
+        /* pivot_root(".", ".") 后 bwrap 以 umount2(".", MNT_DETACH) 卸掉叠在
+         * 新根上的旧根；GNOS 在 pivot_root 时已经切换了命名空间根，这里按
+         * Linux 对私有挂载命名空间返回成功即可。 */
+        proc_t *mp = proc_current();
+        if (mp && mp->nsproxy && mp->nsproxy->mnt_ns != &init_mnt_ns)
+            return 0;
+    }
     return vfs_umount(abs);
 }
 
@@ -1885,14 +1981,14 @@ static int64_t sys_pipe2(uint64_t ufds, int flags)
 
     int wfd = fd_alloc(p, wh);
     if (wfd < 0) {
-        p->fds[rfd] = -1;
+        p->files->fds[rfd] = -1;
         vfs_file_unref(rh);
         vfs_file_unref(wh);
         return wfd;
     }
 
     if (flags & O_CLOEXEC)
-        p->fd_cloexec |= (1ULL << rfd) | (1ULL << wfd);
+        p->files->fd_cloexec |= (1ULL << rfd) | (1ULL << wfd);
 
     int *out = (int *)(uintptr_t)ufds;
     out[0]   = rfd;
@@ -2789,33 +2885,34 @@ static int64_t sys_recvmsg(int fd, uint64_t umsg, int flags)
     kfree(buf);
 
     /* Install received fds into our table and build the SCM_RIGHTS cmsg.
-     * A control buffer too small for them drops the excess, like Linux. */
-    if (froom > 0 && m.msg_control && m.msg_controllen >= CMSG_SPACE(4) &&
-        buf_ok(m.msg_control, m.msg_controllen, 1)) {
-        proc_t  *p = proc_current();
-        uint32_t ufds[MSG_FD_MAX];
-        int      kept = 0;
-        for (int i = 0; i < froom; i++) {
-            int nfd = p ? fd_alloc(p, fds[i]) : -1;
-            if (nfd >= 0) {
-                ufds[kept++] = (uint32_t)nfd;
-            } else {
-                vfs_file_unref(fds[i]);
-            }
-        }
+     * 控制缓冲装不下的句柄必须 unref 释放（其所有权已由队列转交给我们），
+     * 绝不能只塞进 fd 表却不告知用户态。 */
+    int ctrl_ok = (m.msg_control && m.msg_controllen >= CMSG_SPACE(4) &&
+                   buf_ok(m.msg_control, m.msg_controllen, 1));
+    int maxfit  = ctrl_ok ? (int)((m.msg_controllen - 16) / 4) : 0;
+    if (maxfit > MSG_FD_MAX)
+        maxfit = MSG_FD_MAX;
+
+    int kept = 0;
+    uint32_t ufds[MSG_FD_MAX];
+    proc_t *p = proc_current();
+    for (int i = 0; i < froom; i++) {
+        int nfd = (i < maxfit && p) ? fd_alloc(p, fds[i]) : -1;
+        if (nfd >= 0)
+            ufds[kept++] = (uint32_t)nfd;
+        else
+            vfs_file_unref(fds[i]); /* 未装入 fd 表的句柄释放其引用 */
+    }
+    if (kept > 0 || (ctrl_ok && froom > 0)) {
         uint64_t clen = CMSG_LEN(kept * 4);
-        if (m.msg_controllen >= clen) {
-            k_cmsghdr_t c = {clen, 1 /* SOL_SOCKET */, 1 /* SCM_RIGHTS */};
-            memcpy((void *)(uintptr_t)m.msg_control, &c, 16);
-            if (kept > 0)
-                memcpy((void *)(uintptr_t)(m.msg_control + 16), ufds, kept * 4);
-            m.msg_controllen = (uint64_t)CMSG_SPACE(kept * 4);
-        } else {
-            m.msg_controllen = 0;
-        }
+        k_cmsghdr_t c = {clen, 1 /* SOL_SOCKET */, 1 /* SCM_RIGHTS */};
+        memcpy((void *)(uintptr_t)m.msg_control, &c, 16);
+        if (kept > 0)
+            memcpy((void *)(uintptr_t)(m.msg_control + 16), ufds, kept * 4);
+        m.msg_controllen = (uint64_t)CMSG_SPACE(kept * 4);
+        if (kept < froom)
+            m.msg_flags |= 0x8; /* MSG_CTRUNC */
     } else {
-        while (froom > 0)
-            vfs_file_unref(fds[--froom]);
         m.msg_controllen = 0;
     }
 
@@ -3089,9 +3186,14 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
                             r = (int16_t)(ev & (POLLIN | POLLOUT));
                         }
                     } else if (kind == VFS_PIPE) {
-                        if (vfs_pipe_readable(h))
+                        /* 只按调用者请求的事件报告就绪，和 socket 分支一样。
+                         * 以前不看 ev，管道只要可写就带上 POLLOUT，于是只
+                         * epoll(EPOLLIN) 监听管道的 Xorg/GLib 主循环被每轮
+                         * 虚假 POLLOUT 立刻唤醒，在 socket/pipe 上反复空转
+                         * 并长期占着 BKL，其它进程全部卡在 bkl_acquire。 */
+                        if ((ev & POLLIN) && vfs_pipe_readable(h))
                             r |= POLLIN;
-                        if (vfs_pipe_writable(h))
+                        if ((ev & POLLOUT) && vfs_pipe_writable(h))
                             r |= POLLOUT;
                         /* Without this the pipe branch asked for no wakeup at
                          * all: a write into a polled pipe woke nothing, and
@@ -3153,6 +3255,8 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
         proc_t *cur = proc_current();
         if (!cur)
             break;
+        if (cur->group_dying)
+            return -E_INTR; /* exit_group：尽快回到 ring3 让 proc_check_signals 收尸 */
         if (proc_pending_signals(cur))
             return -E_INTR;
 
@@ -3186,6 +3290,8 @@ int64_t do_ppoll(uint8_t *p, uint64_t nfds, int64_t ticks)
          * and this call -- then the top of the loop re-scans at once. */
         sched_block_any(mask, sleep_for, seq0);
 
+        if (cur->group_dying)
+            return -E_INTR; /* exit_group：尽快回到 ring3 让 proc_check_signals 收尸 */
         if (proc_pending_signals(cur))
             return -E_INTR;
     }
@@ -3498,6 +3604,28 @@ static int64_t sys_ioctl(int fd, uint64_t cmd, uint64_t arg)
      * 8-byte argument -- arrives here sign-extended to 0xFFFFFFFF80081272 and
      * matches nothing.  Truncating is what the real kernel does. */
     cmd = (uint32_t)cmd;
+    /* Linux handles FIONBIO generically in do_vfs_ioctl(), for every kind of
+     * file (pipes, sockets, ttys, devices).  Rust's std sets child pipes
+     * nonblocking via ioctl(FIONBIO); treating it as a tty-only request made
+     * Command::output() fail with ENOTTY. */
+    if (cmd == 0x5421) { /* FIONBIO */
+        if (!user_ptr_ok(arg, sizeof(int)))
+            return -E_FAULT;
+        int nb = *(const int *)(uintptr_t)arg;
+        int s  = vfs_file_sock(h);
+        if (s >= 0)
+            sock_set_nonblock(s, nb != 0);
+        else if (s < -1)
+            unix_set_nonblock(-2 - s, nb != 0);
+        vfs_file_setfl(h, nb ? O_NONBLOCK : 0);
+        vfs_node_t *fln = (vfs_node_t *)vfs_file_node(h);
+        if (anonfd_is_eventfd(fln))
+            anonfd_set_nonblock(fln, nb != 0);
+        timerfd_set_nonblock(fln, nb != 0);
+        signalfd_set_nonblock(fln, nb != 0);
+        input_set_nonblock(fln, nb != 0);
+        return 0;
+    }
     /* A socket fd carries the SIOC* family of ioctls ifconfig/route use. */
     if (vfs_file_kind(h) == VFS_SOCKET)
         return net_if_ioctl(cmd, arg);
@@ -4805,11 +4933,25 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
 
         if (!user_ptr_ok(uaddr, 4))
             return -E_FAULT;
+        uint64_t deadline = utimeout ? timer_ticks() + (uint64_t)ticks : 0;
+        /* A futex word on a shared page (POSIX named semaphore) must wake
+         * across address spaces, so it is keyed by physical address; a
+         * private word stays keyed by (address space, virtual address). */
+        int      fshared = vmm_page_shared(p->as, uaddr);
+        uint64_t fkey    = fshared ? vmm_resolve(p->as, uaddr) : 0;
+
+        /* 与 proc_wake_futex_n 使用同一把 g_proc_lock：在锁内重查 futex
+         * word 并发布 futex_addr/状态后才阻塞。另一核可能在此任务检查后
+         * 改写 word 并调用 FUTEX_WAKE，如果它先扫描完而本任务尚未进入
+         * PROC_BLOCKED，就会丢失这次唤醒并永久睡眠。 */
+        spin_lock_irq(&g_proc_lock);
         /* musl loops on EAGAIN re-checking the word, so a mismatch is
          * reported rather than slept through. */
         uint32_t cur = *(volatile uint32_t *)(uintptr_t)uaddr;
-        if (cur != (uint32_t)val)
+        if (cur != (uint32_t)val) {
+            spin_unlock_irq(&g_proc_lock);
             return -E_AGAIN;
+        }
         /* PI: a waiter on a futex whose value names an owner (the
          * FUTEX_WAITERS convention) boosts the owner's scheduling weight
          * for as long as it waits. */
@@ -4825,24 +4967,19 @@ static int64_t sys_futex(uint64_t uaddr, uint64_t op, uint64_t val, uint64_t uti
                 owner->pi_waiters = p;
             }
         }
-
-        uint64_t deadline = utimeout ? timer_ticks() + (uint64_t)ticks : 0;
-        /* A futex word on a shared page (POSIX named semaphore) must wake
-         * across address spaces, so it is keyed by physical address; a
-         * private word stays keyed by (address space, virtual address). */
-        p->futex_shared = vmm_page_shared(p->as, uaddr);
-        p->futex_key    = p->futex_shared ? vmm_resolve(p->as, uaddr) : 0;
+        p->futex_shared = fshared;
+        p->futex_key    = fkey;
         p->futex_addr   = uaddr;
-        if (utimeout) {
-            sched_block_timeout(WAIT_FUTEX, (uint64_t)ticks);
-            futex_pi_unregister(p);
-        } else {
-            sched_block(WAIT_FUTEX);
-            futex_pi_unregister(p);
-        }
+        p->wait_reason  = WAIT_FUTEX;
+        p->wait_mask    = 0;
+        p->wake_tick    = utimeout ? timer_ticks() + (ticks ? (uint64_t)ticks : 1) : 0;
+        p->state        = PROC_BLOCKED;
+        sched_park_locked(); /* 返回时 g_proc_lock 已释放 */
+        p->wake_tick    = 0;
         p->futex_addr   = 0;
         p->futex_shared = 0;
         p->futex_key    = 0;
+        futex_pi_unregister(p);
 
         if (proc_pending_signals(p))
             return -E_INTR;
@@ -8064,6 +8201,7 @@ int64_t __x64_sys_execve(regs_t *r)
                 ret = n;
                 break;
             }
+            if (ret < 0) {}
             ret = proc_execve(abs, g_argv, g_envp, r);
 #ifdef SYSTRACE
             /* One line per successful image swap, naming what actually ran.
@@ -8623,15 +8761,87 @@ int64_t __x64_sys_prctl(regs_t *r)
     proc_t  *p __attribute__((unused))  = proc_current();
     int64_t  ret                        = 0;
     do {
-        /* Linux prctl(2) numbers: a1 = option, a2 = arg2, a3 = arg3,
-         * a4 = arg4, a5 = arg5.  We handle the seccomp-related options
-         * here; everything else returns -ENOSYS. */
+        /* Linux prctl(2) numbers: a1 = option, a2 = arg2, a3 = arg3。 */
+        if (!p) {
+            ret = -E_SRCH;
+            break;
+        }
         switch ((int)a1) {
         case PR_SET_NO_NEW_PRIVS:
         case PR_GET_NO_NEW_PRIVS:
         case PR_SET_SECCOMP:
         case PR_GET_SECCOMP:
-            ret = seccomp_prctl(p, (int)a1, a2);
+            ret = seccomp_prctl(p, (int)a1, a2, a3);
+            break;
+        case 1: /* PR_SET_PDEATHSIG */
+            if (a2 >= NSIG) { ret = -E_INVAL; break; }
+            p->pdeathsig = (int32_t)a2;
+            ret = 0;
+            break;
+        case 2: /* PR_GET_PDEATHSIG: int* arg2，返回 0 */
+            if (!user_ptr_ok(a2, sizeof(int32_t))) { ret = -E_FAULT; break; }
+            *(int32_t *)(uintptr_t)a2 = p->pdeathsig;
+            ret = 0;
+            break;
+        case 3: /* PR_GET_DUMPABLE */
+            ret = p->dumpable ? 1 : 0;
+            break;
+        case 4: /* PR_SET_DUMPABLE */
+            if (a2 > 2) { ret = -E_INVAL; break; }
+            p->dumpable = (uint8_t)a2;
+            ret = 0;
+            break;
+        case 7: /* PR_GET_KEEPCAPS */
+            ret = p->keepcaps ? 1 : 0;
+            break;
+        case 8: /* PR_SET_KEEPCAPS */
+            if (a2 > 1) { ret = -E_INVAL; break; }
+            p->keepcaps = (uint8_t)a2;
+            ret = 0;
+            break;
+        case 15: { /* PR_SET_NAME */
+            if (!user_ptr_ok(a2, 1)) { ret = -E_FAULT; break; }
+            char nm[16];
+            int  i = 0;
+            for (; i < 15 && user_ptr_ok(a2 + i, 1); i++) {
+                char c = *(const char *)(uintptr_t)(a2 + i);
+                nm[i] = c;
+                if (!c) break;
+            }
+            if (i == 15) nm[i] = '\0';
+            else nm[i + 1 < 16 ? i + 1 : 15] = '\0';
+            memset(p->name, 0, sizeof p->name);
+            for (int k = 0; k < 15 && nm[k]; k++) p->name[k] = nm[k];
+            ret = 0;
+            break;
+        }
+        case 16: { /* PR_GET_NAME: 写满 16 字节缓冲（含 NUL 填充） */
+            if (!user_ptr_ok(a2, 16)) { ret = -E_FAULT; break; }
+            char nm[16];
+            memset(nm, 0, sizeof nm);
+            memcpy(nm, p->name, strlen(p->name) < 15 ? strlen(p->name) : 15);
+            memcpy((void *)(uintptr_t)a2, nm, 16);
+            ret = 0;
+            break;
+        }
+        case 23: /* PR_CAPBSET_READ：返回该 cap 是否在 bounding set */
+            if (a2 > 40) { ret = -E_INVAL; break; }
+            ret = (p->cap_permitted & (1ULL << a2)) ? 1 : 0;
+            break;
+        case 24: /* PR_CAPBSET_DROP（能力上界不建模） */
+            ret = (a2 > 40) ? -E_INVAL : 0;
+            break;
+        case 36: /* PR_SET_CHILD_SUBREAPER */
+            p->subreaper = a2 ? 1 : 0;
+            ret = 0;
+            break;
+        case 37: /* PR_GET_CHILD_SUBREAPER: int* arg2 */
+            if (!user_ptr_ok(a2, sizeof(int))) { ret = -E_FAULT; break; }
+            *(int *)(uintptr_t)a2 = p->subreaper ? 1 : 0;
+            ret = 0;
+            break;
+        case 47: /* PR_CAP_AMBIENT：本内核对 ambient 能力集为空实现 */
+            ret = 0;
             break;
         default:
             ret = -E_NOSYS;
@@ -9433,23 +9643,33 @@ int64_t __x64_sys_restart_syscall(regs_t *r)
 #define P_ALL_WD      0
 #define P_PID_WD      1
 #define P_PGID_WD     2
+#define P_PIDFD_WD    3
 
-/* siginfo_t as x86-64 lays it out: 128 bytes, the _sigchld fields at the
- * fixed offsets the ABI guarantees.  This kernel queues signals as a plain
- * bitmask, so a delivered info record is synthesized (SI_USER) rather than
- * replayed from a queue -- same caliber as the VibeOS row. */
+/* siginfo_t as x86-64 lays it out: 128 bytes.  After si_signo/si_errno/
+ * si_code (offsets 0/4/8) comes 4 bytes of padding at offset 12, because the
+ * union _sifields holds pointers and is 8-byte aligned; the _sigchld fields
+ * then live at si_pid = +16, si_uid = +20, si_status = +24 (verified against
+ * <signal.h>).  Writing si_pid into offset 12 leaves userspace's si_pid zero
+ * (e.g. GLib's child watch thinks the child has not exited yet and re-dispatches
+ * on an already-reaped pidfd).  si_status 按内核数值约定保存退出码或信号值。 */
 #define SI_CODE_CLD_EXITED 1
+#define SI_CODE_CLD_KILLED 2
 
 static void siginfo_fill_chld(uint64_t ubuf, int pid, int status)
 {
     int32_t *si = (int32_t *)(uintptr_t)ubuf;
     memset(si, 0, 128);
-    si[0] = SIGCHLD;                /* si_signo */
-    si[1] = 0;                      /* si_errno */
-    si[2] = SI_CODE_CLD_EXITED;     /* si_code */
-    si[3] = pid;                    /* _sifields._sigchld.si_pid */
-    si[4] = 0;                      /* si_uid */
-    si[5] = (status & 0xff00) >> 8; /* si_status (WEXITSTATUS) */
+    si[0] = SIGCHLD;                /* +0  si_signo */
+    si[1] = 0;                      /* +4  si_errno */
+    if (status & 0x7f) {            /* WIFSIGNALED */
+        si[2] = SI_CODE_CLD_KILLED; /* +8  si_code */
+        si[6] = status & 0x7f;      /* +24 si_status = signal */
+    } else {
+        si[2] = SI_CODE_CLD_EXITED; /* +8  si_code */
+        si[6] = (status & 0xff00) >> 8; /* +24 si_status = WEXITSTATUS */
+    }
+    si[4] = pid;                    /* +16 _sifields._sigchld.si_pid */
+    si[5] = 0;                      /* +20 _sifields._sigchld.si_uid */
 }
 
 /* rt_sigtimedwait(128): wait until a signal in `set` becomes pending and
@@ -9584,6 +9804,8 @@ static int64_t sys_waitid(int idtype, int id, uint64_t uinfop, int options)
         return -E_INVAL;
     if (!(options & (WEXITED_WD | WSTOPPED_WD | WCONTINUED_WD)))
         return -E_INVAL;
+    if (uinfop && !user_ptr_ok(uinfop, 128))
+        return -E_FAULT;
 
     int pid;
     switch (idtype) {
@@ -9593,6 +9815,16 @@ static int64_t sys_waitid(int idtype, int id, uint64_t uinfop, int options)
     case P_PGID_WD:
         pid = -id;
         break;
+    case P_PIDFD_WD: {
+        /* EBADF 只表示 fd 本身不是 pidfd；若只是子进程已经被 wait/reap
+         * 回收，pidfd 仍然有效，Linux 返回 ECHILD，交由下面的
+         * proc_waitpid_ex 检查 ppid/存活状态给出。 */
+        int target_pid = pidfd_target_pid(id);
+        if (target_pid < 0)
+            return -E_BADF;
+        pid = target_pid;
+        break;
+    }
     case P_ALL_WD:
         pid = -1;
         break;
@@ -9601,23 +9833,18 @@ static int64_t sys_waitid(int idtype, int id, uint64_t uinfop, int options)
     }
 
     int     status = 0;
-    int64_t got    = proc_waitpid(pid, &status, options & WNOHANG);
+    int     nowait = (options & WNOWAIT_WD) != 0;
+    int64_t got    = proc_waitpid_ex(pid, &status, options & WNOHANG, nowait);
     if (got < 0)
         return got;
     if (got == 0) {
         /* WNOHANG with no child ready: zeroed si_pid is the "none" marker. */
-        if (uinfop) {
-            if (!user_ptr_ok(uinfop, 128))
-                return -E_FAULT;
+        if (uinfop)
             memset((void *)(uintptr_t)uinfop, 0, 128);
-        }
         return 0;
     }
-    if (uinfop) {
-        if (!user_ptr_ok(uinfop, 128))
-            return -E_FAULT;
+    if (uinfop)
         siginfo_fill_chld(uinfop, (int)got, status);
-    }
     return 0;
 }
 
@@ -9970,28 +10197,42 @@ int64_t __x64_sys_settimeofday(regs_t *r)
 
 /*
  * capget(125) / capset(126), Linux wire format:
- *   cap_user_header_t { uint32_t pid; int32_t version; }
+ *   cap_user_header_t { uint32_t version; int32_t pid; }   (version 在前!)
  *   cap_user_data_t   { uint32_t effective, permitted, inheritable; }
- * Only word 0 (caps 0..31) is implemented; version must be 0x20080522.
- * A process may only read its own caps and may only raise bits already in
- * its permitted set (the usual Linux rule), so an unprivileged process can
- * drop privileges but never gain them.
+ * Linux 支持版本 V1 (0x19980330, 1 组 32 位)、V2 (0x20071002, 2 组) 和
+ * V3 (0x20080522, 2 组)；只建模 caps 0..31，高 32 位返回 0 并拒绝设置。
+ * 版本不支持时按 Linux 规则把首选版本写回 header->version 后返回 EINVAL，
+ * libcap / bwrap 依赖这一点回退重试。
  */
-#define LINUX_CAPABILITY_VERSION_3 0x20080522
+#define LINUX_CAPABILITY_VERSION_1 0x19980330u
+#define LINUX_CAPABILITY_VERSION_2 0x20071002u
+#define LINUX_CAPABILITY_VERSION_3 0x20080522u
+
+static int cap_version_valid(uint32_t version)
+{
+    return version == LINUX_CAPABILITY_VERSION_1 ||
+           version == LINUX_CAPABILITY_VERSION_2 ||
+           version == LINUX_CAPABILITY_VERSION_3;
+}
 
 int64_t __x64_sys_capget(regs_t *r)
 {
     uint64_t header = r->rdi;
     uint64_t data   = r->rsi;
-    if (!user_ptr_ok(header, 8) || !user_ptr_ok(data, 12))
+    if (!user_ptr_ok(header, 8))
         return -E_FAULT;
 
-    uint32_t pid     = *(const uint32_t *)(uintptr_t)header;
-    int32_t  version = *(const int32_t *)(uintptr_t)(header + 4);
-    if (version != LINUX_CAPABILITY_VERSION_3)
+    uint32_t version = *(const uint32_t *)(uintptr_t)header;
+    int32_t  pid     = *(const int32_t *)(uintptr_t)(header + 4);
+    if (!cap_version_valid(version)) {
+        *(uint32_t *)(uintptr_t)header = LINUX_CAPABILITY_VERSION_3;
         return -E_INVAL;
+    }
+    uint32_t dsz = version == LINUX_CAPABILITY_VERSION_1 ? 12 : 24;
+    if (!user_ptr_ok(data, dsz))
+        return -E_FAULT;
 
-    proc_t *p = pid ? proc_by_pid((int)pid) : proc_current();
+    proc_t *p = pid > 0 ? proc_by_pid(pid) : proc_current();
     if (!p)
         return -E_SRCH;
     proc_t *me = proc_current();
@@ -10002,6 +10243,8 @@ int64_t __x64_sys_capget(regs_t *r)
     out[0]        = (uint32_t)p->cap_effective;
     out[1]        = (uint32_t)p->cap_permitted;
     out[2]        = (uint32_t)p->cap_inheritable;
+    if (dsz == 24)
+        memset(out + 3, 0, 12); /* caps 32..63：本内核未实现 */
     return 0;
 }
 
@@ -10009,23 +10252,30 @@ int64_t __x64_sys_capset(regs_t *r)
 {
     uint64_t header = r->rdi;
     uint64_t data   = r->rsi;
-    if (!user_ptr_ok(header, 8) || !user_ptr_ok(data, 12))
+    if (!user_ptr_ok(header, 8))
         return -E_FAULT;
 
-    uint32_t pid     = *(const uint32_t *)(uintptr_t)header;
-    int32_t  version = *(const int32_t *)(uintptr_t)(header + 4);
-    if (version != LINUX_CAPABILITY_VERSION_3)
+    uint32_t version = *(const uint32_t *)(uintptr_t)header;
+    int32_t  pid     = *(const int32_t *)(uintptr_t)(header + 4);
+    if (!cap_version_valid(version)) {
+        *(uint32_t *)(uintptr_t)header = LINUX_CAPABILITY_VERSION_3;
         return -E_INVAL;
+    }
+    uint32_t dsz = version == LINUX_CAPABILITY_VERSION_1 ? 12 : 24;
+    if (!user_ptr_ok(data, dsz))
+        return -E_FAULT;
 
-    proc_t *p = pid ? proc_by_pid((int)pid) : proc_current();
+    proc_t *p = pid > 0 ? proc_by_pid(pid) : proc_current();
     if (!p)
         return -E_SRCH;
     proc_t *me = proc_current();
     if (me && me->euid != 0 && me->pid != p->pid)
         return -E_PERM;
 
-    const uint32_t *in  = (const uint32_t *)(uintptr_t)data;
-    uint32_t        eff = in[0], perm = in[1], inh = in[2];
+    const uint32_t *in = (const uint32_t *)(uintptr_t)data;
+    if (dsz == 24 && (in[3] || in[4] || in[5]))
+        return -E_INVAL; /* 不支持的高 32 位 capability 不允许非零 */
+    uint32_t eff = in[0], perm = in[1], inh = in[2];
 
     /* Raising any bit outside the current permitted set needs CAP_SETPCAP;
      * lowering is always allowed.  Inheritable may only gain bits already

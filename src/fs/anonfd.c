@@ -51,11 +51,10 @@ static int32_t eventfd_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len
     proc_t    *me = proc_current();
     uint64_t   v;
 
-    /* Test-and-sleep must be atomic against a writer on this CPU: cli keeps
-     * the count check and the park in one critical section, exactly as the
-     * pipe read path does.  A signal must break a blocking read with EINTR
-     * rather than leaving the caller parked for the full interval. */
-    asm volatile("cli");
+    /* 条件检查、计数修改、PROC_BLOCKED 发布和栈切换必须在 g_proc_lock 下
+     * 连成一个临界区：只关本地中断挡不住另一个核上的写者抢先调用
+     * sched_wake_reason(WAIT_PIPE)，那样的唤醒会落空，读者随后永久睡眠。 */
+    spin_lock_irq(&g_proc_lock);
     for (;;) {
         if (e->count > 0) {
             if (e->flags & EFD_SEMAPHORE) {
@@ -66,19 +65,22 @@ static int32_t eventfd_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len
                 e->count = 0;
             }
             memcpy(buf, &v, 8);
-            asm volatile("sti");
-            sched_wake_reason(WAIT_PIPE); /* writers parked on overflow */
+            sched_wake_reason_locked(WAIT_PIPE); /* writers parked on overflow */
+            spin_unlock_irq(&g_proc_lock);
             return 8;
         }
         if (e->flags & EFD_NONBLOCK) {
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             return -E_AGAIN;
         }
         if (!me || proc_pending_signals(me)) {
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             return -E_INTR;
         }
-        sched_block_irqoff(WAIT_PIPE);
+        me->wait_reason = WAIT_PIPE;
+        me->state       = PROC_BLOCKED;
+        sched_park_locked(); /* 返回时锁已释放 */
+        spin_lock_irq(&g_proc_lock);
     }
 }
 
@@ -94,25 +96,28 @@ static int32_t eventfd_write(vfs_node_t *n, uint64_t off, const void *buf, uint3
     eventfd_t *e  = (eventfd_t *)n->priv;
     proc_t    *me = proc_current();
 
-    /* Mirror of eventfd_read: atomic test-and-park, with a signal breaking
-     * a writer blocked on overflow via EINTR. */
-    asm volatile("cli");
+    /* 与 eventfd_read 相同：修正后的 test-and-park 必须在 g_proc_lock 下
+     * 完成，避免另一个核上的读者把唤醒丢失。 */
+    spin_lock_irq(&g_proc_lock);
     for (;;) {
         if (e->count <= 0xFFFFFFFFFFFFFFFEULL - v) {
             e->count += v;
-            asm volatile("sti");
-            sched_wake_reason(WAIT_PIPE);
+            sched_wake_reason_locked(WAIT_PIPE);
+            spin_unlock_irq(&g_proc_lock);
             return 8;
         }
         if (e->flags & EFD_NONBLOCK) {
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             return -E_AGAIN;
         }
         if (!me || proc_pending_signals(me)) {
-            asm volatile("sti");
+            spin_unlock_irq(&g_proc_lock);
             return -E_INTR;
         }
-        sched_block_irqoff(WAIT_PIPE);
+        me->wait_reason = WAIT_PIPE;
+        me->state       = PROC_BLOCKED;
+        sched_park_locked(); /* 返回时锁已释放 */
+        spin_lock_irq(&g_proc_lock);
     }
 }
 
@@ -274,7 +279,7 @@ int anon_bind(int h, int cloexec)
         return fd;
     }
     if (cloexec)
-        proc_current()->fd_cloexec |= (1ULL << fd);
+        proc_current()->files->fd_cloexec |= (1ULL << fd);
     return fd;
 }
 

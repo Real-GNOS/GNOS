@@ -447,7 +447,7 @@ typedef struct {
  * O_CLOEXEC is 02000000 on Linux -- deliberately far above the flags the VFS
  * itself understands, because it is a *descriptor* property rather than an
  * open-file one.  open() strips it before the VFS sees it and records the bit
- * in proc_t.fd_cloexec instead.
+ * in files_struct_t.fd_cloexec instead.
  */
 #define O_CLOEXEC 02000000
 
@@ -891,10 +891,10 @@ typedef struct {
  * "/" shared at boot with mount(NULL, "/", NULL, MS_REC|MS_SHARED, NULL); without
  * these the call falls through to a no-fstype mount and answers ENODEV.  The
  * propagation modes are mutually exclusive (UNBINDABLE|PRIVATE|SHARED|SLAVE). */
-#define MS_UNBINDABLE 0x2
-#define MS_PRIVATE    0x8
-#define MS_SHARED     0x10
-#define MS_SLAVE     0x20
+#define MS_UNBINDABLE 0x20000
+#define MS_PRIVATE    0x40000
+#define MS_SHARED     0x100000
+#define MS_SLAVE      0x80000
 #define MS_RELATIME    0x200000
 #define MS_STRICTATIME 0x1000000
 #define MS_MOVE       0x4000

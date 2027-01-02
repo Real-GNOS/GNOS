@@ -110,7 +110,7 @@ int64_t sys_epoll_create1(uint64_t flags)
         return fd;
     }
     if (flags & EPOLL_CLOEXEC)
-        proc_current()->fd_cloexec |= (1ULL << fd);
+        proc_current()->files->fd_cloexec |= (1ULL << fd);
     return fd;
 }
 
@@ -207,7 +207,10 @@ static int64_t epoll_wait_common(int epfd, uint64_t uevents, int maxevents, int6
     int           e = inst_of(epfd, &inst);
     if (e < 0)
         return e;
-    if (maxevents <= 0 || maxevents > EPOLL_MAX_ENTRIES)
+    /* Linux only rejects maxevents <= 0: it is the caller's output buffer
+     * capacity, not the interest-set size.  GLib passes 1024 here, which used
+     * to bounce off EPOLL_MAX_ENTRIES (256) as EINVAL on every iteration. */
+    if (maxevents <= 0)
         return -E_INVAL;
     if (!user_ptr_ok(uevents, (uint64_t)maxevents * sizeof(epoll_event_t)))
         return -E_FAULT;

@@ -28,6 +28,8 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <gnos/namespace.h>
+#include <gnos/smp.h>
 
 #include <gnos/syscall_impl.h> /* regs_t, sys_call table contract */
 #include <gnos/sysnum.h>
@@ -489,7 +491,11 @@ int64_t __x64_sys_pivot_root(regs_t *r)
     if (!(p->cap_effective & CAP_TO_BIT(CAP_SYS_ADMIN)))
         return -E_PERM;
 
-    char new_root[GNUOS_PATH_MAX], put_old[GNUOS_PATH_MAX];
+    /* 放 BSS（按 CPU 分开）而不是 16 KiB 内核栈上：两个 4 KiB 缓冲加上
+     * path_abs/path_norm 各自的 4 KiB 局部缓冲曾把栈压爆，踩坏 put_old。 */
+    static char pr_buf[MAX_CPUS][2][GNUOS_PATH_MAX];
+    int         cid      = cpu_self()->id % MAX_CPUS;
+    char       *new_root = pr_buf[cid][0], *put_old = pr_buf[cid][1];
     int  rc = path_abs(r->rdi, new_root);
     if (rc < 0)
         return rc;
@@ -504,6 +510,12 @@ int64_t __x64_sys_pivot_root(regs_t *r)
     for (int pid = 1; pid < MAX_PROCS; pid++) {
         proc_t *q = proc_by_pid(pid);
         if (!q || q == p)
+            continue;
+        /* 只检查同一挂载命名空间内的任务：其它挂载命名空间有自己的挂载表，
+         * pivot_root 不会移动它们的根（bwrap 在 CLONE_NEWNS 私有空间内做
+         * pivot_root 时不会被系统里其它进程的 cwd 触发 EBUSY）。 */
+        if (q->nsproxy != p->nsproxy && p->nsproxy && q->nsproxy &&
+            q->nsproxy->mnt_ns != p->nsproxy->mnt_ns)
             continue;
         if (!path_under(q->cwd, new_root))
             return -E_BUSY;
@@ -758,8 +770,8 @@ int64_t __x64_sys_kcmp(regs_t *r)
 
     if (fd1 < 0 || fd2 < 0 || fd1 >= PROC_MAX_FD || fd2 >= PROC_MAX_FD)
         return -E_BADF;
-    int h1 = p1->fds[fd1];
-    int h2 = p2->fds[fd2];
+    int h1 = p1->files->fds[fd1];
+    int h2 = p2->files->fds[fd2];
     if (h1 < 0 || h2 < 0)
         return -E_BADF;
 

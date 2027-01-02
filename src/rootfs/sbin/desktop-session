@@ -14,6 +14,29 @@
 
 desktop=
 
+# ---- black-box trace ----------------------------------------------------
+# ::respawn runs this script with stdio on /dev/null, so nothing it prints --
+# and nothing the session it execs prints -- ever reaches a console or the
+# captured dbg.log.  Point stdout/stderr at a trace file and let a background
+# tracer push its tail to the isa-debugcon (dbgcat -> sys_dbgputs), which
+# make test/guistart capture in build/dbg.log.  The tracer survives the exec
+# below (it is a separate process) and stops after ten minutes.
+TRACE=/tmp/desktop-session.log
+exec 1>>"$TRACE" 2>&1
+echo "=== desktop-session: start pid=$$ ==="
+echo "cmdline=[$(cat /proc/cmdline 2>&1)]"
+(
+    n=0
+    while [ "$n" -lt 200 ]; do
+        sleep 3
+        tail -c 1536 "$TRACE" > /tmp/.ds-tail 2>/dev/null || {
+            n=$((n + 1)); continue;
+        }
+        /bin/dbgcat.elf /tmp/.ds-tail >/dev/null 2>&1
+        n=$((n + 1))
+    done
+) &
+
 if [ -r /proc/cmdline ]; then
     for arg in $(cat /proc/cmdline); do
         case "$arg" in

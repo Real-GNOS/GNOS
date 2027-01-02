@@ -96,6 +96,73 @@ static inline int slot_word(int idx)
     return idx >> 6;
 }
 
+/* ---- shared descriptor tables (CLONE_FILES) ----------------------------
+ * A thread group shares one files_struct: open/close/dup in one thread is
+ * immediately visible to the others, and its fd table must not be snapshotted
+ * at clone time.  fork() copies the table, keeping the per-open-file handles
+ * shared via the VFS reference count. */
+static files_struct_t *files_alloc(void)
+{
+    files_struct_t *f = kmalloc(sizeof(*f));
+    if (!f)
+        return NULL;
+    f->refs       = 1;
+    f->fd_cloexec = 0;
+    for (int i = 0; i < PROC_MAX_FD; i++)
+        f->fds[i] = -1;
+    return f;
+}
+
+static void files_get(files_struct_t *f)
+{
+    if (f)
+        __atomic_add_fetch(&f->refs, 1, __ATOMIC_RELAXED);
+}
+
+static void files_put(files_struct_t *f)
+{
+    if (!f)
+        return;
+    if (__atomic_sub_fetch(&f->refs, 1, __ATOMIC_ACQ_REL) > 0)
+        return;
+    for (int i = 0; i < PROC_MAX_FD; i++) {
+        if (f->fds[i] >= 0) {
+            vfs_file_unref(f->fds[i]);
+            f->fds[i] = -1;
+        }
+    }
+    kfree(f);
+}
+
+/* Copy src's descriptors into a freshly allocated dst table. */
+static void files_copy(files_struct_t *dst, const files_struct_t *src)
+{
+    dst->fd_cloexec = src->fd_cloexec;
+    for (int i = 0; i < PROC_MAX_FD; i++) {
+        dst->fds[i] = src->fds[i];
+        if (dst->fds[i] >= 0)
+            vfs_file_ref(dst->fds[i]);
+    }
+}
+
+/* close_range(CLOSE_RANGE_UNSHARE): give p its own descriptor table before
+ * closing or marking descriptors close-on-exec, so siblings still sharing a
+ * CLONE_FILES table are unaffected. */
+int proc_files_unshare(proc_t *p)
+{
+    if (!p || !p->files)
+        return -1;
+    if (p->files->refs <= 1)
+        return 0;
+    files_struct_t *f = files_alloc();
+    if (!f)
+        return -1;
+    files_copy(f, p->files);
+    files_put(p->files);
+    p->files = f;
+    return 0;
+}
+
 /* Hand a kernel-stack slot back to proc_alloc.  Clears the busy bit with
  * release ordering so anyone who sees the bit clear also sees the slot's
  * state store. */
@@ -116,6 +183,10 @@ static void slot_release(proc_t *p)
         dbg_puts("\r\n");
         return;
     }
+    if (p->files) {
+        files_put(p->files);
+        p->files = NULL;
+    }
     int idx = (int)(p - g_procs);
     __atomic_fetch_and(&g_slot_busy[slot_word(idx)], ~slot_bit(idx), __ATOMIC_RELEASE);
     p->state = PROC_UNUSED;
@@ -133,6 +204,7 @@ static char    *g_envs[MAX_ENVS + 1];
 #define g_current (cpu_self()->current)
 
 static int g_next_pid = 1;
+
 
 /* ---- kthreadd work queue -----------------------------------------------
  * kthread_create() appends work items here; kthreadd (PID 2) drains the
@@ -335,8 +407,12 @@ static proc_t *proc_alloc(void)
         p->on_cpu     = -1;
         p->ever_saved = 0;
         p->slice      = EEVDF_SLICE_TICKS * VIRT_UNIT;
-        for (int f = 0; f < PROC_MAX_FD; f++)
-            p->fds[f] = -1;
+        p->files = files_alloc();
+    p->dumpable = 1;
+        if (!p->files) {
+            slot_release(p);
+            return NULL;
+        }
         /* Per-process memory bookkeeping musl expects the kernel to keep.
          * brk starts at the base of the user heap region; TLS and the futex
          * clear-word are zero until a program sets them. */
@@ -916,10 +992,10 @@ int proc_spawn_init(const char *path)
      * talking to the same terminal without opening anything itself. */
     int h = vfs_file_open("/dev/tty", O_RDWR);
     if (h >= 0) {
-        p->fds[0] = h;
-        p->fds[1] = h;
+        p->files->fds[0] = h;
+        p->files->fds[1] = h;
         vfs_file_ref(h);
-        p->fds[2] = h;
+        p->files->fds[2] = h;
         vfs_file_ref(h);
     } else {
         pr_warn("init: /dev/tty open failed (%d); PID 1 starts with no stdio\n", h);
@@ -1264,6 +1340,7 @@ static void inherit_creds(proc_t *child, const proc_t *parent)
     child->cap_effective   = parent->cap_effective;
     child->cap_permitted   = parent->cap_permitted;
     child->cap_inheritable = parent->cap_inheritable;
+    child->no_new_privs    = parent->no_new_privs;
     child->ngroups         = parent->ngroups;
     for (uint32_t i = 0; i < parent->ngroups; i++)
         child->groups[i] = parent->groups[i];
@@ -1374,14 +1451,9 @@ int proc_fork(regs_t *r)
     child->env_start   = parent->env_start;
     child->env_end     = parent->env_end;
 
-    /* Shared file offsets are the point of the reference count. */
-    for (int i = 0; i < PROC_MAX_FD; i++) {
-        child->fds[i] = parent->fds[i];
-        if (child->fds[i] >= 0)
-            vfs_file_ref(child->fds[i]);
-    }
-    /* fork copies the flag; only exec acts on it. */
-    child->fd_cloexec = parent->fd_cloexec;
+    /* Shared file offsets are the point of the reference count; the fd
+     * table itself is a private copy for fork(). */
+    files_copy(child->files, parent->files);
 
     /* The child resumes exactly where the parent's syscall will return,
      * except that fork() reports 0 to it. */
@@ -1405,6 +1477,7 @@ int proc_fork(regs_t *r)
  * of flags libc actually uses (TLS, the parent/child tid bookkeeping) are
  * honoured so futex-based synchronisation at least has a real tid to aim at.
  */
+#define CLONE_FILES          0x00000400
 #define CLONE_VM             0x00000100
 #define CLONE_VFORK          0x00004000
 #define CLONE_THREAD         0x00010000
@@ -1506,6 +1579,24 @@ int proc_clone(regs_t *r)
     child->session_kr = parent->session_kr;
     child->umask = parent->umask;
     inherit_creds(child, parent);
+    /* clone(CLONE_NEW*) 必须真正克隆命名空间（此前这里只走了 inherit_creds
+     * 的共享引用，只有 unshare(2) 调用 nsproxy_clone，导致 bwrap 沙箱
+     * 与全局共用一张挂载表）。必须放在 inherit_creds 之后，否则会被覆盖。 */
+    if (flags & (CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC |
+                 CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET)) {
+        int        ns_err = 0;
+        nsproxy_t *nsp    = nsproxy_clone(parent->nsproxy, flags, &ns_err);
+        if (!nsp) {
+            nsproxy_put(child->nsproxy);
+            child->nsproxy = NULL;
+            vmm_put(child->as);
+            child->as = NULL;
+            slot_release(child);
+            return ns_err ? ns_err : -E_NOMEM;
+        }
+        nsproxy_put(child->nsproxy);
+        child->nsproxy = nsp;
+    }
     strncpy(child->name, parent->name, sizeof(child->name) - 1);
     strncpy(child->exe_path, parent->exe_path, sizeof(child->exe_path) - 1);
     child->exe_path[sizeof(child->exe_path) - 1] = '\0';
@@ -1516,12 +1607,13 @@ int proc_clone(regs_t *r)
     child->env_start   = parent->env_start;
     child->env_end     = parent->env_end;
 
-    for (int i = 0; i < PROC_MAX_FD; i++) {
-        child->fds[i] = parent->fds[i];
-        if (child->fds[i] >= 0)
-            vfs_file_ref(child->fds[i]);
+    if (flags & CLONE_FILES) {
+        files_put(child->files); /* discard the fresh empty table */
+        child->files = parent->files;
+        files_get(child->files);
+    } else {
+        files_copy(child->files, parent->files);
     }
-    child->fd_cloexec = parent->fd_cloexec;
 
     /* CLONE_PARENT_SETTID is written into the *parent's* address space, and
      * it happens immediately; CLONE_CHILD_SETTID is written into the child's
@@ -1820,13 +1912,15 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
      * already closed the pipe it was about to report the error down has no
      * way to complain.
      */
-    for (int i = 0; i < PROC_MAX_FD; i++) {
-        if ((p->fd_cloexec & (1ULL << i)) && p->fds[i] >= 0) {
-            vfs_file_unref(p->fds[i]);
-            p->fds[i] = -1;
+    if (p->files) {
+        for (int i = 0; i < PROC_MAX_FD; i++) {
+            if ((p->files->fd_cloexec & (1ULL << i)) && p->files->fds[i] >= 0) {
+                vfs_file_unref(p->files->fds[i]);
+                p->files->fds[i] = -1;
+            }
         }
+        p->files->fd_cloexec = 0;
     }
-    p->fd_cloexec = 0;
 
     /* Record what we are running now, for /proc/[pid]/cmdline and ps, and
      * where the environment this image was exec'd with landed in the new
@@ -1914,6 +2008,8 @@ int proc_execve(const char *path, char *const argv[], char *const envp[], regs_t
  * left alone, and we cannot switch away from an address space that is not
  * the one we are standing on.
  */
+static void proc_notify_parent(proc_t *p);
+
 static void proc_teardown(proc_t *p, int self)
 {
     /* Free the seccomp-BPF filter, if any. */
@@ -1934,11 +2030,9 @@ static void proc_teardown(proc_t *p, int self)
     nsproxy_put(p->nsproxy);
     p->nsproxy = NULL;
 
-    for (int i = 0; i < PROC_MAX_FD; i++) {
-        if (p->fds[i] >= 0) {
-            vfs_file_unref(p->fds[i]);
-            p->fds[i] = -1;
-        }
+    if (p->files) {
+        files_put(p->files);
+        p->files = NULL;
     }
 
     /* Futex-based pthread_join relies on the kernel zeroing the thread's
@@ -1966,9 +2060,26 @@ static void proc_teardown(proc_t *p, int self)
      * not orphans -- they are dying with us -- so leave them alone. */
     for (int i = 0; i < MAX_PROCS; i++) {
         if (g_procs[i].state != PROC_UNUSED && g_procs[i].ppid == p->pid &&
-            g_procs[i].tgid != p->tgid)
+            g_procs[i].tgid != p->tgid) {
             g_procs[i].ppid = 1;
+            /* 已是僵尸的孤儿改由 init 收养后必须通知 init 收割，否则 init
+             * 不知道它们存在，僵尸进程槽会永久堆积直到 MAX_PROCS 耗尽。 */
+            if (g_procs[i].state == PROC_ZOMBIE && g_procs[i].pid == g_procs[i].tgid)
+                proc_notify_parent(&g_procs[i]);
+        }
     }
+}
+
+/* Called by the scheduler once the task that was switched out is off the
+ * CPU, for a non-leader thread zombie.  A dead thread has no parent wait to
+ * keep its slot alive (waitpid only reports group leaders), so freeing it
+ * here is what stops a thread-heavy process from exhausting the fixed
+ * process table.  The leader's zombie must stay for its parent's wait(). */
+void proc_reap_dead_thread(proc_t *p)
+{
+    if (!p || p->state != PROC_ZOMBIE || p->pid == p->tgid)
+        return;
+    slot_release(p);
 }
 
 /* Wake the parent up and let it reap the group's zombie. */
@@ -1980,6 +2091,9 @@ static void proc_notify_parent(proc_t *p)
         if (parent->state == PROC_BLOCKED && parent->wait_reason == WAIT_CHILD)
             sched_wake(parent);
     }
+    /* pidfd 的 poll 复用 WAIT_PIPE 通道：子进程退出时唤醒所有在 ppoll 中
+     * 监听 pidfd 的任务（多唤一次管道 sleeper 只造成一次无害的重扫）。 */
+    sched_wake_reason(WAIT_PIPE);
 }
 
 /*
@@ -2079,10 +2193,12 @@ void proc_exit_group(int status)
 /*
  * Wake every process blocked in futex(WAIT) on `addr` inside `as`.  Two
  * processes in different address spaces can wait on the same virtual
- * address (their pages differ), so the key is the pair.  The kernel is
- * single-threaded and non-preemptive, so there is no race between a WAKE
- * scan and a WAIT parking itself: a WAIT checks the word, blocks, and only
- * then can anyone else run.
+ * address (their pages differ), so the key is the pair.  The caller on
+ * another CPU may publish the changed word and enter WAKE while this
+ * task is still parking, so both the waiter's check/park (sys_futex) and
+ * this scan must run under g_proc_lock: the waiter rechecks the word
+ * under the lock and the waker cannot miss a sleeper that has already
+ * passed its check.
  */
 /* ---- futex_waitv(449) multi-key wait -----------------------------------
  * A waitv sleeper parks on several words at once and must be released by a
@@ -2160,6 +2276,7 @@ int proc_wake_futex_n(addrspace_t *as, uint64_t addr, int nr_wake)
     int      shared = as ? vmm_page_shared(as, addr) : 0;
     uint64_t key    = shared ? vmm_resolve(as, addr) : 0;
     int      n      = 0;
+    spin_lock_irq(&g_proc_lock);
     for (int i = 0; i < MAX_PROCS; i++) {
         proc_t *q = &g_procs[i];
         if (q->state != PROC_BLOCKED || q->wait_reason != WAIT_FUTEX)
@@ -2174,12 +2291,13 @@ int proc_wake_futex_n(addrspace_t *as, uint64_t addr, int nr_wake)
             match              = 1;
         }
         if (match) {
-            sched_wake(q);
+            sched_wake_locked(q);
             n++;
             if (nr_wake >= 0 && n >= nr_wake)
                 break;
         }
     }
+    spin_unlock_irq(&g_proc_lock);
     return n;
 }
 
@@ -2188,7 +2306,7 @@ int proc_wake_futex(addrspace_t *as, uint64_t addr)
     return proc_wake_futex_n(as, addr, -1);
 }
 
-int proc_waitpid(int pid, int *status, int options)
+int proc_waitpid_ex(int pid, int *status, int options, int nowait)
 {
     proc_t *p = g_current;
 
@@ -2212,6 +2330,8 @@ int proc_waitpid(int pid, int *status, int options)
                 int cpid = c->pid;
                 if (status)
                     *status = c->term_sig ? (c->term_sig & 0x7F) : ((c->exit_status & 0xFF) << 8);
+                if (nowait)
+                    return cpid;
                 slot_release(c);
                 /* Reaping the leader reaps the whole group: every thread
                  * zombie of it is unreachable now and its slot is freed
@@ -2267,6 +2387,11 @@ int proc_waitpid(int pid, int *status, int options)
         if (proc_pending_signals(p) & ~SIGMASK(SIGCHLD))
             return -E_INTR;
     }
+}
+
+int proc_waitpid(int pid, int *status, int options)
+{
+    return proc_waitpid_ex(pid, status, options, 0);
 }
 
 /* ---- signals ---------------------------------------------------------- */

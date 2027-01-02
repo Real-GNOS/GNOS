@@ -45,6 +45,12 @@ typedef struct cpu {
     uint64_t     user_rsp;    /* +40: syscall scratch (the user RSP)    */
     uint64_t     sched_rsp;   /* +48: where switch_context parks idle   */
 
+    /* A non-leader thread that just walked out of sched_yield() as a zombie;
+     * the task switched in after it releases the slot, once its kernel
+     * stack is truly no longer in use.  Appended after the fixed asm
+     * offsets so the entry code's GS layout is untouched. */
+    struct proc *reap_on_switch;
+
     void        *stack_top; /* top of this CPU's kernel stack  */
     uint64_t     gdt[7];    /* private GDT copy                */
     struct tss64 tss;       /* private TSS                     */

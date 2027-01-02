@@ -1293,6 +1293,14 @@ static sysctl_t g_sysctls[] = {
     {"/proc/sys/kernel/osrelease", "0.1"},
     {"/proc/sys/kernel/printk_devkmsg", "1"},
     {"/proc/sys/net/unix/max_dgram_qlen", "512"},
+    /* Bubblewrap (glycin 沙箱) 启动时读取 overflowuid/overflowgid，并在
+     * unshare user 命名空间前检查 user 命名空间数量上限。 */
+    {"/proc/sys/kernel/overflowuid", "65534"},
+    {"/proc/sys/kernel/overflowgid", "65534"},
+    {"/proc/sys/fs/mount-max", "100000"},
+    {"/proc/sys/user/max_user_namespaces", "28633"},
+    {"/proc/sys/user/max_mnt_namespaces", "1048576"},
+    {"/proc/sys/user/max_pid_namespaces", "28633"},
 };
 #define NSYSCTLS ((int)(sizeof(g_sysctls) / sizeof(g_sysctls[0])))
 
@@ -1309,13 +1317,21 @@ static int32_t sysctl_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
     sysctl_t *k = (sysctl_t *)n->priv;
     if (!k)
         return -E_INVAL;
-    uint32_t size = (uint32_t)strlen(k->val) + 1; /* include the newline */
-    if (off >= size)
+    /* 拼成 Linux sysctl 的「文本 + 换行」格式，而不是把 C 字符串末尾的 NUL
+     * 当换行返回（此前 size = strlen+1 读出的最后一个字节是 '\0'）。 */
+    char line[70];
+    uint32_t vlen = (uint32_t)strlen(k->val);
+    if (vlen > sizeof(line) - 3)
+        vlen = sizeof(line) - 3;
+    memcpy(line, k->val, vlen);
+    line[vlen++] = '\n';
+    line[vlen] = '\0';
+    if (off >= vlen)
         return 0;
-    uint32_t avail = size - (uint32_t)off;
+    uint32_t avail = vlen - (uint32_t)off;
     if (len > avail)
         len = avail;
-    memcpy(buf, k->val + off, len);
+    memcpy(buf, line + off, len);
     return (int32_t)len;
 }
 
@@ -1352,6 +1368,7 @@ static const char *g_dirs[] = {
     "/proc/boot",
     "/proc/sys",
     "/proc/sys/kernel",
+    "/proc/sys/user",
     "/proc/sys/fs",
     "/proc/sys/net",
     "/proc/sys/net/ipv4",
@@ -1517,6 +1534,84 @@ static int proc_exe_match(const char *path, proc_t **out)
     return which == PLINK_EXE;
 }
 
+/* Linux /proc/<pid>/ns 下的命名空间符号链接：bwrap 用 openat(..., "pid/ns",
+ * O_PATH) 打开目录，再用 readlink 读取 "type:[inode]" 判断命名空间归属。 */
+static const char *const g_ns_names[] = {
+    "user", "mnt", "pid", "net", "uts", "ipc", "cgroup"
+};
+static const uint32_t g_ns_inos[] = {
+    4026531837u, 4026531840u, 4026531836u, 4026531992u,
+    4026531838u, 4026531839u, 4026531835u
+};
+#define NNS ((int)(sizeof(g_ns_names) / sizeof(g_ns_names[0])))
+
+static int ns_name_index(const char *name, size_t len)
+{
+    for (int i = 0; i < NNS; i++) {
+        const char *s = g_ns_names[i];
+        size_t      l = strlen(s);
+        if (l == len && strncmp(s, name, len) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/* 匹配 "/proc/self/ns" 或 "/proc/<pid>/ns"（含其下的单个条目），返回 pid。 */
+static int proc_ns_path_parse(const char *path, int *out_pid, const char **entry, size_t *elen)
+{
+    const char *p;
+    int         pid = 0;
+    if (strncmp(path, "/proc/self/ns", 13) == 0 &&
+        (path[13] == '\0' || path[13] == '/')) {
+        proc_t *me = proc_current();
+        if (!me)
+            return -1;
+        pid = me->pid;
+        p   = path + 13;
+    } else if (strncmp(path, "/proc/", 6) == 0) {
+        p = path + 6;
+        if (*p < '0' || *p > '9')
+            return -1;
+        while (*p >= '0' && *p <= '9') {
+            pid = pid * 10 + (*p - '0');
+            p++;
+        }
+        if (strncmp(p, "/ns", 3) != 0 || (p[3] != '\0' && p[3] != '/'))
+            return -1;
+        p += 3;
+        if (!proc_by_pid(pid))
+            return -1;
+    } else {
+        return -1;
+    }
+    if (*p == '\0') {
+        *out_pid = pid;
+        *entry   = NULL;
+        *elen    = 0;
+        return 0;
+    }
+    p++; /* '/' */
+    if (!*p || strchr(p, '/'))
+        return -1;
+    *out_pid = pid;
+    *entry   = p;
+    *elen    = strlen(p);
+    return 0;
+}
+
+static void fmt_u32(char *dst, uint32_t v)
+{
+    char tmp[12];
+    int  n = 0;
+    do {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v);
+    for (int i = 0; i < n; i++)
+        dst[i] = tmp[n - 1 - i];
+    dst[n] = '\0';
+}
+
 int procfs_readlink(const char *path, char *buf, uint32_t cap)
 {
     /* /proc/self is Linux's magic link to the caller's /proc/<pid> entry;
@@ -1540,6 +1635,34 @@ int procfs_readlink(const char *path, char *buf, uint32_t cap)
             buf[i] = tmp[n - 1 - i];
         buf[n] = 0;
         return n;
+    }
+
+    {
+        int pid;
+        const char *entry;
+        size_t elen;
+        if (proc_ns_path_parse(path, &pid, &entry, &elen) == 0 && entry) {
+            int idx = ns_name_index(entry, elen);
+            if (idx < 0)
+                return -E_NOENT;
+            /* 构造 "type:[inode]" 文本。 */
+            char inobuf[16], out[64];
+            fmt_u32(inobuf, g_ns_inos[idx]);
+            size_t nlen = strlen(g_ns_names[idx]), o = 0;
+            for (size_t i = 0; i < nlen; i++) out[o++] = g_ns_names[idx][i];
+            out[o++] = ':';
+            out[o++] = '[';
+            for (size_t i = 0; inobuf[i]; i++) out[o++] = inobuf[i];
+            out[o++] = ']';
+            out[o] = '\0';
+            if (cap == 0)
+                return -E_INVAL;
+            if (o > cap - 1)
+                o = cap - 1;
+            memcpy(buf, out, o);
+            buf[o] = '\0';
+            return (int)o;
+        }
     }
 
     /* /proc/self/{exe,root,cwd} 与 /proc/<pid>/{exe,root,cwd}：符号链接目标。
@@ -1574,7 +1697,25 @@ int procfs_readlink(const char *path, char *buf, uint32_t cap)
         if (fd > 4096)
             return -E_INVAL;
     }
-    return vfs_path_of_fd(fd, buf, cap);
+    {
+        int n = vfs_path_of_fd(fd, buf, cap);
+        /* /proc/self/fd/N 的目标相对于进程根：chroot 中不暴露 chroot 前缀，
+         * 否则 bwrap 把 readlink 结果当沙箱内路径再用会拼出带前缀的错误路径。 */
+        proc_t *me = proc_current();
+        if (n >= 0 && me && me->chroot[0]) {
+            size_t rl = strlen(me->chroot);
+            if (rl > 1 && (size_t)n > rl && strncmp(buf, me->chroot, rl) == 0 && buf[rl] == '/') {
+                memmove(buf, buf + rl, (size_t)n - rl + 1);
+                return n - (int)rl;
+            }
+            if (rl > 1 && (size_t)n == rl && strncmp(buf, me->chroot, rl) == 0 && cap >= 2) {
+                buf[0] = '/';
+                buf[1] = '\0';
+                return 1;
+            }
+        }
+        return n;
+    }
 }
 
 static int procfs_fd_resolve(const char *path, vfs_node_t *out)
@@ -1806,6 +1947,51 @@ static int pid_file_node(const char *name, int pid, vfs_node_t *out)
     return 1;
 }
 
+/* Linux 的 uid/gid 映射文件：bwrap 在 user namespace 里写 uid_map/gid_map
+ * （以及 setgroups）。内核不把 user namespace 隔离落地，这里提供符合 Linux
+ * 文本格式、可写可读的节点，让 bwrap 的映射写入流程走完。 */
+static int32_t nsmap_read(vfs_node_t *n, uint64_t off, void *buf, uint32_t len)
+{
+    static const char map_line[] = "         0          0 4294967295\n";
+    const char *text = map_line;
+    uint32_t    size = (uint32_t)strlen(map_line);
+    char        sg[] = "allow\n";
+    if (n && n->name[0] == 's') {
+        text = sg;
+        size = (uint32_t)strlen(sg);
+    }
+    if (off >= size)
+        return 0;
+    uint32_t avail = size - (uint32_t)off;
+    if (len > avail)
+        len = avail;
+    memcpy(buf, text + off, len);
+    return (int32_t)len;
+}
+
+static int32_t nsmap_write(vfs_node_t *n, uint64_t off, const void *buf, uint32_t len)
+{
+    (void)n;
+    (void)off;
+    (void)buf;
+    return (int32_t)len; /* 映射不落到页表/凭据，但按 Linux 接受并报告写入字节数 */
+}
+
+static const vfs_ops_t g_nsmap_ops = {.read = nsmap_read, .write = nsmap_write};
+
+static int nsmap_file_node(const char *name, vfs_node_t *out)
+{
+    if (strcmp(name, "uid_map") != 0 && strcmp(name, "gid_map") != 0 &&
+        strcmp(name, "setgroups") != 0)
+        return 0;
+    memset(out, 0, sizeof(*out));
+    strncpy(out->name, name, VFS_NAME_MAX - 1);
+    out->kind = VFS_FILE;
+    out->ops  = &g_nsmap_ops;
+    out->size = 0;
+    return 1;
+}
+
 int procfs_resolve(const char *path, vfs_node_t *out)
 {
     if (!path || strncmp(path, "/proc", 5) != 0)
@@ -1850,6 +2036,8 @@ int procfs_resolve(const char *path, vfs_node_t *out)
             out->priv = NULL;
             return 0;
         }
+        if (nsmap_file_node(rest, out))
+            return 0;
         if (me && strchr(rest, '/') == NULL && pid_file_node(rest, me->pid, out))
             return 0;
         /* exe/root/cwd and fd/N are answered by procfs_fd_resolve below;
@@ -1864,6 +2052,30 @@ int procfs_resolve(const char *path, vfs_node_t *out)
             return r;
     }
 
+    {
+        int pid;
+        const char *entry;
+        size_t elen;
+        if (proc_ns_path_parse(path, &pid, &entry, &elen) == 0) {
+            memset(out, 0, sizeof(*out));
+            if (!entry) {
+                strncpy(out->name, "ns", VFS_NAME_MAX - 1);
+                out->kind = VFS_DIR;
+                out->ops  = &g_procdir_ops;
+                return 0;
+            }
+            int idx = ns_name_index(entry, elen);
+            if (idx < 0)
+                return -E_NOENT;
+            out->kind   = VFS_SYMLINK;
+            out->ops    = &g_fdlink_ops;
+            out->e2.ino = g_ns_inos[idx];
+            memcpy(out->name, entry, elen);
+            out->name[elen] = '\0';
+            return 0;
+        }
+    }
+
     /* Numeric pid directories: "/proc/<pid>" names the directory and
      * "/proc/<pid>/cgroup" the one per-process cgroup file.  Anything else
      * below a pid dir (Linux has many files there) is not present here. */
@@ -1873,6 +2085,8 @@ int procfs_resolve(const char *path, vfs_node_t *out)
         int         r = pid_path_parse(path, &pid, &rest);
         if (r == 0) {
             memset(out, 0, sizeof(*out));
+            if (rest[0] == '/' && nsmap_file_node(rest + 1, out))
+                return 0;
             if (rest[0] == 0) {
                 strncpy(out->name, path + 6, VFS_NAME_MAX - 1);
                 out->kind = VFS_DIR;
@@ -1991,6 +2205,32 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
 {
     /* A directory is either one of the well-known table dirs or a numeric
      * pid dir (which resolves only while the process exists). */
+    {
+        int npid;
+        const char *nentry;
+        size_t nlen;
+        if (proc_ns_path_parse(dirpath, &npid, &nentry, &nlen) == 0 && !nentry) {
+            uint32_t n = 0;
+            if (index == n++) {
+                strncpy(name, ".", VFS_NAME_MAX - 1);
+                *type = DT_DIR;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "..", VFS_NAME_MAX - 1);
+                *type = DT_DIR;
+                return 0;
+            }
+            uint32_t k = index - n;
+            if (k < (uint32_t)NNS) {
+                strncpy(name, g_ns_names[k], VFS_NAME_MAX - 1);
+                *type = DT_LNK;
+                return 0;
+            }
+            return -E_NOENT;
+        }
+    }
+
     int is_dir = (strcmp(dirpath, "/proc/self") == 0 ||
                   strcmp(dirpath, "/proc/self/fd") == 0);
     for (int i = 0; i < NDIRS; i++)
@@ -2065,7 +2305,8 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
      * g_files loop above.) */
     if (strcmp(dirpath, "/proc/self") == 0) {
         static const char *const self_entries[] = {
-            "fd", "cmdline", "cgroup", "environ", "exe", "root", "cwd", "stat", "status",
+            "fd", "cmdline", "cgroup", "environ", "exe", "root", "cwd", "stat", "status", "ns",
+            "uid_map", "gid_map", "setgroups",
         };
         for (unsigned i = 0; i < sizeof(self_entries) / sizeof(self_entries[0]); i++) {
             if (index != n++)
@@ -2077,6 +2318,8 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
                 *type = DT_DIR;
             else if (strcmp(e, "exe") == 0 || strcmp(e, "root") == 0 || strcmp(e, "cwd") == 0)
                 *type = DT_LNK;
+            else if (strcmp(e, "ns") == 0)
+                *type = DT_DIR;
             else
                 *type = DT_REG;
             return 0;
@@ -2090,7 +2333,7 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
         proc_t *p = proc_current();
         if (p) {
             for (int fd = 0; fd < PROC_MAX_FD; fd++) {
-                if (p->fds[fd] < 0)
+                if (p->files->fds[fd] < 0)
                     continue;
                 if (index == n++) {
                     char tmp[8];
@@ -2152,6 +2395,26 @@ int procfs_readdir(const char *dirpath, uint32_t index, char *name, uint8_t *typ
             }
             if (index == n++) {
                 strncpy(name, "status", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "ns", VFS_NAME_MAX - 1);
+                *type = DT_DIR;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "uid_map", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "gid_map", VFS_NAME_MAX - 1);
+                *type = DT_REG;
+                return 0;
+            }
+            if (index == n++) {
+                strncpy(name, "setgroups", VFS_NAME_MAX - 1);
                 *type = DT_REG;
                 return 0;
             }

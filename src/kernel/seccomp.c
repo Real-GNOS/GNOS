@@ -29,6 +29,7 @@
 
 #include <gnos/seccomp.h>
 #include <gnos/proc.h>
+#include <gnos/capabilities.h>
 #include <gnos/vfs.h>
 #include <gnos/heap.h>
 #include <gnos/kstring.h>
@@ -251,7 +252,7 @@ int seccomp_check(proc_t *p, int syscall_nr, uint64_t a1, uint64_t a2, uint64_t 
 /* Handle PR_SET_NO_NEW_PRIVS, PR_GET_NO_NEW_PRIVS, PR_SET_SECCOMP,
  * PR_GET_SECCOMP.  Called from sys_prctl().
  * Returns 0 on success, -errno on failure. */
-int seccomp_prctl(proc_t *p, int option, uint64_t arg2)
+int seccomp_prctl(proc_t *p, int option, uint64_t arg2, uint64_t arg3)
 {
     if (!p)
         return -E_INVAL;
@@ -268,20 +269,18 @@ int seccomp_prctl(proc_t *p, int option, uint64_t arg2)
 
     case PR_SET_SECCOMP: {
         int mode = (int)arg2;
-        /* Only allowed transitions: disabled -> strict, disabled -> filter,
-         * strict -> filter.  Once set, it can only become stricter. */
-        if (p->secc_mode == SECCOMP_MODE_FILTER)
-            return -E_INVAL; /* already at strictest */
         if (mode == SECCOMP_MODE_STRICT) {
             p->secc_mode = SECCOMP_MODE_STRICT;
             return 0;
         }
-        /* SECCOMP_MODE_FILTER requires no_new_privs to be set first. */
-        if (mode == SECCOMP_MODE_FILTER && !p->no_new_privs)
+        if (mode != SECCOMP_MODE_FILTER)
             return -E_INVAL;
-        if (mode != SECCOMP_MODE_FILTER && mode != SECCOMP_MODE_STRICT)
+        /* Linux 允许：已设 no_new_privs，或在所属 user namespace 拥有
+         * CAP_SYS_ADMIN（bwrap 以 root 运行时直接走这一条）。arg3 是
+         * struct sock_fprog*，真正装载过滤器，不能假装成功。 */
+        if (!p->no_new_privs && !(p->cap_effective & CAP_TO_BIT(CAP_SYS_ADMIN)))
             return -E_INVAL;
-        return 0;
+        return sys_seccomp(SECCOMP_SET_MODE_FILTER, 0, arg3);
     }
 
     case PR_GET_SECCOMP:
@@ -308,10 +307,8 @@ int sys_seccomp(uint64_t op, uint64_t flags, uint64_t u_fprog)
 
     switch (op) {
     case SECCOMP_SET_MODE_FILTER: {
-        if (p->no_new_privs == 0)
+        if (p->no_new_privs == 0 && !(p->cap_effective & CAP_TO_BIT(CAP_SYS_ADMIN)))
             return -E_INVAL;
-        if (p->secc_mode == SECCOMP_MODE_FILTER)
-            return -E_INVAL; /* already filtered */
 
         /* Validate the user-space sock_fprog. */
         if (!user_ptr_ok(u_fprog, sizeof(struct sock_fprog)))

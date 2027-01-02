@@ -52,6 +52,15 @@ export WLR_BACKENDS=drm,libinput
 export WLR_RENDERER=pixman
 export WLR_DRM_NO_ATOMIC=1
 export WLR_LIBINPUT_NO_DEVICES=1
+# wlroots finds KMS devices by asking udev for the "drm" subsystem, and this
+# kernel's /sys/class/drm/card0 is a hand-laid static directory that no udev
+# database knows about -- so the enumeration comes back empty and wlroots
+# parks in "Waiting for a KMS device" forever.  WLR_DRM_DEVICES is wlroots'
+# own escape hatch: it opens the listed nodes directly, without udev.
+export WLR_DRM_DEVICES=/dev/dri/card0
+# Xwayland lives at the path Alpine's wlroots was built with, but say it
+# explicitly: labwc starts Xwayland itself and exports DISPLAY from it.
+export WLR_XWAYLAND=/usr/bin/Xwayland
 
 # ---- session bus --------------------------------------------------------
 mkdir -p /var/lib/dbus
@@ -72,11 +81,35 @@ fi
 # ---- compositor ---------------------------------------------------------
 echo STARTXFCE: launching labwc
 /usr/bin/labwc -d &
+echo STARTXFCE: labwc forked bg=$!
+# labwc creates its Wayland socket once the backend is up.  Poll for it: a
+# fixed sleep is a race -- the DRM backend may still be waiting for a KMS
+# device when the session starts, and the client would then find no socket.
 export WAYLAND_DISPLAY=wayland-0
-# labwc needs a moment to create its socket before clients connect; there is
-# no portable way to poll for it here, so just give it two seconds.
-sleep 2
+i=0
+while [ "$i" -lt 30 ]; do
+    if [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+        echo STARTXFCE: wayland socket ready after ${i}s
+        break
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+    echo STARTXFCE: no wayland socket after 30s; dumping labwc state >&2
+    ls -la "$XDG_RUNTIME_DIR" >&2
+    exit 1
+fi
+echo STARTXFCE: XDG_RUNTIME_DIR listing
+ls -la "$XDG_RUNTIME_DIR" >&2
 
 # ---- the session --------------------------------------------------------
+# Xwayland: labwc starts it itself (wlroots' xwayland server) and exports
+# DISPLAY into the environment it hands to its clients; the Xfce4 session
+# below picks it up from there.  Nothing to launch by hand -- but the X11
+# socket directory has to exist first, and Xwayland only creates the socket
+# itself, not the directory.
+mkdir -p /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
 echo STARTXFCE: launching xfce4-session
 exec /usr/bin/xfce4-session

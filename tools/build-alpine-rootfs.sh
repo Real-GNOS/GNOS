@@ -54,9 +54,10 @@ PKGS=${ALPINE_PKGS:-"musl-dev openrc bash coreutils curl nano python3 \
                      fastfetch ncurses-terminfo \
                      file util-linux-login linux-pam \
                      xorg-server xf86-input-evdev xkbcomp xkeyboard-config \
-                     xinit \
+                     xinit openbox st xeyes xsetroot mkfontscale \
+                     font-liberation font-dejavu font-terminus \
+                     labwc \
                      mesa mesa-dri-gallium \
-                     xsetroot mkfontscale \
                      agetty dbus eudev udev-init-scripts \
                      xfce4-session xfwm4 xfdesktop xfce4-panel \
                      xfce4-settings xfconf xfce4-notifyd \

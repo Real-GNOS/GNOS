@@ -1527,6 +1527,21 @@ ext2_node_t *ext2_node_get(ext2_fs_t *fs, uint32_t ino, uint32_t parent_ino, con
     uint32_t h = ino & (EXT2_NODE_HASH - 1);
     for (ext2_node_t *n = fs->node_hash[h]; n; n = n->hash_next)
         if (n->ino == ino) {
+            /* 刷新 inode 快照：节点首次登记后元数据可能已变（chmod/chown/
+             * truncate），更重要的是已删除的 inode 号会被复用；例如 mkdir()
+             * 复用了刚释放的普通文件 inode 时，旧缓存里的 mode 会让 stat()
+             * 把新目录报成 S_IFREG（XDG 初始化就会把它当文件处理）。每次
+             * 命中都重读 inode；带叶名时同步更新名字，避免沿用旧文件名。 */
+            if (name && name[0] && !(name[0] == '/' && name[1] == 0)) {
+                ent_fill(fs, &n->ent, ino, name, (uint32_t)strlen(name));
+            } else {
+                char keep[EXT2_NAME_MAX];
+                memcpy(keep, n->ent.name, sizeof keep);
+                keep[sizeof keep - 1] = 0;
+                ent_fill(fs, &n->ent, ino, keep, (uint32_t)strlen(keep));
+            }
+            n->is_dir = ext2_is_dir(&n->ent);
+
             /* ext2_tree_invalidate() drops parent on every non-root node so
              * the tree can be rebuilt after a mutation.  A node reached again
              * through a lookup must get its parent link restored here,

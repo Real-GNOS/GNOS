@@ -458,7 +458,10 @@ static int nl_route_ack(int u, const nlmsghdr_t *req, int error)
     nh->nlmsg_type  = NLMSG_ERROR;
     nh->nlmsg_flags = 0;
     nh->nlmsg_seq   = req->nlmsg_seq;
-    nh->nlmsg_pid   = 0; /* kernel */
+    /* 回复头的 nlmsg_pid 是「目的端口 id」（接收方本地端口），bwrap 的
+     * rtnl_read_reply 会检查它等于 getpid()。发送方地址才是内核的 0，
+     * 那由 nl_queue 的 sender_pid（recvmsg sockaddr）单独表达。 */
+    nh->nlmsg_pid   = g_nl[u].nl_pid;
     ne->error        = error;
     ne->msg          = *req; /* echo the request header back */
     return nl_queue(&g_nl[u], reply, sizeof(reply), 0, 0);
@@ -490,7 +493,7 @@ static int nl_route_reply_link(int u, const nlmsghdr_t *req, int idx)
     memset(msg, 0, sizeof(msg));
     ifi->ifi_family = AF_UNSPEC;
     ifi->ifi_type   = n->loopback ? ARPHRD_LOOPBACK : ARPHRD_ETHER;
-    ifi->ifi_index  = idx;
+    ifi->ifi_index  = idx + 1; /* Linux ifindex 1 起始 */
     ifi->ifi_flags  = IFF_UP | (n->up ? IFF_RUNNING : 0) |
                       (n->loopback ? IFF_LOOPBACK : IFF_BROADCAST);
     ifi->ifi_change = 0;
@@ -500,7 +503,7 @@ static int nl_route_reply_link(int u, const nlmsghdr_t *req, int idx)
     nh->nlmsg_type  = RTM_NEWLINK;
     nh->nlmsg_flags = 0; /* a reply, not a request */
     nh->nlmsg_seq   = req->nlmsg_seq;
-    nh->nlmsg_pid   = 0;
+    nh->nlmsg_pid   = g_nl[u].nl_pid;
     int r = nl_queue(&g_nl[u], msg, off, 0, 0);
     if (r < 0)
         return r;
@@ -523,8 +526,8 @@ int nl_route_handle(int u, const void *buf, uint32_t len)
         if (nh->nlmsg_len >= NLMSG_HDRLEN + sizeof(ifinfomsg_t)) {
             const ifinfomsg_t *ifi =
                 (const ifinfomsg_t *)((const uint8_t *)buf + NLMSG_HDRLEN);
-            if (ifi->ifi_index >= 0 && ifi->ifi_index < NET_IF_MAX)
-                return nl_route_reply_link(u, nh, ifi->ifi_index);
+            if (ifi->ifi_index > 0 && ifi->ifi_index <= NET_IF_MAX)
+                return nl_route_reply_link(u, nh, ifi->ifi_index - 1);
         }
         return nl_route_ack(u, nh, 0);
     case RTM_GETLINK:
@@ -532,8 +535,8 @@ int nl_route_handle(int u, const void *buf, uint32_t len)
         if (nh->nlmsg_len >= NLMSG_HDRLEN + sizeof(ifinfomsg_t)) {
             const ifinfomsg_t *ifi =
                 (const ifinfomsg_t *)((const uint8_t *)buf + NLMSG_HDRLEN);
-            if (ifi->ifi_index > 0 && ifi->ifi_index < NET_IF_MAX)
-                return nl_route_reply_link(u, nh, ifi->ifi_index);
+            if (ifi->ifi_index > 0 && ifi->ifi_index <= NET_IF_MAX)
+                return nl_route_reply_link(u, nh, ifi->ifi_index - 1);
         }
         for (int i = 0; i < NET_IF_MAX; i++) {
             int r = nl_route_reply_link(u, nh, i);

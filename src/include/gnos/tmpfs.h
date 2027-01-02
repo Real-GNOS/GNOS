@@ -25,6 +25,7 @@ typedef struct tmpfs_inst tmpfs_t;
 /* Create a fresh, empty tmpfs instance.  Returns NULL when the static node
  * pool is exhausted. */
 tmpfs_t *tmpfs_create(void);
+void tmpfs_destroy(tmpfs_t *fs);
 
 /* mount(2) data= support.  tmpfs_parse_data extracts a size=N[kKmMgG] soft
  * cap into *size_bytes (0 = none given); other recognised keys (mode/uid/gid/

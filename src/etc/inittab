@@ -19,12 +19,16 @@
 # restarts the whole stack if it ever exits.
 ::respawn:/sbin/desktop-session
 
-tty1::respawn:/sbin/agetty tty1
-tty2::respawn:/sbin/agetty tty2
-tty3::respawn:/sbin/agetty tty3
-tty4::respawn:/sbin/agetty tty4
-tty5::respawn:/sbin/agetty tty5
-tty6::respawn:/sbin/agetty tty6
+# agettys disabled: the respawned desktop session owns the display, and six
+# gettys redrawing their login prompts flooded the debug console (the dbg.log
+# "gnos login:" storm) while the session traces were being read.  Re-enable a
+# line for a console-rescue path when debugging a session that dies early.
+#tty1::respawn:/sbin/agetty tty1
+#tty2::respawn:/sbin/agetty tty2
+#tty3::respawn:/sbin/agetty tty3
+#tty4::respawn:/sbin/agetty tty4
+#tty5::respawn:/sbin/agetty tty5
+#tty6::respawn:/sbin/agetty tty6
 
 ::ctrlaltdel:/sbin/reboot
 ::shutdown:/sbin/openrc shutdown
